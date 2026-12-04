@@ -11,7 +11,7 @@
 #include <stdarg.h>
 
 mod_version_t
-mod_abi_version(void)
+mod_get_abi_version(void)
 {
   return MAKE_MOD_VERSION(MOD_ABI_VERSION_MAJOR, MOD_ABI_VERSION_MINOR, MOD_ABI_VERSION_PATCH);
 }

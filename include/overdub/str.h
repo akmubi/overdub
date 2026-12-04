@@ -168,7 +168,7 @@ hex_to_nibble(uint8_t c)
   return -1;
 }
 
-static int
+static inline int
 ascii_compare(uint8_t a, uint8_t b, str_cmp_flags_t flags)
 {
   if (flags & STR_CMP_IGNORE_SLASHES) {

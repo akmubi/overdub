@@ -35,7 +35,7 @@ enum {
 };
 
 MOD_API mod_version_t
-mod_abi_version(void);
+mod_get_abi_version(void);
 MOD_API mod_version_t
 mod_version_make(uint16_t major, uint16_t minor, uint32_t patch);
 MOD_API uint16_t
