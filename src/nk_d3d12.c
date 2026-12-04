@@ -1,5 +1,7 @@
 #include "nk_d3d12.h"
 
+#include "nk_embedded_fonts.h"
+
 #include "overdub/allocator.h"
 #include "overdub/arena.h"
 
@@ -666,6 +668,25 @@ nk_d3d12_preinit(allocator_t perm)
 }
 
 static bool
+nk_d3d12_embedded_font(struct nk_runtime_font_source *source, const void *data, uint64_t size, enum nk_runtime_font_style style)
+{
+  void *copy = allocator_alloc(g_nk->backing, size, 16);
+  if (!copy) {
+    return false;
+  }
+
+  mem_copy(copy, (void *)data, size);
+
+  *source = (struct nk_runtime_font_source){
+    .ttf      = copy,
+    .ttf_size = size,
+    .style    = style,
+  };
+
+  return true;
+}
+
+static bool
 nk_d3d12_init_impl(IDXGISwapChain *swap)
 {
   if (g_nk->inited) {
@@ -810,16 +831,38 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
   }
 
   static const struct {
-    const char                *name;
+    const uint8_t             *data;
+    uint64_t                   size;
     enum nk_runtime_font_style style;
-  } system_fonts[] = {
-    {"consola.ttf",  NK_RUNTIME_FONT_REGULAR},
-    {"consolab.ttf", NK_RUNTIME_FONT_BOLD},
-    {"consolai.ttf", NK_RUNTIME_FONT_ITALIC},
-    {"consolaz.ttf", NK_RUNTIME_FONT_BOLD_ITALIC},
-    {"segoeui.ttf",  NK_RUNTIME_FONT_FALLBACK},
-    {"seguisym.ttf", NK_RUNTIME_FONT_FALLBACK},
+  } embedded_fonts[] = {
+    {nk_font_regular,     sizeof(nk_font_regular),     NK_RUNTIME_FONT_REGULAR    },
+    {nk_font_bold,        sizeof(nk_font_bold),        NK_RUNTIME_FONT_BOLD       },
+    {nk_font_italic,      sizeof(nk_font_italic),      NK_RUNTIME_FONT_ITALIC     },
+    {nk_font_bold_italic, sizeof(nk_font_bold_italic), NK_RUNTIME_FONT_BOLD_ITALIC},
   };
+
+  static const char *system_fonts[] = {
+    "segoeui.ttf",
+    "seguisym.ttf",
+  };
+
+  struct nk_runtime_font_source font_sources[NK_RUNTIME_FONT_CAPACITY];
+
+  int font_source_count = 0;
+
+  for (int i = 0; i < COUNTOF(embedded_fonts); ++i) {
+    if (!nk_d3d12_embedded_font(&font_sources[font_source_count], embedded_fonts[i].data, embedded_fonts[i].size, embedded_fonts[i].style)) {
+      LOG_ERROR("Failed to allocate embedded font data");
+      return false;
+    }
+    font_source_count += 1;
+  }
+
+  for (int i = 0; i < COUNTOF(system_fonts) && font_source_count < NK_RUNTIME_FONT_CAPACITY; ++i) {
+    if (nk_runtime_font_source_system(&font_sources[font_source_count], g_nk->backing, system_fonts[i], NK_RUNTIME_FONT_FALLBACK)) {
+      font_source_count += 1;
+    }
+  }
 
   /* Japanese, Korean and Chinese; Japanese comes first, so kanji use it */
   static const struct {
@@ -832,18 +875,6 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
     {"malgun.ttf",   false},
     {"msyh.ttc",     false},
   };
-
-  struct nk_runtime_font_source font_sources[COUNTOF(system_fonts) + COUNTOF(script_fonts)];
-  int                           font_source_count = 0;
-
-  for (int i = 0; i < COUNTOF(system_fonts); ++i) {
-    if (nk_runtime_font_source_system(&font_sources[font_source_count], g_nk->backing, system_fonts[i].name, system_fonts[i].style)) {
-      font_source_count += 1;
-    } else if (i == 0) {
-      LOG_ERROR("%d: failed to load the Consolas system font", __LINE__);
-      return false;
-    }
-  }
 
   bool has_japanese = false;
   for (int i = 0; i < COUNTOF(script_fonts) && font_source_count < NK_RUNTIME_FONT_CAPACITY; ++i) {
@@ -859,10 +890,17 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
     }
   }
 
-  if (!nk_runtime_fonts_init(&g_nk->fonts, g_nk->backing, font_sources, font_source_count, CONFIG_NK_FONT_SIZE,
-                             NK_D3D12_ATLAS_SIZE, NK_D3D12_ATLAS_SIZE, NK_D3D12_ATLAS_GLYPHS)) {
-    LOG_ERROR("%d: failed to load system fonts", __LINE__);
+  if (!nk_runtime_fonts_init(&g_nk->fonts, g_nk->backing, font_sources, font_source_count, CONFIG_NK_FONT_SIZE, NK_D3D12_ATLAS_SIZE, NK_D3D12_ATLAS_SIZE, NK_D3D12_ATLAS_GLYPHS)) {
+    LOG_ERROR("Failed to initialize runtime fonts");
     return false;
+  }
+
+  LOG_DEBUG("Runtime fonts: initialized %d/%d faces", g_nk->fonts.face_count, font_source_count);
+
+  for (int i = 0; i < g_nk->fonts.face_count; ++i) {
+    const struct nk_runtime_font_face *face = &g_nk->fonts.faces[i];
+
+    LOG_DEBUG("Font[%d]: style=%d, size=%llu bytes", i, (int)face->style, (uint64_t)face->ttf_size);
   }
 
   if (!nk_d3d12_upload_font_atlas(g_nk->fonts.atlas.pixels, g_nk->fonts.atlas.width, g_nk->fonts.atlas.height)) {
