@@ -3,8 +3,8 @@
 #include "log.h"
 #include "nk_font_runtime.h"
 #include "nk_kb_text_shape.h"
+#include "overdub/allocator.h"
 #include "profiler.h"
-#include "scratch.h"
 
 #include "vendor_minhook.h"
 
@@ -45,11 +45,11 @@ struct nk_d3d12_frame_s {
 };
 
 struct nk_d3d12_state {
-  arena_t *perm;
-  void    *cmd_buf;
-  void    *nk_mem;
-  void    *text_temporary_mem;
-  void    *kb_context_mem;
+  allocator_t backing;
+  void       *cmd_buf;
+  void       *nk_mem;
+  void       *text_temporary_mem;
+  void       *kb_context_mem;
 
   /* D3D12 objects */
   ID3D12Device              *device;
@@ -127,7 +127,8 @@ static void
 nk_d3d12_kb_allocator(void *data, kbts_allocator_op *op)
 {
   if (op->Kind == KBTS_ALLOCATOR_OP_KIND_ALLOCATE) {
-    op->Allocate.Pointer = arena_push_aligned(data, op->Allocate.Size, 16);
+    allocator_t *alloc = (allocator_t *)data;
+    op->Allocate.Pointer = allocator_alloc(*alloc, op->Allocate.Size, 16);
   }
 }
 
@@ -361,7 +362,7 @@ nk_d3d12_upload_font_atlas(const void *rgba_data, int atlas_w, int atlas_h)
 {
   g_nk->font_atlas_width  = atlas_w;
   g_nk->font_atlas_height = atlas_h;
-  g_nk->font_pixels       = arena_push_zero_aligned(g_nk->perm, (uint64_t)atlas_w * atlas_h * 4, 16);
+  g_nk->font_pixels       = allocator_alloc_zero(g_nk->backing, (uint64_t)atlas_w * atlas_h * 4, 16);
 
   if (!g_nk->font_pixels) {
     return false;
@@ -514,62 +515,35 @@ nk_d3d12_release_rtvs(void)
 }
 
 void
-nk_d3d12_preinit(arena_t *perm)
+nk_d3d12_preinit(allocator_t backing)
 {
-  g_nk = ARENA_PUSH_ZERO(perm, struct nk_d3d12_state);
+  g_nk = ALLOCATOR_ALLOC_ZERO(backing, struct nk_d3d12_state);
   MASSERT(g_nk != NULL, "nuklear D3D12 state: failed to allocate %llu bytes", sizeof(*g_nk));
 
-  g_nk->perm    = perm;
-  g_nk->cmd_buf = arena_push_aligned(perm, CONFIG_NK_CMD_BUF_SIZE, 16);
-  MASSERT(g_nk->cmd_buf != NULL,
-          "nuklear command buffer: failed to allocate %llu bytes (committed/reserved: %llu/%llu)",
-          CONFIG_NK_CMD_BUF_SIZE,
-          perm->committed,
-          perm->reserved);
+  g_nk->backing = backing;
+  g_nk->cmd_buf = allocator_alloc(backing, CONFIG_NK_CMD_BUF_SIZE, 16);
+  MASSERT(g_nk->cmd_buf != NULL, "nuklear command buffer: failed to allocate %llu bytes", CONFIG_NK_CMD_BUF_SIZE);
 
-  g_nk->nk_mem = arena_push_aligned(perm, CONFIG_NK_INTERNAL_STATE_SIZE, 16);
-  MASSERT(g_nk->nk_mem != NULL,
-          "nuklear internal state: failed to allocate %llu bytes (committed/reserved: %llu/%llu)",
-          CONFIG_NK_INTERNAL_STATE_SIZE,
-          perm->committed,
-          perm->reserved);
+  g_nk->nk_mem = allocator_alloc(backing, CONFIG_NK_INTERNAL_STATE_SIZE, 16);
+  MASSERT(g_nk->nk_mem != NULL, "nuklear internal state: failed to allocate %llu bytes", CONFIG_NK_INTERNAL_STATE_SIZE);
 
-  g_nk->text_temporary_mem = arena_push_aligned(perm, CONFIG_NK_TEXT_TEMPORARY_SIZE, 16);
-  MASSERT(g_nk->text_temporary_mem != NULL,
-          "nuklear text temporary buffer: failed to allocate %llu bytes",
-          CONFIG_NK_TEXT_TEMPORARY_SIZE);
+  g_nk->text_temporary_mem = allocator_alloc(backing, CONFIG_NK_TEXT_TEMPORARY_SIZE, 16);
+  MASSERT(g_nk->text_temporary_mem != NULL, "nuklear text temporary buffer: failed to allocate %llu bytes", CONFIG_NK_TEXT_TEMPORARY_SIZE);
 
-  g_nk->kb_context_mem = arena_push_aligned(perm, CONFIG_NK_KB_CONTEXT_SIZE, 16);
-  MASSERT(g_nk->kb_context_mem != NULL,
-          "kb_text_shape context: failed to allocate %llu bytes",
-          CONFIG_NK_KB_CONTEXT_SIZE);
+  g_nk->kb_context_mem = allocator_alloc(backing, CONFIG_NK_KB_CONTEXT_SIZE, 16);
+  MASSERT(g_nk->kb_context_mem != NULL, "kb_text_shape context: failed to allocate %llu bytes", CONFIG_NK_KB_CONTEXT_SIZE);
 
   for (int i = 0; i < 2; ++i) {
     nk_d3d12_snapshot_t *s = &g_nk->snap[i];
 
-    s->vertices = ARENA_PUSH_ARRAY(perm, nk_d3d12_vertex_t, CONFIG_NK_D3D12_MAX_VERTICES);
-    MASSERT(s->vertices != NULL,
-            "vertices[%d]: failed to allocate %llu bytes (committed/reserved: %llu/%llu)",
-            i,
-            CONFIG_NK_D3D12_MAX_VERTICES * sizeof(nk_d3d12_vertex_t),
-            perm->committed,
-            perm->reserved);
+    s->vertices = ALLOCATOR_ALLOC_ARRAY(backing, nk_d3d12_vertex_t, CONFIG_NK_D3D12_MAX_VERTICES);
+    MASSERT(s->vertices != NULL, "vertices[%d]: failed to allocate %llu bytes", i, CONFIG_NK_D3D12_MAX_VERTICES * sizeof(nk_d3d12_vertex_t));
 
-    s->indices = ARENA_PUSH_ARRAY(perm, nk_draw_index, CONFIG_NK_D3D12_MAX_INDICES);
-    MASSERT(s->indices != NULL,
-            "indices[%d]: failed to allocate %llu bytes (committed/reserved: %llu/%llu)",
-            i,
-            CONFIG_NK_D3D12_MAX_INDICES * sizeof(nk_draw_index),
-            perm->committed,
-            perm->reserved);
+    s->indices = ALLOCATOR_ALLOC_ARRAY(backing, nk_draw_index, CONFIG_NK_D3D12_MAX_INDICES);
+    MASSERT(s->indices != NULL, "indices[%d]: failed to allocate %llu bytes", i, CONFIG_NK_D3D12_MAX_INDICES * sizeof(nk_draw_index));
 
-    s->commands = ARENA_PUSH_ARRAY(perm, nk_d3d12_draw_cmd_t, CONFIG_NK_D3D12_MAX_DRAW_CMDS);
-    MASSERT(s->commands != NULL,
-            "commands[%d]: failed to allocate %llu bytes (committed/reserved: %llu/%llu)",
-            i,
-            CONFIG_NK_D3D12_MAX_DRAW_CMDS * sizeof(nk_d3d12_draw_cmd_t),
-            perm->committed,
-            perm->reserved);
+    s->commands = ALLOCATOR_ALLOC_ARRAY(backing, nk_d3d12_draw_cmd_t, CONFIG_NK_D3D12_MAX_DRAW_CMDS);
+    MASSERT(s->commands != NULL, "commands[%d]: failed to allocate %llu bytes", i, CONFIG_NK_D3D12_MAX_DRAW_CMDS * sizeof(nk_d3d12_draw_cmd_t));
 
     s->vertex_count  = 0;
     s->index_count   = 0;
@@ -746,7 +720,7 @@ nk_d3d12_init(IDXGISwapChain *swap)
   int                           font_source_count = 0;
 
   for (int i = 0; i < COUNTOF(system_fonts); ++i) {
-    if (nk_runtime_font_source_system(&font_sources[font_source_count], g_nk->perm, system_fonts[i].name, system_fonts[i].style)) {
+    if (nk_runtime_font_source_system(&font_sources[font_source_count], g_nk->backing, system_fonts[i].name, system_fonts[i].style)) {
       font_source_count += 1;
     } else if (i == 0) {
       LOG_ERROR("%d: failed to load the Consolas system font", __LINE__);
@@ -767,7 +741,7 @@ nk_d3d12_init(IDXGISwapChain *swap)
     }
   }
 
-  if (!nk_runtime_fonts_init(&g_nk->fonts, g_nk->perm, font_sources, font_source_count, CONFIG_NK_FONT_SIZE,
+  if (!nk_runtime_fonts_init(&g_nk->fonts, g_nk->backing, font_sources, font_source_count, CONFIG_NK_FONT_SIZE,
                              NK_D3D12_ATLAS_SIZE, NK_D3D12_ATLAS_SIZE, NK_D3D12_ATLAS_GLYPHS)) {
     LOG_ERROR("%d: failed to load system fonts", __LINE__);
     return false;
@@ -802,7 +776,7 @@ nk_d3d12_init(IDXGISwapChain *swap)
   g_nk->kb_context = kbts_PlaceShapeContextFixedMemory(g_nk->kb_context_mem, CONFIG_NK_KB_CONTEXT_SIZE);
   for (int i = 0; i < g_nk->font_count; ++i) {
     struct nk_runtime_font_face *face = &g_nk->fonts.faces[i];
-    g_nk->kb_font_data[i]          = kbts_FontFromMemory(face->ttf, (int)face->ttf_size, 0, nk_d3d12_kb_allocator, g_nk->perm);
+    g_nk->kb_font_data[i]          = kbts_FontFromMemory(face->ttf, (int)face->ttf_size, 0, nk_d3d12_kb_allocator, &g_nk->backing);
     g_nk->kb_font_data[i].UserData = &face->font.handle;
     g_nk->kb_fonts[i]              = &g_nk->kb_font_data[i];
   }
@@ -1408,3 +1382,4 @@ resize_buffers_hook(IDXGISwapChain *self, UINT count, UINT w, UINT h, DXGI_FORMA
   }
   return hr;
 }
+

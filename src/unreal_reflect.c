@@ -1,8 +1,8 @@
-#include "unreal_reflect.h"
+#include "overdub/arena.h"
+#include "overdub/unreal.h"
 
 #include "globals.h"
 #include "log.h"
-#include "scratch.h"
 #include "signatures.h"
 
 #include <float.h>
@@ -718,7 +718,7 @@ unreal_reflect_prop_valid(const unreal_class_def_t *class_def, uint32_t index)
   }
 
   for (uint32_t i = 0; i < index && valid; ++i) {
-    valid = !str_equal(class_def->props[i].name, def->name, STR_CMP_FLAG_IGNORE_CASE);
+    valid = !str_equal(class_def->props[i].name, def->name, STR_CMP_IGNORE_CASE);
   }
   return valid;
 }
@@ -731,7 +731,7 @@ unreal_reflect_func_param_valid(const unreal_func_def_t *func, uint32_t index)
 
   bool valid = !str_is_empty(def->name) && def->name.len <= 256 && !unreal_reflect_str_has_null(def->name);
   if (valid) {
-    valid = !str_equal(def->name, STR_LIT("ReturnValue"), STR_CMP_FLAG_IGNORE_CASE);
+    valid = !str_equal(def->name, STR_LIT("ReturnValue"), STR_CMP_IGNORE_CASE);
   }
 
   if (valid) {
@@ -739,7 +739,7 @@ unreal_reflect_func_param_valid(const unreal_func_def_t *func, uint32_t index)
   }
 
   for (uint32_t i = 0; i < index && valid; ++i) {
-    valid = !str_equal(func->params[i].name, def->name, STR_CMP_FLAG_IGNORE_CASE);
+    valid = !str_equal(func->params[i].name, def->name, STR_CMP_IGNORE_CASE);
   }
   return valid;
 }
@@ -778,7 +778,7 @@ unreal_reflect_func_valid(const unreal_class_def_t *class_def, uint32_t index)
   }
 
   for (uint32_t i = 0; i < index && valid; ++i) {
-    valid = !str_equal(class_def->funcs[i].name, def->name, STR_CMP_FLAG_IGNORE_CASE);
+    valid = !str_equal(class_def->funcs[i].name, def->name, STR_CMP_IGNORE_CASE);
   }
   return valid;
 }
@@ -791,7 +791,7 @@ unreal_reflect_class_def_valid(str_t scope, str_t name, const unreal_class_def_t
     text_valid = !unreal_reflect_str_has_null(scope) && !unreal_reflect_str_has_null(name);
   }
 
-  uint32_t min_def_size = offsetof(unreal_class_def_t, parent) + sizeof(def->parent);
+  uint32_t min_def_size = offsetof(unreal_class_def_t, parent) + sizeof(void *);
   bool     def_valid    = def && def->struct_size >= min_def_size && def->parent;
   if (def_valid) {
     def_valid = unreal_uobject_is_a((uobject_t *)def->parent, globals.unreal.core_class);
@@ -1227,12 +1227,12 @@ unreal_reflect_func_thunk(uobject_t *object, fframe_t *stack, void *result)
     return;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     uint64_t size      = MAX_VAL((uint64_t)function->params_size, 1ULL);
     uint64_t alignment = MAX_VAL((uint64_t)function->min_alignment, 1ULL);
 
-    void *params      = arena_push_zero_aligned(tmp.arena, size, alignment);
+    void *params      = allocator_alloc_zero(tmp.alloc, size, alignment);
     bool  initialized = params && unreal_ustruct_initialize_struct((ustruct_t *)function, params, 1);
 
     bool stepped = initialized && unreal_reflect_func_step_params(entry, stack, params);
@@ -1246,7 +1246,7 @@ unreal_reflect_func_thunk(uobject_t *object, fframe_t *stack, void *result)
       unreal_ustruct_destroy_struct((ustruct_t *)function, params, 1);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static ufunc_t *
@@ -1304,12 +1304,12 @@ unreal_reflect_construct_func_params(unreal_reflect_func_t *entry, const unreal_
 static bool
 unreal_reflect_link_func(unreal_reflect_class_t *cls, unreal_reflect_func_t *entry, const unreal_func_def_t *def)
 {
-  bool        linked = false;
-  tmp_arena_t tmp = scratch_begin(NULL);
+  bool   linked = false;
+  temp_t tmp    = temp_begin();
   {
-    char    *name8  = str_push_cstr(tmp.arena, def->name);
-    str16_t  name16 = str16_from_str(tmp.arena, def->name);
-    wchar_t *wide   = str16_push_wstr(tmp.arena, name16);
+    char    *name8  = str_to_cstr(tmp.alloc, def->name);
+    str16_t  name16 = str16_from_str(tmp.alloc, def->name);
+    wchar_t *wide   = str16_to_wstr(tmp.alloc, name16);
     if (name8 && wide) {
       uclass_add_native_func(cls->cls, wide, unreal_reflect_func_thunk);
       entry->function->vtable->bind((ufield_t *)entry->function);
@@ -1329,7 +1329,7 @@ unreal_reflect_link_func(unreal_reflect_class_t *cls, unreal_reflect_func_t *ent
       linked = found == entry->function && entry->function->func != NULL;
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return linked;
 }
 
@@ -1379,7 +1379,7 @@ unreal_reflect_construct_func(unreal_reflect_class_t *cls, uint32_t index, const
   entry->user       = def->user;
   entry->active     = false;
   if (def->num_params > 0) {
-    entry->params = ARENA_PUSH_ARRAY_ZERO(&globals.perm, fprop_t *, def->num_params);
+    entry->params = ALLOCATOR_ALLOC_ARRAY_ZERO(globals.perm, fprop_t *, def->num_params);
   }
 
   bool built = entry->function && (def->num_params == 0 || entry->params);
@@ -1426,11 +1426,7 @@ unreal_reflect_write_text(fprop_t *prop, void *value, uobject_t *owner, str_t te
   if (str_is_empty(text)) {
     written = unreal_fprop_clear_single_value(prop, value);
   } else {
-    tmp_arena_t tmp = scratch_begin(NULL);
-    {
-      written = unreal_fprop_import_text(prop, value, owner, text, tmp.arena);
-    }
-    scratch_end(tmp);
+    written = unreal_fprop_import_text(prop, value, owner, text);
   }
   return written;
 }
@@ -1490,13 +1486,13 @@ unreal_reflect_write_item(fprop_t *prop, void *value, uobject_t *owner, const un
 }
 
 static void *
-unreal_reflect_push_prop_value(arena_t *arena, fprop_t *prop)
+unreal_reflect_push_prop_value(allocator_t alloc, fprop_t *prop)
 {
   uint64_t size      = unreal_fprop_complete_size(prop);
   int32_t  alignment = unreal_fprop_min_alignment(prop);
   void    *value     = NULL;
   if (size > 0 && alignment > 0) {
-    value = arena_push_zero_aligned(arena, size, (uint64_t)alignment);
+    value = allocator_alloc_zero(alloc, size, (uint64_t)alignment);
   }
   return value;
 }
@@ -1520,10 +1516,10 @@ unreal_reflect_array_default(fprop_array_t *prop, void *value, uobject_t *owner,
 static bool
 unreal_reflect_set_default(fprop_set_t *prop, void *value, uobject_t *owner, const unreal_prop_def_t *def)
 {
-  bool        written = unreal_set_clear(value, prop);
-  tmp_arena_t tmp     = scratch_begin(NULL);
+  bool   written = unreal_set_clear(value, prop);
+  temp_t tmp     = temp_begin();
   {
-    void *item = unreal_reflect_push_prop_value(tmp.arena, prop->elem_prop);
+    void *item = unreal_reflect_push_prop_value(tmp.alloc, prop->elem_prop);
     for (uint32_t i = 0; i < def->set.default_val.count && written; ++i) {
       bool initialized = item && unreal_fprop_initialize_value(prop->elem_prop, item);
 
@@ -1538,18 +1534,18 @@ unreal_reflect_set_default(fprop_set_t *prop, void *value, uobject_t *owner, con
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return written;
 }
 
 static bool
 unreal_reflect_map_default(fprop_map_t *prop, void *value, uobject_t *owner, const unreal_prop_def_t *def)
 {
-  bool        written = unreal_map_clear(value, prop);
-  tmp_arena_t tmp     = scratch_begin(NULL);
+  bool   written = unreal_map_clear(value, prop);
+  temp_t tmp     = temp_begin();
   {
-    void *key = unreal_reflect_push_prop_value(tmp.arena, prop->key_prop);
-    void *val = unreal_reflect_push_prop_value(tmp.arena, prop->val_prop);
+    void *key = unreal_reflect_push_prop_value(tmp.alloc, prop->key_prop);
+    void *val = unreal_reflect_push_prop_value(tmp.alloc, prop->val_prop);
     for (uint32_t i = 0; i < def->map.default_val.count && written; ++i) {
       bool  key_initialized = key && unreal_fprop_initialize_value(prop->key_prop, key);
       bool  val_initialized = val && unreal_fprop_initialize_value(prop->val_prop, val);
@@ -1578,7 +1574,7 @@ unreal_reflect_map_default(fprop_map_t *prop, void *value, uobject_t *owner, con
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return written;
 }
 
@@ -1681,21 +1677,21 @@ unreal_reflect_define_class_owned(unreal_reflect_owner_t owner, str_t scope, str
     return result;
   }
 
-  entry = ARENA_PUSH_ZERO(&globals.perm, unreal_reflect_class_t);
+  entry = ALLOCATOR_ALLOC_ZERO(globals.perm, unreal_reflect_class_t);
 
-  str_t    scope_copy = str_push_copy(&globals.perm, scope);
-  str_t    name_copy  = str_push_copy(&globals.perm, name);
+  str_t    scope_copy = str_copy(globals.perm, scope);
+  str_t    name_copy  = str_copy(globals.perm, name);
   uint32_t num_props  = unreal_reflect_class_prop_count(def);
   uint32_t num_funcs  = unreal_reflect_class_func_count(def);
 
   fprop_t **props = NULL;
   if (num_props > 0) {
-    props = ARENA_PUSH_ARRAY_ZERO(&globals.perm, fprop_t *, num_props);
+    props = ALLOCATOR_ALLOC_ARRAY_ZERO(globals.perm, fprop_t *, num_props);
   }
 
   unreal_reflect_func_t *funcs = NULL;
   if (num_funcs > 0) {
-    funcs = ARENA_PUSH_ARRAY_ZERO(&globals.perm, unreal_reflect_func_t, num_funcs);
+    funcs = ALLOCATOR_ALLOC_ARRAY_ZERO(globals.perm, unreal_reflect_func_t, num_funcs);
   }
 
   bool allocated = entry && scope_copy.data && name_copy.data;
@@ -1796,3 +1792,4 @@ unreal_reflect_disable_owner(unreal_reflect_owner_t owner)
     }
   }
 }
+

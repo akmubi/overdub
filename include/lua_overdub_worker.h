@@ -1,9 +1,11 @@
 #ifndef LUA_OVERDUB_WORKER_H
 #define LUA_OVERDUB_WORKER_H
 
+#include "overdub/types.h"
+#include "overdub/str.h"
+#include "overdub/allocator.h"
+
 #include "lua_serial.h"
-#include "str.h"
-#include "types.h"
 
 typedef struct lua_overdub_worker_context_s lua_overdub_worker_context_t;
 
@@ -23,7 +25,7 @@ struct lua_overdub_worker_completion_s {
 };
 
 lua_overdub_worker_context_t *
-lua_overdub_worker_context_create(arena_t *arena, str_t mod_id, str_t entry_path, str_t mod_dir, uint32_t owner_thread_id);
+lua_overdub_worker_context_create(allocator_t a, str_t mod_id, str_t entry_path, str_t mod_dir, uint32_t owner_thread_id);
 void
 lua_overdub_worker_context_destroy(lua_overdub_worker_context_t *context);
 bool

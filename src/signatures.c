@@ -61,7 +61,7 @@ typedef struct signature_s {
 static void
 patch_get_pak_signkey_helper(sigscan_entry_t *e)
 {
-  if (!e || !e->addr) {
+  if (!e || !e->result_addr) {
     return;
   }
 
@@ -73,17 +73,17 @@ patch_get_pak_signkey_helper(sigscan_entry_t *e)
   };
 
   DWORD old_protect = 0;
-  if (VirtualProtect(e->addr, sizeof(patch), PAGE_EXECUTE_READWRITE, &old_protect)) {
-    mem_copy(e->addr, patch, sizeof(patch));
-    FlushInstructionCache(GetCurrentProcess(), e->addr, sizeof(patch));
-    VirtualProtect(e->addr, sizeof(patch), old_protect, &old_protect);
+  if (VirtualProtect(e->result_addr, sizeof(patch), PAGE_EXECUTE_READWRITE, &old_protect)) {
+    mem_copy(e->result_addr, patch, sizeof(patch));
+    FlushInstructionCache(GetCurrentProcess(), e->result_addr, sizeof(patch));
+    VirtualProtect(e->result_addr, sizeof(patch), old_protect, &old_protect);
   }
 }
 
 static void
 patch_setup_signed_pak_reader(sigscan_entry_t *e)
 {
-  if (!e || !e->addr) {
+  if (!e || !e->result_addr) {
     return;
   }
 
@@ -95,10 +95,10 @@ patch_setup_signed_pak_reader(sigscan_entry_t *e)
   };
 
   DWORD old_protect = 0;
-  if (VirtualProtect(e->addr, sizeof(patch), PAGE_EXECUTE_READWRITE, &old_protect)) {
-    mem_copy(e->addr, patch, sizeof(patch));
-    FlushInstructionCache(GetCurrentProcess(), e->addr, sizeof(patch));
-    VirtualProtect(e->addr, sizeof(patch), old_protect, &old_protect);
+  if (VirtualProtect(e->result_addr, sizeof(patch), PAGE_EXECUTE_READWRITE, &old_protect)) {
+    mem_copy(e->result_addr, patch, sizeof(patch));
+    FlushInstructionCache(GetCurrentProcess(), e->result_addr, sizeof(patch));
+    VirtualProtect(e->result_addr, sizeof(patch), old_protect, &old_protect);
   }
 }
 
@@ -122,6 +122,7 @@ static signature_t g_main_sigs[] = {
   SIG_ENTRY_NORMAL(LEA_ADDR,   globals.uobject_vtable,                        "48 8D 05 ? ? ? ? ? ? ? 48 8B FA 48 8B D9",                                                                                                                                                                      0x02A1A6E1, 0x0299E821),
   SIG_ENTRY_NORMAL(MOV64_ADDR, globals.gameplay_tags_manager_ptr,             "48 8B 0D ? ? ? ? B2 ? E8 ? ? ? ? 48 8B 0D ? ? ? ? E8",                                                                                                                                                          0x03FC72E3, 0x03DDD933),
   SIG_ENTRY_NORMAL(LEA_ADDR,   globals.on_gameplay_tag_tree_changed,          "48 8D 0D ? ? ? ? 41 C6 84 24",                                                                                                                                                                                  0x03FC467D, 0x03DDACCD),
+  SIG_ENTRY_NORMAL(MOV64_ADDR, globals.gmalloc,                               "48 8B 0D ? ? ? ? 48 89 7C 24 ? 48 85 C9 75 ? E8 ? ? ? ? 48 8B 0D ? ? ? ? ? ? ? 45 33 C0 BA 88 00 00 00",                                                                                                        0x00000000, 0x00000000),
   SIG_ENTRY_NORMAL(DIRECT,     static_load_object,                            "4C 89 4C 24 ? 48 89 54 24 ? 48 89 4C 24 ? 55 53 56 57 41 54 41 55 41 56 41 57 48 8B EC 48 83 EC ? 33 FF 49 8B F0",                                                                                              0x02A14930, 0x02998AC0),
   SIG_ENTRY_NORMAL(DIRECT,     static_construct_object,                       "48 89 5C 24 ? 48 89 6C 24 ? 48 89 74 24 ? 57 41 56 41 57 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 84 24 ? ? ? ? ? ? ? 48 8B D9",                                                                        0x02A1B9F0, 0x0299FB10),
   SIG_ENTRY_NORMAL(DIRECT,     create_default_object,                         "4C 8B DC 55 57 49 8D AB ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 85 ? ? ? ? 48 83 B9 ? ? ? ? 00 48 8B F9 0F 85",                                                                                0x02896DE0, 0x0281B000),
@@ -187,6 +188,8 @@ scan_signatures(signature_t *sigs, int count)
         LOG_ERROR("%s: %s", s->entry.name, sig_err_to_str(rc));
       }
       continue;
+    } else {
+      LOG_DEBUG("%48s: found match: 0x%08llX\n", s->entry.name, s->entry.match_rva);
     }
     
     if (s->patch) {
@@ -203,7 +206,7 @@ create_hooks(signature_t *sigs, int count)
   for (int i = 0; i < count; ++i) {
     signature_t *s = &sigs[i];
     if (s->resolved && s->detour) {
-      if (hook_chain_create(&s->hook, s->entry.addr, s->detour, s->original)) {
+      if (hook_chain_create(&s->hook, s->entry.result_addr, s->detour, s->original)) {
         s->hook_created = true;
       } else {
         LOG_ERROR("%s: failed to create hook", s->entry.name);
@@ -238,7 +241,7 @@ signatures_init(void)
 
   globals.num_user_spans   = sigscan_build_exec_spans(globals.user_spans, COUNTOF(globals.user_spans), user_module);
   globals.user_module_base = user_module;
-  if (globals.num_user_spans <= 0 || !sigscan_snapshot_exec_spans(globals.user_spans, globals.num_user_spans, &globals.perm)) {
+  if (globals.num_user_spans <= 0 || !sigscan_snapshot_exec_spans(globals.user_spans, globals.num_user_spans, globals.perm)) {
     LOG_ERROR("signatures: failed to snapshot executable sections");
     return;
   }

@@ -1,8 +1,8 @@
 #ifndef LUA_OVERDUB_INPUT_H
 #define LUA_OVERDUB_INPUT_H
 
-#include "input.h"
-#include "types.h"
+#include "overdub/input.h"
+#include "overdub/types.h"
 
 typedef struct lua_State lua_State;
 

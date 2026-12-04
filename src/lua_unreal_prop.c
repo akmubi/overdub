@@ -1,7 +1,6 @@
 #include "lua_unreal_prop.h"
 
 #include "globals.h"
-#include "scratch.h"
 
 #include "lua/src/lauxlib.h"
 #include "lua/src/lua.h"
@@ -311,13 +310,13 @@ lua_unreal_string_or_fname(lua_State *state, int idx, str_t *out)
     return false;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t text = unreal_fname_to_str(name->value, tmp.arena);
+    str_t text = unreal_fname_to_str(name->value, tmp.alloc);
     lua_pushlstring(state, (const char *)text.data, (size_t)text.len);
     lua_replace(state, idx);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   size_t      len  = 0;
   const char *text = lua_tolstring(state, idx, &len);
@@ -924,7 +923,7 @@ lua_unreal_copy_compatible_value(lua_State *state, int value_idx, fprop_t *prop,
 }
 
 static bool
-lua_unreal_string_like(lua_State *state, int value_idx, arena_t *arena, str_t *out)
+lua_unreal_string_like(lua_State *state, int value_idx, allocator_t alloc, str_t *out)
 {
   value_idx = lua_absindex(state, value_idx);
   *out = STR_NULL;
@@ -945,7 +944,7 @@ lua_unreal_string_like(lua_State *state, int value_idx, arena_t *arena, str_t *o
   fprop_t *source_prop  = NULL;
   void    *source_value = NULL;
   return lua_unreal_value_resolve(state, value_idx, &source_prop, &source_value, NULL) &&
-         unreal_fprop_read_string(source_prop, source_value, arena, out);
+         unreal_fprop_read_string(source_prop, source_value, alloc, out);
 }
 
 static bool
@@ -1045,11 +1044,11 @@ lua_unreal_write_initialized_ex(lua_State *state, int value_idx, fprop_t *prop, 
       return true;
     }
 
-    bool        ok  = false;
-    tmp_arena_t tmp = scratch_begin(NULL);
+    bool   ok  = false;
+    temp_t tmp = temp_begin();
     {
       str_t text = STR_NULL;
-      if (!lua_unreal_string_like(state, value_idx, tmp.arena, &text)) {
+      if (!lua_unreal_string_like(state, value_idx, tmp.alloc, &text)) {
         lua_unreal_error_set(error, error_cap, "expected a string, FString, or FText");
       } else if (lua_unreal_string_has_embedded_null(text)) {
         lua_unreal_error_set(error, error_cap, "Unreal strings cannot contain embedded null bytes");
@@ -1060,13 +1059,13 @@ lua_unreal_write_initialized_ex(lua_State *state, int value_idx, fprop_t *prop, 
         }
       } else {
         /* unreal_fprop_import_text uses PPF_None. FString and plain FText input therefore consume raw text; quoting here would store the quotes */
-        ok = unreal_fprop_import_text(prop, dst, owner, text, tmp.arena);
+        ok = unreal_fprop_import_text(prop, dst, owner, text);
         if (!ok) {
           lua_unreal_error_set(error, error_cap, "could not import the string value");
         }
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     return ok;
   }
 
@@ -1113,12 +1112,12 @@ lua_unreal_write_initialized_ex(lua_State *state, int value_idx, fprop_t *prop, 
       return false;
     }
 
-    bool        ok  = false;
-    tmp_arena_t tmp = scratch_begin(NULL);
+    bool   ok  = false;
+    temp_t tmp = temp_begin();
     {
-      ok = unreal_fprop_import_text(prop, dst, owner, path, tmp.arena);
+      ok = unreal_fprop_import_text(prop, dst, owner, path);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (!ok) {
       lua_unreal_error_set(error, error_cap, "could not import the soft reference path");
@@ -1190,11 +1189,10 @@ lua_unreal_write_initialized(lua_State *state, int value_idx, fprop_t *prop, voi
 }
 
 static bool
-lua_unreal_temporary_from_lua(lua_State *state, int value_idx, fprop_t *prop, uobject_t *owner, arena_t *arena,
-                              void **out_value, char *error, size_t error_cap)
+lua_unreal_temporary_from_lua(lua_State *state, int value_idx, fprop_t *prop, uobject_t *owner, allocator_t alloc, void **out_value, char *error, size_t error_cap)
 {
   *out_value = NULL;
-  if (!prop || prop->array_dim != 1 || prop->elem_size <= 0 || !arena) {
+  if (!prop || prop->array_dim != 1 || prop->elem_size <= 0) {
     lua_unreal_error_set(error, error_cap, "invalid container element property");
     return false;
   }
@@ -1209,7 +1207,7 @@ lua_unreal_temporary_from_lua(lua_State *state, int value_idx, fprop_t *prop, uo
     return false;
   }
 
-  void *temporary = arena_push_zero_aligned(arena, (uint64_t)prop->elem_size, (uint64_t)alignment);
+  void *temporary = allocator_alloc_zero(alloc, (uint64_t)prop->elem_size, (uint64_t)alignment);
   if (!temporary) {
     lua_unreal_error_set(error, error_cap, "could not allocate a temporary container element");
     return false;
@@ -1318,12 +1316,12 @@ lua_unreal_write_array(lua_State *state, int value_idx, fprop_array_t *prop, voi
   for (lua_Unsigned i = 1; i <= count; ++i) {
     lua_rawgeti(state, value_idx, (lua_Integer)i);
 
-    bool        ok  = false;
-    tmp_arena_t tmp = scratch_begin(NULL);
+    bool   ok  = false;
+    temp_t tmp = temp_begin();
     {
       void *element = NULL;
 
-      ok = lua_unreal_temporary_from_lua(state, -1, prop->inner, owner, tmp.arena, &element, error, error_cap);
+      ok = lua_unreal_temporary_from_lua(state, -1, prop->inner, owner, tmp.alloc, &element, error, error_cap);
       if (ok) {
         ok = unreal_array_add(dst, prop, element) >= 0;
         unreal_fprop_destroy_value(prop->inner, element);
@@ -1332,7 +1330,7 @@ lua_unreal_write_array(lua_State *state, int value_idx, fprop_array_t *prop, voi
         }
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     lua_pop(state, 1);
     if (!ok) {
@@ -1370,12 +1368,12 @@ lua_unreal_write_set(lua_State *state, int value_idx, fprop_set_t *prop, void *d
 
   for (lua_Unsigned i = 1; i <= count; ++i) {
     lua_rawgeti(state, value_idx, (lua_Integer)i);
-    bool        ok  = false;
-    tmp_arena_t tmp = scratch_begin(NULL);
+    bool   ok  = false;
+    temp_t tmp = temp_begin();
     {
       void *element = NULL;
 
-      ok = lua_unreal_temporary_from_lua(state, -1, prop->elem_prop, owner, tmp.arena, &element, error, error_cap);
+      ok = lua_unreal_temporary_from_lua(state, -1, prop->elem_prop, owner, tmp.alloc, &element, error, error_cap);
       if (ok) {
         unreal_set_add(dst, prop, element);
         ok = unreal_set_contains(dst, prop, element);
@@ -1385,7 +1383,7 @@ lua_unreal_write_set(lua_State *state, int value_idx, fprop_set_t *prop, void *d
         }
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     lua_pop(state, 1);
     if (!ok) {
@@ -1423,13 +1421,13 @@ lua_unreal_write_map(lua_State *state, int value_idx, fprop_map_t *prop, void *d
 
   lua_pushnil(state);
   while (lua_next(state, value_idx) != 0) {
-    bool        added = false;
-    tmp_arena_t tmp   = scratch_begin(NULL);
+    bool   added = false;
+    temp_t tmp   = temp_begin();
     {
       void *key    = NULL;
       void *val    = NULL;
-      bool  key_ok = lua_unreal_temporary_from_lua(state, -2, prop->key_prop, owner, tmp.arena, &key, error, error_cap);
-      bool  val_ok = key_ok && lua_unreal_temporary_from_lua(state, -1, prop->val_prop, owner, tmp.arena, &val, error, error_cap);
+      bool  key_ok = lua_unreal_temporary_from_lua(state, -2, prop->key_prop, owner, tmp.alloc, &key, error, error_cap);
+      bool  val_ok = key_ok && lua_unreal_temporary_from_lua(state, -1, prop->val_prop, owner, tmp.alloc, &val, error, error_cap);
 
       if (val_ok) {
         unreal_map_add(dst, prop, key, val);
@@ -1447,7 +1445,7 @@ lua_unreal_write_map(lua_State *state, int value_idx, fprop_map_t *prop, void *d
         unreal_fprop_destroy_value(prop->key_prop, key);
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     lua_pop(state, 1);
     if (!added) {
@@ -1498,10 +1496,10 @@ lua_unreal_write_struct_table(lua_State *state, int value_idx, ustruct_t *type, 
       continue;
     }
 
-    bool        ok  = false;
-    tmp_arena_t tmp = scratch_begin(NULL);
+    bool   ok  = false;
+    temp_t tmp = temp_begin();
     {
-      str_t name = unreal_fname_to_str(field->name, tmp.arena);
+      str_t name = unreal_fname_to_str(field->name, tmp.alloc);
       lua_pushlstring(state, (const char *)name.data, (size_t)name.len);
       lua_rawget(state, value_idx);
 
@@ -1515,7 +1513,7 @@ lua_unreal_write_struct_table(lua_State *state, int value_idx, ustruct_t *type, 
       }
       lua_pop(state, 1);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (!ok) {
       if (error && error[0] == '\0') {
@@ -1578,10 +1576,10 @@ lua_unreal_write_transactional(lua_State *state, int value_idx, fprop_t *prop, v
     return false;
   }
 
-  bool        copied = false;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  bool   copied = false;
+  temp_t tmp    = temp_begin();
   {
-    void *temporary   = arena_push_zero_aligned(tmp.arena, value_size, (uint64_t)alignment);
+    void *temporary   = allocator_alloc_zero(tmp.alloc, value_size, (uint64_t)alignment);
     bool  initialized = temporary   && unreal_fprop_initialize_value(prop, temporary);
     bool  written     = initialized && lua_unreal_write_initialized(state, value_idx, prop, temporary, owner, error, error_cap);
 
@@ -1603,7 +1601,7 @@ lua_unreal_write_transactional(lua_State *state, int value_idx, fprop_t *prop, v
     }
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
   return copied;
 }
 
@@ -1634,10 +1632,10 @@ lua_unreal_write_fixed_element_transactional(lua_State *state, int value_idx, fp
     return false;
   }
 
-  bool        copied = false;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  bool   copied = false;
+  temp_t tmp    = temp_begin();
   {
-    void *temporary   = arena_push_zero_aligned(tmp.arena, value_size, (uint64_t)alignment);
+    void *temporary   = allocator_alloc_zero(tmp.alloc, value_size, (uint64_t)alignment);
     bool  initialized = temporary && unreal_fprop_initialize_value(prop, temporary);
     bool  cloned      = initialized && unreal_fprop_copy_complete_value(prop, temporary, array);
     void *element     = cloned ? unreal_fprop_value_at(prop, temporary, element_idx) : NULL;
@@ -1656,7 +1654,7 @@ lua_unreal_write_fixed_element_transactional(lua_State *state, int value_idx, fp
       unreal_fprop_destroy_value(prop, temporary);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return copied;
 }
 
@@ -1808,12 +1806,12 @@ lua_unreal_value_index(lua_State *state)
       return luaL_error(state, "map metadata is incomplete");
     }
 
-    char        conversion_error[LUA_UNREAL_ERROR_CAP] = {0};
-    int         result = 0;
-    tmp_arena_t tmp    = scratch_begin(NULL);
+    char   conversion_error[LUA_UNREAL_ERROR_CAP] = {0};
+    int    result = 0;
+    temp_t tmp    = temp_begin();
     {
       void *key       = NULL;
-      bool  converted = lua_unreal_temporary_from_lua(state, 2, map_prop->key_prop, owner, tmp.arena, &key, conversion_error, sizeof(conversion_error));
+      bool  converted = lua_unreal_temporary_from_lua(state, 2, map_prop->key_prop, owner, tmp.alloc, &key, conversion_error, sizeof(conversion_error));
       void *value     = converted ? unreal_map_find_value_ptr(parent_value, map_prop, key) : NULL;
       if (value) {
         result = lua_unreal_map_value_push(state, map_prop, value, key, owner, 1);
@@ -1823,7 +1821,7 @@ lua_unreal_value_index(lua_State *state)
         unreal_fprop_destroy_value(map_prop->key_prop, key);
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (result) {
       return result;
@@ -1891,12 +1889,12 @@ lua_unreal_value_newindex(lua_State *state)
       return luaL_error(state, "array index is out of range");
     }
 
-    bool        converted = false;
-    tmp_arena_t tmp       = scratch_begin(NULL);
+    bool   converted = false;
+    temp_t tmp       = temp_begin();
     {
       void *element = NULL;
 
-      converted = lua_unreal_temporary_from_lua(state, 3, array_prop->inner, owner, tmp.arena, &element, error, sizeof(error));
+      converted = lua_unreal_temporary_from_lua(state, 3, array_prop->inner, owner, tmp.alloc, &element, error, sizeof(error));
       if (converted) {
         int32_t index = (int32_t)lua_index - 1;
         bool    append = index == count;
@@ -1919,7 +1917,7 @@ lua_unreal_value_newindex(lua_State *state)
         }
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (!converted) {
       return luaL_error(state, "could not assign array element: %s", error[0] ? error : "conversion failed");
@@ -1933,17 +1931,17 @@ lua_unreal_value_newindex(lua_State *state)
       return luaL_error(state, "map metadata is incomplete");
     }
 
-    bool        ok  = false;
-    tmp_arena_t tmp = scratch_begin(NULL);
+    bool   ok  = false;
+    temp_t tmp = temp_begin();
     {
       void *key    = NULL;
       void *val    = NULL;
 
-      ok = lua_unreal_temporary_from_lua(state, 2, map_prop->key_prop, owner, tmp.arena, &key, error, sizeof(error));
+      ok = lua_unreal_temporary_from_lua(state, 2, map_prop->key_prop, owner, tmp.alloc, &key, error, sizeof(error));
       if (ok && lua_isnil(state, 3)) {
         unreal_map_remove(parent_value, map_prop, key);
       } else if (ok) {
-        ok = lua_unreal_temporary_from_lua(state, 3, map_prop->val_prop, owner, tmp.arena, &val, error, sizeof(error));
+        ok = lua_unreal_temporary_from_lua(state, 3, map_prop->val_prop, owner, tmp.alloc, &val, error, sizeof(error));
         if (ok) {
           unreal_map_add(parent_value, map_prop, key, val);
           ok = unreal_map_find_value_ptr(parent_value, map_prop, key) != NULL;
@@ -1958,7 +1956,7 @@ lua_unreal_value_newindex(lua_State *state)
         unreal_fprop_destroy_value(map_prop->key_prop, key);
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (!ok) {
       return luaL_error(state, "could not assign map value: %s", error[0] ? error : "conversion failed");
@@ -2401,22 +2399,22 @@ lua_unreal_value_to_string_lua(lua_State *state)
     return luaL_error(state, "the reflected value is no longer valid");
   }
 
-  bool        ok   = false;
-  tmp_arena_t tmp  = scratch_begin(NULL);
+  bool   ok   = false;
+  temp_t tmp  = temp_begin();
   {
     str_t text = STR_NULL;
     unreal_prop_kind_t kind = unreal_fprop_get_kind(prop);
     if (kind == UNREAL_PROP_KIND_STRING || kind == UNREAL_PROP_KIND_TEXT) {
-      ok = unreal_fprop_read_string(prop, value, tmp.arena, &text);
+      ok = unreal_fprop_read_string(prop, value, tmp.alloc, &text);
     } else if (lua_unreal_kind_is_soft_object(kind)) {
-      ok = unreal_fprop_read_soft_path(prop, value, tmp.arena, &text);
+      ok = unreal_fprop_read_soft_path(prop, value, tmp.alloc, &text);
     }
 
     if (ok) {
       lua_pushlstring(state, (const char *)text.data, (size_t)text.len);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!ok) {
     return luaL_error(state, "ToString is only available for FString, FText, and soft references");
@@ -2486,14 +2484,14 @@ lua_unreal_fstring_append_lua(lua_State *state)
     return luaL_error(state, "Append requires a live FString");
   }
 
-  char        error[LUA_UNREAL_ERROR_CAP] = {0};
-  bool        ok  = false;
-  tmp_arena_t tmp = scratch_begin(NULL);
+  char   error[LUA_UNREAL_ERROR_CAP] = {0};
+  bool   ok  = false;
+  temp_t tmp = temp_begin();
   {
     str_t current = STR_NULL;
     str_t suffix  = STR_NULL;
-    if (unreal_fprop_read_string(prop, value, tmp.arena, &current) && lua_unreal_string_like(state, 2, tmp.arena, &suffix)) {
-      str_t combined = str_push_concat(tmp.arena, current, suffix);
+    if (unreal_fprop_read_string(prop, value, tmp.alloc, &current) && lua_unreal_string_like(state, 2, tmp.alloc, &suffix)) {
+      str_t combined = str_concat(tmp.alloc, current, suffix);
       lua_pushlstring(state, (const char *)combined.data, (size_t)combined.len);
       ok = lua_unreal_write_transactional(state, -1, prop, value, owner, error, sizeof(error));
       lua_pop(state, 1);
@@ -2501,7 +2499,7 @@ lua_unreal_fstring_append_lua(lua_State *state)
       lua_unreal_error_set(error, sizeof(error), "expected a string or FString");
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!ok) {
     return luaL_error(state, "could not append to FString: %s", error[0] ? error : "conversion failed");
@@ -2520,16 +2518,16 @@ lua_unreal_fstring_find_lua(lua_State *state)
     return luaL_error(state, "Find requires a live FString");
   }
 
-  int         result   = 0;
-  bool        readable = false;
-  tmp_arena_t tmp      = scratch_begin(NULL);
+  int    result   = 0;
+  bool   readable = false;
+  temp_t tmp      = temp_begin();
   {
     str_t current = STR_NULL;
     str_t search  = STR_NULL;
-    readable = unreal_fprop_read_string(prop, value, tmp.arena, &current) && lua_unreal_string_like(state, 2, tmp.arena, &search);
+    readable = unreal_fprop_read_string(prop, value, tmp.alloc, &current) && lua_unreal_string_like(state, 2, tmp.alloc, &search);
     if (readable) {
-      str16_t haystack = str16_from_str(tmp.arena, current);
-      str16_t needle   = str16_from_str(tmp.arena, search);
+      str16_t haystack = str16_from_str(tmp.alloc, current);
+      str16_t needle   = str16_from_str(tmp.alloc, search);
       bool    found    = false;
       for (uint64_t i = 0; i + needle.len <= haystack.len && !found; ++i) {
         bool match = true;
@@ -2553,7 +2551,7 @@ lua_unreal_fstring_find_lua(lua_State *state)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!readable) {
     return luaL_error(state, "Find expects a string or FString");
@@ -2572,15 +2570,15 @@ lua_unreal_fstring_has_affix_lua(lua_State *state, bool suffix)
     return luaL_error(state, "%s requires a live FString", suffix ? "EndsWith" : "StartsWith");
   }
 
-  bool        matches = false;
-  int         result  = 1;
-  tmp_arena_t tmp     = scratch_begin(NULL);
+  bool   matches = false;
+  int    result  = 1;
+  temp_t tmp     = temp_begin();
   {
     str_t current = STR_NULL;
     str_t affix   = STR_NULL;
-    if (unreal_fprop_read_string(prop, value, tmp.arena, &current) && lua_unreal_string_like(state, 2, tmp.arena, &affix)) {
-      str16_t haystack = str16_from_str(tmp.arena, current);
-      str16_t needle   = str16_from_str(tmp.arena, affix);
+    if (unreal_fprop_read_string(prop, value, tmp.alloc, &current) && lua_unreal_string_like(state, 2, tmp.alloc, &affix)) {
+      str16_t haystack = str16_from_str(tmp.alloc, current);
+      str16_t needle   = str16_from_str(tmp.alloc, affix);
       if (needle.len <= haystack.len) {
         uint64_t offset = suffix ? haystack.len - needle.len : 0;
         matches = true;
@@ -2595,7 +2593,7 @@ lua_unreal_fstring_has_affix_lua(lua_State *state, bool suffix)
       result = luaL_error(state, "%s expects a string or FString", suffix ? "EndsWith" : "StartsWith");
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   lua_pushboolean(state, matches);
   return result;
@@ -2625,17 +2623,17 @@ lua_unreal_fstring_change_case_lua(lua_State *state, bool upper)
     return luaL_error(state, "%s requires a live FString", upper ? "ToUpper" : "ToLower");
   }
 
-  int         result = 0;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  int    result = 0;
+  temp_t tmp    = temp_begin();
   {
     str_t current = STR_NULL;
-    if (unreal_fprop_read_string(prop, value, tmp.arena, &current)) {
-      str_t changed = upper ? str_to_upper(tmp.arena, current) : str_to_lower(tmp.arena, current);
+    if (unreal_fprop_read_string(prop, value, tmp.alloc, &current)) {
+      str_t changed = upper ? str_to_upper(tmp.alloc, current) : str_to_lower(tmp.alloc, current);
       lua_pushlstring(state, (const char *)changed.data, (size_t)changed.len);
 
       char  error[LUA_UNREAL_ERROR_CAP] = {0};
       void *temporary = NULL;
-      if (lua_unreal_temporary_from_lua(state, -1, prop, owner, tmp.arena, &temporary, error, sizeof(error))) {
+      if (lua_unreal_temporary_from_lua(state, -1, prop, owner, tmp.alloc, &temporary, error, sizeof(error))) {
         lua_pop(state, 1);
         result = lua_unreal_owned_push(state, prop, temporary, owner);
         unreal_fprop_destroy_value(prop, temporary);
@@ -2644,7 +2642,7 @@ lua_unreal_fstring_change_case_lua(lua_State *state, bool upper)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!result) {
     return luaL_error(state, "could not create the converted FString");
@@ -2706,12 +2704,12 @@ lua_unreal_value_to_table_lua(lua_State *state)
         return luaL_error(state, "could not marshal a struct field");
       }
 
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        str_t name = unreal_fname_to_str(field->name, tmp.arena);
+        str_t name = unreal_fname_to_str(field->name, tmp.alloc);
         lua_setfield(state, -2, (const char *)name.data);
       }
-      scratch_end(tmp);
+      temp_end(tmp);
     }
     return 1;
   }
@@ -2838,15 +2836,15 @@ lua_unreal_value_add_lua(lua_State *state)
 
   char        error[LUA_UNREAL_ERROR_CAP] = {0};
 
-  int         result_count = 0;
-  tmp_arena_t tmp          = scratch_begin(NULL);
+  int    result_count = 0;
+  temp_t tmp          = temp_begin();
   {
     unreal_prop_kind_t kind = unreal_fprop_get_kind(prop);
     switch (kind) {
       case UNREAL_PROP_KIND_ARRAY: {
         fprop_array_t *array_prop = (fprop_array_t *)prop;
         void          *element    = NULL;
-        bool           ok         = array_prop->inner && lua_unreal_temporary_from_lua(state, 2, array_prop->inner, owner, tmp.arena, &element, error, sizeof(error));
+        bool           ok         = array_prop->inner && lua_unreal_temporary_from_lua(state, 2, array_prop->inner, owner, tmp.alloc, &element, error, sizeof(error));
         int32_t        index      = ok ? unreal_array_add(value, array_prop, element) : -1;
         if (element) {
           unreal_fprop_destroy_value(array_prop->inner, element);
@@ -2866,7 +2864,7 @@ lua_unreal_value_add_lua(lua_State *state)
         void        *element  = NULL;
         bool         ok       = AS_BOOL(set_prop->elem_prop);
 
-        ok = ok && lua_unreal_temporary_from_lua(state, 2, set_prop->elem_prop, owner, tmp.arena, &element, error, sizeof(error));
+        ok = ok && lua_unreal_temporary_from_lua(state, 2, set_prop->elem_prop, owner, tmp.alloc, &element, error, sizeof(error));
         if (ok) {
           unreal_set_add(value, set_prop, element);
           ok = unreal_set_contains(value, set_prop, element);
@@ -2890,8 +2888,8 @@ lua_unreal_value_add_lua(lua_State *state)
         void        *key      = NULL;
         void        *val      = NULL;
         bool         ok       = map_prop->key_prop && map_prop->val_prop &&
-                                lua_unreal_temporary_from_lua(state, 2, map_prop->key_prop, owner, tmp.arena, &key, error, sizeof(error)) &&
-                                lua_unreal_temporary_from_lua(state, 3, map_prop->val_prop, owner, tmp.arena, &val, error, sizeof(error));
+                                lua_unreal_temporary_from_lua(state, 2, map_prop->key_prop, owner, tmp.alloc, &key, error, sizeof(error)) &&
+                                lua_unreal_temporary_from_lua(state, 3, map_prop->val_prop, owner, tmp.alloc, &val, error, sizeof(error));
         if (ok) {
           unreal_map_add(value, map_prop, key, val);
           ok = unreal_map_find_value_ptr(value, map_prop, key) != NULL;
@@ -2920,7 +2918,7 @@ lua_unreal_value_add_lua(lua_State *state)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result_count;
 }
 
@@ -2944,20 +2942,20 @@ lua_unreal_value_insert_lua(lua_State *state)
     return luaL_error(state, "array insertion index is out of range");
   }
 
-  char        error[LUA_UNREAL_ERROR_CAP] = {0};
-  bool        ok  = false;
-  tmp_arena_t tmp = scratch_begin(NULL);
+  char   error[LUA_UNREAL_ERROR_CAP] = {0};
+  bool   ok  = false;
+  temp_t tmp = temp_begin();
   {
     void *element = NULL;
 
-    ok = lua_unreal_temporary_from_lua(state, 3, array_prop->inner, owner, tmp.arena, &element, error, sizeof(error));
+    ok = lua_unreal_temporary_from_lua(state, 3, array_prop->inner, owner, tmp.alloc, &element, error, sizeof(error));
     if (ok) {
       unreal_array_insert(value, array_prop, (int32_t)lua_index - 1, element);
       ok = unreal_array_num(value, array_prop) == count + 1;
       unreal_fprop_destroy_value(array_prop->inner, element);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!ok) {
     return luaL_error(state, "could not insert array element: %s", error[0] ? error : "mutation failed");
@@ -2991,14 +2989,14 @@ lua_unreal_value_contains_lua(lua_State *state)
     return luaL_error(state, "this reflected value does not support Contains");
   }
 
-  char        error[LUA_UNREAL_ERROR_CAP] = {0};
-  bool        converted = false;
-  bool        found     = false;
-  tmp_arena_t tmp       = scratch_begin(NULL);
+  char   error[LUA_UNREAL_ERROR_CAP] = {0};
+  bool   converted = false;
+  bool   found     = false;
+  temp_t tmp       = temp_begin();
   {
     void  *element = NULL;
 
-    converted = lua_unreal_temporary_from_lua(state, 2, element_prop, owner, tmp.arena, &element, error, sizeof(error));
+    converted = lua_unreal_temporary_from_lua(state, 2, element_prop, owner, tmp.alloc, &element, error, sizeof(error));
     if (converted && kind == UNREAL_PROP_KIND_ARRAY) {
       fprop_array_t *array_prop = (fprop_array_t *)prop;
       int32_t count = unreal_array_num(value, array_prop);
@@ -3016,7 +3014,7 @@ lua_unreal_value_contains_lua(lua_State *state)
       unreal_fprop_destroy_value(element_prop, element);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!converted) {
     return luaL_error(state, "could not convert the lookup value: %s", error[0] ? error : "conversion failed");
@@ -3052,13 +3050,13 @@ lua_unreal_value_find_lua(lua_State *state)
     return luaL_error(state, "TMap metadata is incomplete");
   }
 
-  char        error[LUA_UNREAL_ERROR_CAP] = {0};
-  int         result = 0;
-  bool        converted = false;
-  tmp_arena_t tmp = scratch_begin(NULL);
+  char   error[LUA_UNREAL_ERROR_CAP] = {0};
+  int    result    = 0;
+  bool   converted = false;
+  temp_t tmp       = temp_begin();
   {
     void *key = NULL;
-    converted = lua_unreal_temporary_from_lua(state, 2, map_prop->key_prop, owner, tmp.arena, &key, error, sizeof(error));
+    converted = lua_unreal_temporary_from_lua(state, 2, map_prop->key_prop, owner, tmp.alloc, &key, error, sizeof(error));
     void *found = converted ? unreal_map_find_value_ptr(value, map_prop, key) : NULL;
     if (found) {
       result = lua_unreal_map_value_push(state, map_prop, found, key, owner, 1);
@@ -3068,7 +3066,7 @@ lua_unreal_value_find_lua(lua_State *state)
       unreal_fprop_destroy_value(map_prop->key_prop, key);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!converted) {
     return luaL_error(state, "could not convert the map key: %s", error[0] ? error : "conversion failed");
@@ -3116,14 +3114,14 @@ lua_unreal_value_remove_lua(lua_State *state)
     return luaL_error(state, "this reflected value does not support Remove");
   }
 
-  char        error[LUA_UNREAL_ERROR_CAP] = {0};
-  bool        converted = false;
-  bool        removed   = false;
-  tmp_arena_t tmp       = scratch_begin(NULL);
+  char   error[LUA_UNREAL_ERROR_CAP] = {0};
+  bool   converted = false;
+  bool   removed   = false;
+  temp_t tmp       = temp_begin();
   {
     void *element = NULL;
 
-    converted = lua_unreal_temporary_from_lua(state, 2, element_prop, owner, tmp.arena, &element, error, sizeof(error));
+    converted = lua_unreal_temporary_from_lua(state, 2, element_prop, owner, tmp.alloc, &element, error, sizeof(error));
     if (converted && kind == UNREAL_PROP_KIND_SET) {
       removed = unreal_set_remove(value, (fprop_set_t *)prop, element);
     } else if (converted) {
@@ -3134,7 +3132,7 @@ lua_unreal_value_remove_lua(lua_State *state)
       unreal_fprop_destroy_value(element_prop, element);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!converted) {
     return luaL_error(state, "could not convert the removal value: %s", error[0] ? error : "conversion failed");
@@ -3161,14 +3159,14 @@ lua_unreal_value_tostring(lua_State *state)
     return lua_unreal_value_to_string_lua(state);
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t type    = unreal_fprop_push_type_name(prop, tmp.arena);
-    str_t summary = unreal_fprop_push_value_summary(prop, value, prop->elem_size, tmp.arena);
-    str_t text    = str_push_fmt(tmp.arena, "%.*s: %.*s", STR_ARG(type), STR_ARG(summary));
+    str_t type    = unreal_fprop_push_type_name(prop, tmp.alloc);
+    str_t summary = unreal_fprop_push_value_summary(prop, value, prop->elem_size, tmp.alloc);
+    str_t text    = str_fmt(tmp.alloc, "%.*s: %.*s", STR_ARG(type), STR_ARG(summary));
     lua_pushlstring(state, (const char *)text.data, (size_t)text.len);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -3198,15 +3196,15 @@ lua_unreal_object_check_live(lua_State *state, int idx)
 static int
 lua_unreal_object_get_full_name_lua(lua_State *state)
 {
-  uobject_t  *object = lua_unreal_object_check_live(state, 1);
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  uobject_t *object = lua_unreal_object_check_live(state, 1);
+  temp_t     tmp    = temp_begin();
   {
-    str_t path       = unreal_uobject_push_ue_path_name(object, tmp.arena);
-    str_t class_name = object->cls ? unreal_fname_to_str(object->cls->name, tmp.arena) : STR_NULL;
-    str_t full_name  = str_is_empty(class_name) ? path : str_push_fmt(tmp.arena, "%.*s %.*s", STR_ARG(class_name), STR_ARG(path));
+    str_t path       = unreal_uobject_push_ue_path_name(object, tmp.alloc);
+    str_t class_name = object->cls ? unreal_fname_to_str(object->cls->name, tmp.alloc) : STR_NULL;
+    str_t full_name  = str_is_empty(class_name) ? path : str_fmt(tmp.alloc, "%.*s %.*s", STR_ARG(class_name), STR_ARG(path));
     lua_pushlstring(state, (const char *)full_name.data, (size_t)full_name.len);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -3345,12 +3343,12 @@ lua_unreal_object_tostring(lua_State *state)
     return 1;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t name = unreal_uobject_push_full_name(object, tmp.arena);
+    str_t name = unreal_uobject_push_full_name(object, tmp.alloc);
     lua_pushlstring(state, (const char *)name.data, (size_t)name.len);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -3444,12 +3442,12 @@ lua_unreal_data_table_row_tostring_lua(lua_State *state)
     return 1;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t name = unreal_fname_to_str(row->row_name, tmp.arena);
+    str_t name = unreal_fname_to_str(row->row_name, tmp.alloc);
     lua_pushlstring(state, (const char *)name.data, (size_t)name.len);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -3551,12 +3549,12 @@ lua_unreal_data_table_get_row_map_lua(lua_State *state)
         continue;
       }
 
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        str_t text = unreal_fname_to_str(name, tmp.arena);
+        str_t text = unreal_fname_to_str(name, tmp.alloc);
         lua_pushlstring(state, (const char *)text.data, (size_t)text.len);
       }
-      scratch_end(tmp);
+      temp_end(tmp);
 
       lua_unreal_data_table_row_push(state, table, name);
       lua_rawset(state, -3);
@@ -3607,16 +3605,16 @@ lua_unreal_data_table_add_row_lua(lua_State *state)
     }
   }
 
-  char        error[LUA_UNREAL_ERROR_CAP] = {0};
-  bool        added = false;
-  tmp_arena_t tmp   = scratch_begin(NULL);
+  char   error[LUA_UNREAL_ERROR_CAP] = {0};
+  bool   added = false;
+  temp_t tmp   = temp_begin();
   {
     void *temporary   = NULL;
     bool  initialized = false;
     if (!source && lua_type(state, value_idx) == LUA_TTABLE) {
       int32_t alignment = MAX_VAL(row_struct->min_alignment, 1);
       if (alignment <= LUA_UNREAL_MAX_ALIGNMENT) {
-        temporary = arena_push_zero_aligned(tmp.arena, MAX_VAL((uint64_t)row_struct->props_size, 1ULL), (uint64_t)alignment);
+        temporary = allocator_alloc_zero(tmp.alloc, MAX_VAL((uint64_t)row_struct->props_size, 1ULL), (uint64_t)alignment);
       }
 
       initialized = temporary && unreal_ustruct_initialize_struct((ustruct_t *)row_struct, temporary, 1);
@@ -3645,7 +3643,7 @@ lua_unreal_data_table_add_row_lua(lua_State *state)
       unreal_ustruct_destroy_struct((ustruct_t *)row_struct, temporary, 1);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!added) {
     return luaL_error(state, "could not add UDataTable row: %s", error[0] ? error : "conversion failed");
@@ -3684,12 +3682,12 @@ lua_unreal_data_table_get_row_names_lua(lua_State *state)
         continue;
       }
 
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        str_t text = unreal_fname_to_str(TMAP_KEY_AT(map, idx), tmp.arena);
+        str_t text = unreal_fname_to_str(TMAP_KEY_AT(map, idx), tmp.alloc);
         lua_pushlstring(state, (const char *)text.data, (size_t)text.len);
       }
-      scratch_end(tmp);
+      temp_end(tmp);
 
       lua_rawseti(state, -2, ++output_idx);
     }
@@ -3714,12 +3712,12 @@ lua_unreal_data_table_get_all_rows_lua(lua_State *state)
       }
 
       lua_createtable(state, 0, 2);
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        str_t text = unreal_fname_to_str(name, tmp.arena);
+        str_t text = unreal_fname_to_str(name, tmp.alloc);
         lua_pushlstring(state, (const char *)text.data, (size_t)text.len);
       }
-      scratch_end(tmp);
+      temp_end(tmp);
 
       lua_setfield(state, -2, "Name");
       lua_unreal_data_table_row_push(state, table, name);
@@ -3740,10 +3738,10 @@ lua_unreal_data_table_for_each_row_lua(lua_State *state)
   tmap_fname_uint8ptr_t *map          = unreal_udata_table_get_row_map(table);
   int32_t                count        = map ? TMAP_NUM(map) : 0;
 
-  int         result = 0;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  int    result = 0;
+  temp_t tmp    = temp_begin();
   {
-    fname_t *names = count > 0 ? ARENA_PUSH_ARRAY(tmp.arena, fname_t, count) : NULL;
+    fname_t *names = count > 0 ? ALLOCATOR_ALLOC_ARRAY(tmp.alloc, fname_t, count) : NULL;
     if (count <= 0 || names) {
       int32_t name_count = 0;
       if (map) {
@@ -3761,7 +3759,7 @@ lua_unreal_data_table_for_each_row_lua(lua_State *state)
         }
 
         lua_pushvalue(state, callback_idx);
-        str_t text = unreal_fname_to_str(name, tmp.arena);
+        str_t text = unreal_fname_to_str(name, tmp.alloc);
         lua_pushlstring(state, (const char *)text.data, (size_t)text.len);
         lua_unreal_data_table_row_push(state, table, name);
 
@@ -3780,7 +3778,7 @@ lua_unreal_data_table_for_each_row_lua(lua_State *state)
       result = luaL_error(state, "could not allocate UDataTable row-name snapshot");
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return result;
 }
@@ -4011,15 +4009,15 @@ lua_unreal_property_get_full_name_lua(lua_State *state)
   fprop_t   *prop  = lua_unreal_property_check_live(state, 1);
   uobject_t *owner = lua_unreal_property_owner_object(state, 1);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t class_name = prop->cls ? unreal_fname_to_str(prop->cls->name, tmp.arena) : STR_LIT("Property");
-    str_t prop_name  = unreal_fname_to_str(prop->name, tmp.arena);
-    str_t owner_name = owner ? unreal_uobject_push_full_name(owner, tmp.arena) : STR_LIT("<unknown>");
-    str_t full_name  = str_push_fmt(tmp.arena, "%.*s %.*s.%.*s", STR_ARG(class_name), STR_ARG(owner_name), STR_ARG(prop_name));
+    str_t class_name = prop->cls ? unreal_fname_to_str(prop->cls->name, tmp.alloc) : STR_LIT("Property");
+    str_t prop_name  = unreal_fname_to_str(prop->name, tmp.alloc);
+    str_t owner_name = owner ? unreal_uobject_push_full_name(owner, tmp.alloc) : STR_LIT("<unknown>");
+    str_t full_name  = str_fmt(tmp.alloc, "%.*s %.*s.%.*s", STR_ARG(class_name), STR_ARG(owner_name), STR_ARG(prop_name));
     lua_pushlstring(state, (const char *)full_name.data, (size_t)full_name.len);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -4327,12 +4325,12 @@ static int
 lua_unreal_field_class_tostring_lua(lua_State *state)
 {
   ffield_class_t *cls = lua_unreal_field_class_check_live(state, 1);
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t name = unreal_fname_to_str(cls->name, tmp.arena);
+    str_t name = unreal_fname_to_str(cls->name, tmp.alloc);
     lua_pushlstring(state, (const char *)name.data, (size_t)name.len);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -4838,12 +4836,12 @@ lua_unreal_call_reflected_function(lua_State *state, uobject_t *receiver, ufunc_
     return luaL_error(state, "function parameter alignment %d is unsupported", alignment);
   }
 
-  int         stack_base   = lua_gettop(state);
-  int         result_count = 0;
-  tmp_arena_t tmp          = scratch_begin(NULL);
+  int    stack_base   = lua_gettop(state);
+  int    result_count = 0;
+  temp_t tmp          = temp_begin();
   {
     uint64_t params_size = MAX_VAL((uint64_t)function->params_size, 1ULL);
-    uint8_t *params = (uint8_t *)arena_push_zero_aligned(tmp.arena, params_size, (uint64_t)alignment);
+    uint8_t *params = (uint8_t *)allocator_alloc_zero(tmp.alloc, params_size, (uint64_t)alignment);
     if (params) {
       uint32_t initialized_count  = 0;
       bool     params_initialized = true;
@@ -4928,7 +4926,7 @@ lua_unreal_call_reflected_function(lua_State *state, uobject_t *receiver, ufunc_
       result_count = luaL_error(state, "could not allocate 0x%X bytes for function parameters", function->params_size);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return result_count;
 }
@@ -5212,15 +5210,15 @@ lua_unreal_find_object_lua(lua_State *state)
         if (object->outer == outer && unreal_fname_match_text(object->name, wanted, false, true)) {
           name_matches = true;
         } else {
-          tmp_arena_t tmp = scratch_begin(NULL);
-          str_t expected = str_push_fmt(tmp.arena, "%.*s.%.*s", STR_ARG(unreal_uobject_push_full_name(outer, tmp.arena)), STR_ARG(wanted));
-          name_matches = str_equal(unreal_uobject_push_full_name(object, tmp.arena), expected, 0);
-          scratch_end(tmp);
+          temp_t tmp = temp_begin();
+          str_t expected = str_fmt(tmp.alloc, "%.*s.%.*s", STR_ARG(unreal_uobject_push_full_name(outer, tmp.alloc)), STR_ARG(wanted));
+          name_matches = str_equal(unreal_uobject_push_full_name(object, tmp.alloc), expected, 0);
+          temp_end(tmp);
         }
       } else {
-        tmp_arena_t tmp = scratch_begin(NULL);
-        name_matches = str_equal(unreal_uobject_push_full_name(object, tmp.arena), wanted, 0);
-        scratch_end(tmp);
+        temp_t tmp = temp_begin();
+        name_matches = str_equal(unreal_uobject_push_full_name(object, tmp.alloc), wanted, 0);
+        temp_end(tmp);
       }
 
       if (name_matches) {
@@ -5406,12 +5404,12 @@ lua_unreal_fname_to_string_lua(lua_State *state)
   lua_unreal_require_access(state, lua_unreal_context_from_state(state));
   lua_unreal_fname_t *name = (lua_unreal_fname_t *)luaL_checkudata(state, 1, LUA_UNREAL_FNAME_MT);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t text = unreal_fname_to_str(name->value, tmp.arena);
+    str_t text = unreal_fname_to_str(name->value, tmp.alloc);
     lua_pushlstring(state, (const char *)text.data, (size_t)text.len);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -5468,7 +5466,8 @@ lua_unreal_fname_lua(lua_State *state)
   } else if (lua_isinteger(state, 1)) {
     uint32_t       comparison_idx = lua_unreal_check_u32(state, 1, "comparison index must fit in an unsigned 32-bit integer");
     fname_entry_t *entry          = globals.name_pool ? unreal_fname_entry_get(comparison_idx) : NULL;
-    if (entry && entry->header.len > 0 && entry->header.len <= FNAME_ENTRY_NAME_SIZE) {
+    uint16_t       header_len     = unreal_fname_entry_header_len(entry->header);
+    if (entry && header_len > 0 && header_len <= FNAME_ENTRY_NAME_SIZE) {
       value.cmp_idx = comparison_idx;
     }
   } else {

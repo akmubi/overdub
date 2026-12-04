@@ -1,20 +1,19 @@
 #include "builtin.h"
 #include "common.h"
-#include "string_pool.h"
 #include "ui_nuklear.h"
 #include "uobject_search_internal.h"
 
-#include "arena.h"
+#include "overdub/arena.h"
+#include "overdub/mod.h"
+#include "overdub/str.h"
+#include "overdub/unreal.h"
+#include "overdub/input.h"
+
 #include "globals.h"
-#include "input.h"
 #include "log.h"
-#include "mod.h"
 #include "mod_manager.h"
 #include "nk_d3d12.h"
 #include "profiler.h"
-#include "scratch.h"
-#include "str.h"
-#include "unreal.h"
 
 #include "vendor_nuklear.h"
 #include "vendor_stb.h"
@@ -494,10 +493,10 @@ tool_init(mod_handle_t h)
   search_tool_t *tool = &g_tool;
   mem_zero(tool, sizeof(*tool));
 
-  tool->perm             = mod_get_perm_arena(&globals.mod_manager, h);
+  tool->perm             = arena_allocator(mod_get_perm_arena(&globals.mod_manager, h));
   tool->cache.record_cap = (uint32_t)unreal_uobject_array_capacity();
   if (tool->cache.record_cap > 0) {
-    tool->cache.records = ARENA_PUSH_ARRAY_ZERO(tool->perm, record_t, tool->cache.record_cap);
+    tool->cache.records = ALLOCATOR_ALLOC_ARRAY_ZERO(tool->perm, record_t, tool->cache.record_cap);
 
     bool ok = (tool->cache.records != NULL);
 
@@ -527,7 +526,7 @@ tool_init(mod_handle_t h)
     return false;
   }
 
-  tool->cache.strings = string_pool_create(string_arena, 1024);
+  tool->cache.strings = pool_create(arena_allocator(string_arena), 1024);;
 
   tool->search.search_cursor     = 0;
   tool->search.search_total      = 0;
@@ -560,11 +559,11 @@ tool_init(mod_handle_t h)
   tool->details.preview_tab  = NULL;
 
   for (int i = 0; i < COUNTOF(tool->details.tabs); ++i) {
-    tool->details.tabs[i].info_arena  = mod_arena_create(h, 64 * MB, 64 * KB);
-    tool->details.tabs[i].value_arena = mod_arena_create(h, 64 * MB, 64 * KB);
+    tool->details.tabs[i].info_alloc  = arena_allocator(mod_arena_create(h, 64 * MB, 64 * KB));
+    tool->details.tabs[i].value_alloc = arena_allocator(mod_arena_create(h, 64 * MB, 64 * KB));
 
-    ASSERT(tool->details.tabs[i].info_arena != NULL);
-    ASSERT(tool->details.tabs[i].value_arena != NULL);
+    ASSERT(tool->details.tabs[i].info_alloc.data != NULL);
+    ASSERT(tool->details.tabs[i].value_alloc.data != NULL);
   }
 
   tool->details.free = &tool->details.tabs[0];
@@ -759,7 +758,7 @@ register_builtin_uobject_search(mod_manager_t *manager)
         .author      = STR_CLIT("akmubi"),
         .description = STR_CLIT("Searches and inspects loaded UObjects in real time"),
         .kind        = MOD_KIND_TOOL,
-        .version     = MAKE_VERSION(0, 1, 0),
+        .version     = MAKE_MOD_VERSION(0, 1, 0),
       },
     .options      = options,
     .option_count = COUNTOF(options),

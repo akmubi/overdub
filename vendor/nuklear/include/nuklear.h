@@ -1,19 +1,7 @@
 #ifndef NK_NUKLEAR_H_
 #define NK_NUKLEAR_H_
 
-#include "types.h"
-#define NK_ASSERT  ASSERT
-#define NK_MASSERT MASSERT
-#define NK_INCLUDE_FIXED_TYPES
-#define NK_INCLUDE_STANDARD_IO
-#define NK_INCLUDE_STANDARD_VARARGS
-#define NK_INCLUDE_DEFAULT_ALLOCATOR
-#define NK_INCLUDE_VERTEX_BUFFER_OUTPUT
-#define NK_INCLUDE_GLYPH_ATLAS
-#define NK_BUTTON_TRIGGER_ON_RELEASE
-#define NK_UINT_DRAW_INDEX
-#define NK_DEFAULT_TEXT_SELECTABLE
-#define NK_DEFAULT_NAVIGATION
+#include "nuklear_config.h"
 
 #ifdef __cplusplus
 extern "C" {

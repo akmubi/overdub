@@ -1,30 +1,11 @@
-#ifndef STR_H
-#define STR_H
+#ifndef OVERDUB_STR_H
+#define OVERDUB_STR_H
 
-#include "arena.h"
-#include "types.h"
+#include "abi.h"
 
 MOD_EXTERN_C_BEGIN
 
-#define STR_CLIT(lit) {.data = (uint8_t *)(ENSURE_STR_LIT(lit)), .len = (sizeof(lit) - 1)}
-#ifdef __cplusplus
-#  define STR_LIT(lit) str_t STR_CLIT(lit)
-#  define STR_NULL     str_t{}
-#else
-#  define STR_LIT(lit) (str_t) STR_CLIT(lit)
-#  define STR_NULL     (str_t){0}
-#endif
-
-#define STR_FMT      "%.*s"
-#define STR_ARG(str) (int)(str).len, (str).data
-
-#define STR_BOOL(v)  ((v) ? STR_LIT("true") : STR_LIT("false"))
-
-typedef uint32_t str_cmp_flags_t;
-enum {
-  STR_CMP_FLAG_IGNORE_CASE    = (1 << 0),
-  STR_CMP_FLAG_IGNORE_SLASHES = (1 << 1),
-};
+/* Public ABI */
 
 /* UTF-8 string */
 typedef struct str_s str_t;
@@ -38,6 +19,34 @@ typedef struct str16_s str16_t;
 struct str16_s {
   uint16_t *data;
   uint64_t  len;
+};
+
+
+/* Helpers */
+
+#ifndef OVERDUB_NO_HELPERS
+
+#include "types.h"
+#include "allocator.h"
+
+#define STR_CLIT(C) {.data = (uint8_t *)(ENSURE_STR_LIT(C)), .len = (sizeof(C) - 1)}
+#ifdef __cplusplus
+#  define STR_LIT(lit) str_t STR_CLIT(lit)
+#  define STR_NULL     str_t{}
+#else
+#  define STR_LIT(C) (str_t) STR_CLIT(C)
+#  define STR_NULL   (str_t){0}
+#endif
+
+#define STR_FMT    "%.*s"
+#define STR_ARG(S) (int)(S).len, (S).data
+
+#define STR_BOOL(V)  ((V) ? STR_LIT("true") : STR_LIT("false"))
+
+typedef uint32_t str_cmp_flags_t;
+enum {
+  STR_CMP_IGNORE_CASE    = (1u << 0),
+  STR_CMP_IGNORE_SLASHES = (1u << 1),
 };
 
 typedef struct str_node_s str_node_t;
@@ -159,31 +168,31 @@ hex_to_nibble(uint8_t c)
   return -1;
 }
 
-static inline bool
-ascii_equal(uint8_t a, uint8_t b, str_cmp_flags_t flags)
+static int
+ascii_compare(uint8_t a, uint8_t b, str_cmp_flags_t flags)
 {
-  if (flags & STR_CMP_FLAG_IGNORE_SLASHES) {
+  if (flags & STR_CMP_IGNORE_SLASHES) {
     a = ascii_to_forward_slash(a);
     b = ascii_to_forward_slash(b);
   }
 
-  if (flags & STR_CMP_FLAG_IGNORE_CASE) {
+  if (flags & STR_CMP_IGNORE_CASE) {
     a = ascii_to_lower(a);
     b = ascii_to_lower(b);
   }
 
-  return a == b;
+  return (int)a - (int)b;
 }
 
 /* length calculation */
 MOD_API uint64_t
-calc_cstr_len(const char *cstr);
+str_calc_cstr_len(const char *cstr);
 MOD_API uint64_t
-calc_cstr_len_with_cap(const char *s, uint64_t cap);
+str_calc_cstr_len_with_cap(const char *s, uint64_t cap);
 MOD_API uint64_t
-calc_wstr_len(const wchar_t *wstr);
+str_calc_wstr_len(const wchar_t *wstr);
 MOD_API uint64_t
-calc_wstr_len_with_cap(const wchar_t *s, uint64_t cap);
+str_calc_wstr_len_with_cap(const wchar_t *s, uint64_t cap);
 
 /* creation */
 MOD_API str_t
@@ -225,59 +234,68 @@ str_has_char(str_t s, char c, str_cmp_flags_t flags);
 
 /* allocation */
 MOD_API str_t
-str_push_copy(arena_t *arena, str_t str);
+str_copy(allocator_t a, str_t str);
 MOD_API uint64_t
 str_write_vfmt(void *buf, uint64_t cap, const char *fmt, va_list args);
 MOD_API uint64_t
 str_write_fmt(void *buf, uint64_t cap, const char *fmt, ...) ATTR_FORMAT(3, 4);
 MOD_API str_t
-str_push_vfmt(arena_t *arena, const char *fmt, va_list args);
+str_vfmt(allocator_t a, const char *fmt, va_list args);
 MOD_API str_t
-str_push_fmt(arena_t *arena, const char *fmt, ...) ATTR_FORMAT(2, 3);
+str_fmt(allocator_t a, const char *fmt, ...) ATTR_FORMAT(2, 3);
 MOD_API str_t
-str_push_fill_byte(arena_t *arena, uint64_t size, uint8_t byte);
+str_fill_byte(allocator_t a, uint64_t size, uint8_t byte);
 MOD_API str_t
-str_push_concat(arena_t *arena, str_t a, str_t b);
+str_concat(allocator_t a, str_t head, str_t tail);
 MOD_API str_t
-str_push_hex(arena_t *arena, void *data, uint64_t size);
+str_hex(allocator_t a, void *data, uint64_t size, str_t delim);
+MOD_API str_t
+str_alloc(allocator_t a, uint64_t len);
+MOD_API str_t
+str_resize(allocator_t a, str_t str, uint64_t new_len);
+MOD_API void
+str_free(allocator_t a, str_t str);
+MOD_API bool
+str_replace(allocator_t a, str_t *dst, str_t src);
 
 /* string list/array */
 MOD_API str_list_t
-str_list_copy(arena_t *arena, str_list_t src);
+str_list_copy(allocator_t a, str_list_t src);
 MOD_API void
 str_list_push_node(str_list_t *list, str_node_t *n);
 MOD_API void
 str_list_push_node_front(str_list_t *list, str_node_t *n);
 MOD_API void
-str_list_push(arena_t *arena, str_list_t *list, str_t str);
+str_list_push_str(allocator_t a, str_list_t *list, str_t str);
 MOD_API void
-str_list_push_copy(arena_t *arena, str_list_t *list, str_t str);
+str_list_push_str_copy(allocator_t a, str_list_t *list, str_t str);
 MOD_API void
-str_list_push_fmt(arena_t *arena, str_list_t *list, const char *fmt, ...) ATTR_FORMAT(3, 4);
+str_list_push_str_fmt(allocator_t a, str_list_t *list, const char *fmt, ...) ATTR_FORMAT(3, 4);
 MOD_API void
-str_list_push_front(arena_t *arena, str_list_t *list, str_t str);
+str_list_push_str_front(allocator_t a, str_list_t *list, str_t str);
 MOD_API void
-str_list_push_front_fmt(arena_t *arena, str_list_t *list, const char *fmt, ...) ATTR_FORMAT(3, 4);
+str_list_push_str_fmt_front(allocator_t a, str_list_t *list, const char *fmt, ...) ATTR_FORMAT(3, 4);
 MOD_API bool
 str_list_contains(str_list_t list, str_t s, str_cmp_flags_t flags);
 MOD_API void
 str_list_concat_inplace(str_list_t *dst, str_list_t *src);
 MOD_API str_list_t
-str_split(arena_t *arena, str_t str, uint64_t split_count, str_t *splits);
+str_split(allocator_t a, str_t str, uint64_t split_count, str_t *splits);
 MOD_API str_list_t
-str_split_lines(arena_t *arena, str_t str);
+str_split_lines(allocator_t a, str_t str);
 MOD_API str_t
-str_list_join(arena_t *arena, str_list_t list, str_t pre, str_t sep, str_t post);
+str_list_join(allocator_t a, str_list_t list, str_t pre, str_t sep, str_t post);
 MOD_API str_t
-str_list_join_lines(arena_t *arena, str_list_t list);
+str_list_join_lines(allocator_t a, str_list_t list);
+
 MOD_API str_array_t
 str_array_make(str_t *items, int count);
 MOD_API str_array_t
-str_array_copy(arena_t *arena, str_array_t a);
+str_array_copy(allocator_t a, str_array_t array);
 MOD_API str_array_t
-str_array_copy_from_list(arena_t *arena, str_list_t list);
+str_array_copy_from_list(allocator_t a, str_list_t list);
 MOD_API str_array_t
-str_array_from_list(arena_t *arena, str_list_t list);
+str_array_from_list(allocator_t a, str_list_t list);
 MOD_API bool
 str_array_contains(str_array_t array, str_t s, str_cmp_flags_t flags);
 MOD_API bool
@@ -285,9 +303,9 @@ str_array_find(str_array_t array, str_t s, str_cmp_flags_t flags, uint64_t *idx)
 
 /* UTF-8 <-> UTF-16 conversions */
 MOD_API str_t
-str_from_str16(arena_t *arena, str16_t in);
+str_from_str16(allocator_t a, str16_t in);
 MOD_API str16_t
-str16_from_str(arena_t *arena, str_t in);
+str16_from_str(allocator_t a, str_t in);
 
 MOD_API uint64_t
 str16_utf8_len(str16_t in);
@@ -296,9 +314,9 @@ str16_write_utf8(uint8_t *buf, uint64_t max_len, str16_t in);
 
 /* C-string conversion */
 MOD_API char *
-str_push_cstr(arena_t *arena, str_t s);
+str_to_cstr(allocator_t a, str_t s);
 MOD_API wchar_t *
-str16_push_wstr(arena_t *arena, str16_t s);
+str16_to_wstr(allocator_t a, str16_t s);
 
 MOD_API uint64_t
 str_write_cstr(str_t s, char *buf, uint64_t cap);
@@ -307,9 +325,9 @@ str_write_data(str_t s, char *buf, uint64_t cap);
 
 /* mutations */
 MOD_API str_t
-str_to_upper(arena_t *arena, str_t str);
+str_to_upper(allocator_t a, str_t str);
 MOD_API str_t
-str_to_lower(arena_t *arena, str_t str);
+str_to_lower(allocator_t a, str_t str);
 
 /* trimming */
 MOD_API str_t
@@ -329,7 +347,9 @@ str_trim_prefix(str_t str, str_t prefix, str_cmp_flags_t flags);
 MOD_API str_t
 str_trim_suffix(str_t str, str_t suffix, str_cmp_flags_t flags);
 MOD_API str_t
-str_trim_comment(str_t str, str_t charset, str_cmp_flags_t flags);
+str_trim_everything_before(str_t str, str_t charset, str_cmp_flags_t flags);
+MOD_API str_t
+str_trim_everything_after(str_t str, str_t charset, str_cmp_flags_t flags);
 
 /* parsing */
 MOD_API bool
@@ -347,6 +367,9 @@ str_parse_float(str_t str, float *value);
 MOD_API bool
 str_parse_bool(str_t s, bool default_val);
 
+#endif /* OVERDUB_NO_HELPERS */
+
 MOD_EXTERN_C_END
 
-#endif /* STR_H */
+#endif /* OVERDUB_STR_H */
+

@@ -3,6 +3,18 @@
 
 #include <windows.h>
 
+const char *
+sig_err_to_str(sigscan_err_t err)
+{
+  switch (err) {
+    case SIG_ERR_OK:                  return "ok";
+    case SIG_ERR_INVALID_PATTERN:     return "invalid pattern";
+    case SIG_ERR_TARGET_NOT_READABLE: return "target is not readable";
+    case SIG_ERR_NOT_FOUND:           return "target not found";
+  }
+  return "unknown";
+}
+
 int
 sigscan_build_exec_spans(sigscan_exec_span_t *spans, int max_spans, void *module_base)
 {
@@ -47,15 +59,15 @@ sigscan_build_exec_spans(sigscan_exec_span_t *spans, int max_spans, void *module
 }
 
 bool
-sigscan_snapshot_exec_spans(sigscan_exec_span_t *spans, int num_spans, arena_t *arena)
+sigscan_snapshot_exec_spans(sigscan_exec_span_t *spans, int num_spans, allocator_t alloc)
 {
-  if (!spans || num_spans <= 0 || !arena) {
+  if (!spans || num_spans <= 0) {
     return false;
   }
 
   for (int i = 0; i < num_spans; ++i) {
     sigscan_exec_span_t *span = &spans[i];
-    uint8_t             *copy = ARENA_PUSH_ARRAY(arena, uint8_t, span->size);
+    uint8_t             *copy = ALLOCATOR_ALLOC_ARRAY(alloc, uint8_t, span->size);
     if (!copy) {
       return false;
     }
@@ -227,8 +239,9 @@ scan_at_rva(sigscan_exec_span_t *spans, int num_spans, sigscan_entry_t *e, void 
     target = *(uint8_t **)target; // follow pointer(s)
   }
 
-  *e->pp  = target;
-  e->addr = target;
+  *e->pp         = target;
+  e->result_addr = target;
+  e->match_rva   = rva;
   return SIG_ERR_OK;
 }
 
@@ -266,15 +279,15 @@ sigscan_scan_entry(sigscan_exec_span_t *spans, int num_spans, void *module_base,
       continue;
     }
 
-    uintptr_t rva = span->rva + ((uintptr_t)match - (uintptr_t)span->base);
-    if (entry->name && entry->name[0] != '\0') {
-      LOG_DEBUG("%s: found match: 0x%08llX", entry->name, rva);
-    } else {
-      LOG_DEBUG("found match: 0x%08llX", rva);
-    }
+    // if (entry->name && entry->name[0] != '\0') {
+    //   LOG_DEBUG("%s: found match: 0x%08llX", entry->name, rva);
+    // } else {
+    //   LOG_DEBUG("found match: 0x%08llX", rva);
+    // }
 
-    uint8_t *live_match = (uint8_t *)module_base + rva;
-    uint8_t *target     = (uint8_t *)resolve_match(entry, match, live_match);
+    uintptr_t  rva        = span->rva + ((uintptr_t)match - (uintptr_t)span->base);
+    uint8_t   *live_match = (uint8_t *)module_base + rva;
+    uint8_t   *target     = (uint8_t *)resolve_match(entry, match, live_match);
     if (!target) {
       continue;
     }
@@ -290,9 +303,12 @@ sigscan_scan_entry(sigscan_exec_span_t *spans, int num_spans, void *module_base,
     if (entry->pp) {
       *entry->pp = target;
     }
-    entry->addr = target;
+
+    entry->result_addr = target;
+    entry->match_rva   = rva;
     return SIG_ERR_OK;
   }
 
   return SIG_ERR_NOT_FOUND;
 }
+

@@ -1,22 +1,21 @@
 #include "mod_manager.h"
 
-#include "actions.h"
+#include "overdub/arena.h"
+#include "overdub/file.h"
+#include "overdub/ini.h"
+#include "overdub/input.h"
+#include "overdub/mod.h"
+#include "overdub/path.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
+#include "overdub/unreal.h"
 
-#include "arena.h"
-#include "file.h"
+#include "actions.h"
 #include "globals.h"
-#include "ini.h"
 #include "input.h"
 #include "log.h"
-#include "mod.h"
-#include "path.h"
-#include "scratch.h"
 #include "sigscan.h"
-#include "str.h"
-#include "types.h"
-#include "unreal.h"
 #include "ui_console.h"
-#include "version.h"
 
 #include "lua_mod_runtime.h"
 
@@ -24,9 +23,9 @@
 #include <windows.h>
 
 static str_t
-mod_color_to_str(arena_t *arena, mod_color_t c)
+mod_color_to_str(allocator_t alloc, mod_color_t c)
 {
-  return str_push_fmt(arena, "%u.%u.%u.%u", c.r, c.g, c.b, c.a);
+  return str_fmt(alloc, "%u.%u.%u.%u", c.r, c.g, c.b, c.a);
 }
 
 static mod_t *
@@ -218,28 +217,28 @@ mod_manager_apply_order_from_config(mod_manager_t *manager, str_array_t mod_orde
 }
 
 static str_list_t
-mod_manager_get_mod_order_id_list(mod_manager_t *manager, arena_t *arena)
+mod_manager_get_mod_order_id_list(mod_manager_t *manager, allocator_t alloc)
 {
   str_list_t id_list = {0};
   for (int i = 0; i < manager->mod_order.count; ++i) {
     mod_handle_t h = manager->mod_order.want[i]; // NOTE: not runtime mod order
     mod_t       *m = mod_handle_resolve(manager, h);
     if (m) {
-      str_list_push(arena, &id_list, m->manifest.info.id);
+      str_list_push_str(alloc, &id_list, m->manifest.info.id);
     }
   }
   return id_list;
 }
 
 static str_list_t
-mod_manager_get_disabled_mods_list(mod_manager_t *manager, arena_t *arena)
+mod_manager_get_disabled_mods_list(mod_manager_t *manager, allocator_t alloc)
 {
   str_list_t id_list = {0};
   for (int i = 0; i < manager->mod_order.count; ++i) {
     mod_handle_t h = manager->mod_order.want[i];
     mod_t       *m = mod_handle_resolve(manager, h);
     if (m && !m->enabled) {
-      str_list_push(arena, &id_list, m->manifest.info.id);
+      str_list_push_str(alloc, &id_list, m->manifest.info.id);
     }
   }
   return id_list;
@@ -304,24 +303,28 @@ mod_parse_attach_to(str_t s, mod_spawn_context_kind_t *out)
 }
 
 static bool
-parse_version(str_t s, version_t *out_version)
+parse_version(str_t s, mod_version_t *out_version)
 {
-  bool result = false;
-  tmp_arena_t tmp = scratch_begin(NULL);
+  bool     result = false;
+  uint16_t major  = 0;
+  uint16_t minor  = 0;
+  uint32_t patch  = 0;
+
+  temp_t tmp = temp_begin();
   {
     mem_zero(out_version, sizeof(*out_version));
 
     str_t      splits[]  = {STR_LIT(".")};
-    str_list_t part_list = str_split(tmp.arena, s, 1, splits);
+    str_list_t part_list = str_split(tmp.alloc, s, 1, splits);
 
     if (part_list.count > 0 && part_list.count <= 3) {
-      str_array_t parts = str_array_from_list(tmp.arena, part_list);
+      str_array_t parts = str_array_from_list(tmp.alloc, part_list);
 
-      if (str_parse_u16(parts.items[0], &out_version->major)) {
+      if (str_parse_u16(parts.items[0], &major)) {
         if (parts.count > 1) {
-          if (str_parse_u16(parts.items[1], &out_version->minor)) {
+          if (str_parse_u16(parts.items[1], &minor)) {
             if (parts.count > 2) {
-              result = str_parse_u32(parts.items[2], &out_version->patch);
+              result = str_parse_u32(parts.items[2], &patch);
             } else {
               result = true;
             }
@@ -332,7 +335,11 @@ parse_version(str_t s, version_t *out_version)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
+
+  if (result) {
+    *out_version = mod_version_make(major, minor, patch);
+  }
   return result;
 }
 
@@ -363,18 +370,18 @@ mod_parse_option_type(str_t s, mod_option_type_t *out)
 static bool
 mod_parse_color(str_t s, mod_color_t *c)
 {
-  tmp_arena_t tmp    = scratch_begin(NULL);
-  bool        result = false;
+  temp_t tmp    = temp_begin();
+  bool   result = false;
 
   str_t       splits[]   = {STR_LIT(".")};
-  str_list_t  parts_list = str_split(tmp.arena, s, 1, splits);
-  str_array_t parts      = str_array_from_list(tmp.arena, parts_list);
+  str_list_t  parts_list = str_split(tmp.alloc, s, 1, splits);
+  str_array_t parts      = str_array_from_list(tmp.alloc, parts_list);
 
   if (parts.count == 4) {
     result = str_parse_u8(parts.items[0], &c->r) && str_parse_u8(parts.items[1], &c->g) && str_parse_u8(parts.items[2], &c->b) && str_parse_u8(parts.items[3], &c->a);
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -386,8 +393,8 @@ mod_manager_check_manifest(mod_manager_t *manager, mod_manifest_t *m)
     return false;
   }
 
-  if (version_compare(m->info.version, (version_t)MAKE_VERSION(0, 0, 0)) == 0) {
-    LOG_WARN("%.*s: mod-info: missing/invalid mod version: %u.%u.%u", STR_ARG(m->manifest_path), VERSION_ARG(m->info.version));
+  if (m->info.version == 0) {
+    LOG_WARN("%.*s: mod-info: missing/invalid mod version: "MOD_VERSION_FMT, STR_ARG(m->manifest_path), MOD_VERSION_ARG(m->info.version));
     return false;
   }
 
@@ -461,7 +468,7 @@ mod_manager_check_manifest(mod_manager_t *manager, mod_manifest_t *m)
 }
 
 static void
-mod_manifest_parse_info_section(arena_t *arena, ini_section_t *section, mod_manifest_t *out)
+mod_manifest_parse_info_section(allocator_t alloc, ini_section_t *section, mod_manifest_t *out)
 {
   for (str_node_t *node = section->lines.first; node; node = node->next) {
     str_t key   = {0};
@@ -471,11 +478,11 @@ mod_manifest_parse_info_section(arena_t *arena, ini_section_t *section, mod_mani
     }
 
     if (str_equal_icase(key, STR_LIT("id"))) {
-      out->info.id = str_push_copy(arena, value);
+      out->info.id = str_copy(alloc, value);
     } else if (str_equal_icase(key, STR_LIT("name"))) {
-      out->info.name = str_push_copy(arena, value);
+      out->info.name = str_copy(alloc, value);
     } else if (str_equal_icase(key, STR_LIT("author"))) {
-      out->info.author = str_push_copy(arena, value);
+      out->info.author = str_copy(alloc, value);
     } else if (str_equal_icase(key, STR_LIT("version"))) {
       parse_version(value, &out->info.version);
     } else if (str_equal_icase(key, STR_LIT("kind"))) {
@@ -485,13 +492,13 @@ mod_manifest_parse_info_section(arena_t *arena, ini_section_t *section, mod_mani
 }
 
 static void
-mod_manifest_parse_description_section(arena_t *arena, ini_section_t *section, mod_manifest_t *out)
+mod_manifest_parse_description_section(allocator_t alloc, ini_section_t *section, mod_manifest_t *out)
 {
-  out->info.description = str_list_join_lines(arena, section->lines);
+  out->info.description = str_list_join_lines(alloc, section->lines);
 }
 
 static void
-mod_manifest_parse_dll_section(arena_t *arena, ini_section_t *section, str_t mod_dir, mod_manifest_t *out)
+mod_manifest_parse_dll_section(allocator_t alloc, ini_section_t *section, str_t mod_dir, mod_manifest_t *out)
 {
   for (str_node_t *node = section->lines.first; node; node = node->next) {
     str_t key   = {0};
@@ -503,16 +510,16 @@ mod_manifest_parse_dll_section(arena_t *arena, ini_section_t *section, str_t mod
     if (str_equal_icase(key, STR_LIT("path"))) {
       str_t dll_path = value;
       if (!path_is_abs(dll_path)) {
-        out->dll.path = path_join(arena, mod_dir, dll_path);
+        out->dll.path = path_join(alloc, mod_dir, dll_path);
       } else {
-        out->dll.path = str_push_copy(arena, dll_path);
+        out->dll.path = str_copy(alloc, dll_path);
       }
     }
   }
 }
 
 static void
-mod_manifest_parse_lua_section(arena_t *arena, ini_section_t *section, str_t mod_dir, mod_manifest_t *out)
+mod_manifest_parse_lua_section(allocator_t alloc, ini_section_t *section, str_t mod_dir, mod_manifest_t *out)
 {
   for (str_node_t *node = section->lines.first; node; node = node->next) {
     str_t key   = {0};
@@ -522,7 +529,7 @@ mod_manifest_parse_lua_section(arena_t *arena, ini_section_t *section, str_t mod
     }
 
     if (str_equal_icase(key, STR_LIT("path"))) {
-      out->lua.path = path_is_abs(value) ? str_push_copy(arena, value) : path_join(arena, mod_dir, value);
+      out->lua.path = path_is_abs(value) ? str_copy(alloc, value) : path_join(alloc, mod_dir, value);
     } else if (str_equal_icase(key, STR_LIT("runtime"))) {
       if (str_equal_icase(value, STR_LIT("ue4ss"))) {
         out->lua.runtime_kind = MOD_LUA_RUNTIME_UE4SS;
@@ -537,9 +544,9 @@ mod_manifest_parse_lua_section(arena_t *arena, ini_section_t *section, str_t mod
 }
 
 static void
-mod_manifest_parse_assets_section(arena_t *arena, ini_section_t *section, str_t mod_dir, mod_manifest_t *out)
+mod_manifest_parse_assets_section(allocator_t alloc, ini_section_t *section, str_t mod_dir, mod_manifest_t *out)
 {
-  tmp_arena_t tmp = scratch_begin(arena);
+  temp_t tmp = temp_begin_conflict(alloc);
 
   for (str_node_t *node = section->lines.first; node; node = node->next) {
     str_t key   = {0};
@@ -549,12 +556,12 @@ mod_manifest_parse_assets_section(arena_t *arena, ini_section_t *section, str_t 
     }
 
     if (str_equal_icase(key, STR_LIT("path_without_ext"))) {
-      str_t asset_dir = path_join(tmp.arena, mod_dir, path_dir(value));
+      str_t asset_dir = path_join(tmp.alloc, mod_dir, path_dir(value));
 
       str_t asset_basename = path_base(value);
-      str_t pattern        = str_push_fmt(tmp.arena, "%.*s*", STR_ARG(asset_basename));
+      str_t pattern        = str_fmt(tmp.alloc, "%.*s*", STR_ARG(asset_basename));
 
-      dir_entry_list_t entries = dir_list_filter(asset_dir, pattern, tmp.arena);
+      dir_entry_list_t entries = dir_list_filter(asset_dir, pattern, tmp.alloc);
       for (int i = 0; i < entries.count; ++i) {
         dir_entry_t *ent = &entries.items[i];
         if (ent->kind != DIR_ENTRY_FILE) {
@@ -563,21 +570,21 @@ mod_manifest_parse_assets_section(arena_t *arena, ini_section_t *section, str_t 
 
         str_t ext = path_get_ext(ent->path);
         if (str_equal_icase(ext, STR_LIT("pak"))) {
-          out->asset.pak_path = str_push_concat(arena, value, STR_LIT(".pak"));
+          out->asset.pak_path = str_concat(alloc, value, STR_LIT(".pak"));
         } else if (str_equal_icase(ext, STR_LIT("utoc"))) {
-          out->asset.utoc_path = str_push_concat(arena, value, STR_LIT(".utoc"));
+          out->asset.utoc_path = str_concat(alloc, value, STR_LIT(".utoc"));
         } else if (str_equal_icase(ext, STR_LIT("ucas"))) {
-          out->asset.ucas_path = str_push_concat(arena, value, STR_LIT(".ucas"));
+          out->asset.ucas_path = str_concat(alloc, value, STR_LIT(".ucas"));
         }
       }
     }
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
-mod_manifest_parse_blueprint_section(arena_t *arena, ini_section_t *section, mod_manifest_t *out)
+mod_manifest_parse_blueprint_section(allocator_t alloc, ini_section_t *section, mod_manifest_t *out)
 {
   if (!out->blueprints) {
     return;
@@ -592,13 +599,13 @@ mod_manifest_parse_blueprint_section(arena_t *arena, ini_section_t *section, mod
     }
 
     if (str_equal_icase(key, STR_LIT("id"))) {
-      bp->id = str_push_copy(arena, value);
+      bp->id = str_copy(alloc, value);
     } else if (str_equal_icase(key, STR_LIT("mod_actor_class_path"))) {
-      bp->mod_actor_class_path = str_push_copy(arena, value);
+      bp->mod_actor_class_path = str_copy(alloc, value);
     } else if (str_equal_icase(key, STR_LIT("attach_to"))) {
       mod_parse_attach_to(value, &bp->attach_to);
     } else if (str_equal_icase(key, STR_LIT("custom_attach_class_path"))) {
-      bp->custom_attach_class_path = str_push_copy(arena, value);
+      bp->custom_attach_class_path = str_copy(alloc, value);
     } else if (str_equal_icase(key, STR_LIT("auto_spawn"))) {
       bp->auto_spawn = str_parse_bool(value, false);
     } else if (str_equal_icase(key, STR_LIT("default_spawn_keybind"))) {
@@ -608,7 +615,7 @@ mod_manifest_parse_blueprint_section(arena_t *arena, ini_section_t *section, mod
 }
 
 static void
-mod_manifest_parse_option_section(arena_t *arena, ini_section_t *section, mod_manifest_t *out)
+mod_manifest_parse_option_section(allocator_t alloc, ini_section_t *section, mod_manifest_t *out)
 {
   if (!out->options) {
     return;
@@ -622,7 +629,7 @@ mod_manifest_parse_option_section(arena_t *arena, ini_section_t *section, mod_ma
   mod_option_info_t *opt = &out->options[out->option_count++];
   opt->type = opt_type;
 
-  tmp_arena_t tmp = scratch_begin(arena);
+  temp_t tmp = temp_begin_conflict(alloc);
   for (str_node_t *node = section->lines.first; node; node = node->next) {
     str_t key   = {0};
     str_t value = {0};
@@ -631,11 +638,11 @@ mod_manifest_parse_option_section(arena_t *arena, ini_section_t *section, mod_ma
     }
 
     if (str_equal_icase(key, STR_LIT("id"))) {
-      opt->id = str_push_copy(arena, value);
+      opt->id = str_copy(alloc, value);
     } else if (str_equal_icase(key, STR_LIT("label"))) {
-      opt->label = str_push_copy(arena, value);
+      opt->label = str_copy(alloc, value);
     } else if (str_equal_icase(key, STR_LIT("description"))) {
-      opt->description = str_push_copy(arena, value);
+      opt->description = str_copy(alloc, value);
     }
 
     switch (opt->type) {
@@ -671,18 +678,18 @@ mod_manifest_parse_option_section(arena_t *arena, ini_section_t *section, mod_ma
 
     case MOD_OPTION_ENUM: {
       if (str_equal_icase(key, STR_LIT("default_value"))) {
-        opt->val.enumeration.default_val = str_push_copy(arena, value);
+        opt->val.enumeration.default_val = str_copy(alloc, value);
       } else if (str_equal_icase(key, STR_LIT("enum_values"))) {
         str_t      splits[] = {STR_LIT("|")};
-        str_list_t parts    = str_split(tmp.arena, value, 1, splits);
+        str_list_t parts    = str_split(tmp.alloc, value, 1, splits);
 
-        opt->val.enumeration.values = str_array_copy_from_list(arena, parts);
+        opt->val.enumeration.values = str_array_copy_from_list(alloc, parts);
       }
     } break;
 
     case MOD_OPTION_STRING: {
       if (str_equal_icase(key, STR_LIT("default_value"))) {
-        opt->val.string.default_val = str_push_copy(arena, value);
+        opt->val.string.default_val = str_copy(alloc, value);
       }
     } break;
 
@@ -700,63 +707,63 @@ mod_manifest_parse_option_section(arena_t *arena, ini_section_t *section, mod_ma
     }
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
-mod_info_copy(mod_info_t *dst, mod_info_t *src, arena_t *arena)
+mod_info_copy(mod_info_t *dst, mod_info_t *src, allocator_t alloc)
 {
   mem_zero(dst, sizeof(*dst));
 
-  dst->id          = str_push_copy(arena, src->id);
-  dst->name        = str_push_copy(arena, src->name);
-  dst->author      = str_push_copy(arena, src->author);
-  dst->description = str_push_copy(arena, src->description);
+  dst->id          = str_copy(alloc, src->id);
+  dst->name        = str_copy(alloc, src->name);
+  dst->author      = str_copy(alloc, src->author);
+  dst->description = str_copy(alloc, src->description);
 
   dst->kind    = src->kind;
   dst->version = src->version;
 }
 
 static void
-mod_dll_info_copy(mod_dll_info_t *dst, mod_dll_info_t *src, arena_t *arena)
+mod_dll_info_copy(mod_dll_info_t *dst, mod_dll_info_t *src, allocator_t alloc)
 {
   mem_zero(dst, sizeof(*dst));
 
-  dst->path = str_push_copy(arena, src->path);
+  dst->path = str_copy(alloc, src->path);
 }
 
 static void
-mod_asset_info_copy(mod_asset_info_t *dst, mod_asset_info_t *src, arena_t *arena)
+mod_asset_info_copy(mod_asset_info_t *dst, mod_asset_info_t *src, allocator_t alloc)
 {
   mem_zero(dst, sizeof(*dst));
 
-  dst->pak_path  = str_push_copy(arena, src->pak_path);
-  dst->utoc_path = str_push_copy(arena, src->utoc_path);
-  dst->ucas_path = str_push_copy(arena, src->ucas_path);
+  dst->pak_path  = str_copy(alloc, src->pak_path);
+  dst->utoc_path = str_copy(alloc, src->utoc_path);
+  dst->ucas_path = str_copy(alloc, src->ucas_path);
 }
 
 static void
-mod_blueprint_info_copy(mod_blueprint_info_t *dst, mod_blueprint_info_t *src, arena_t *arena)
+mod_blueprint_info_copy(mod_blueprint_info_t *dst, mod_blueprint_info_t *src, allocator_t alloc)
 {
   mem_zero(dst, sizeof(*dst));
 
-  dst->id                       = str_push_copy(arena, src->id);
-  dst->mod_actor_class_path     = str_push_copy(arena, src->mod_actor_class_path);
+  dst->id                       = str_copy(alloc, src->id);
+  dst->mod_actor_class_path     = str_copy(alloc, src->mod_actor_class_path);
   dst->attach_to                = src->attach_to;
-  dst->custom_attach_class_path = str_push_copy(arena, src->custom_attach_class_path);
+  dst->custom_attach_class_path = str_copy(alloc, src->custom_attach_class_path);
   dst->auto_spawn               = src->auto_spawn;
   dst->default_spawn_keybind    = src->default_spawn_keybind;
 }
 
 static void
-mod_option_info_copy(mod_option_info_t *dst, mod_option_info_t *src, arena_t *arena)
+mod_option_info_copy(mod_option_info_t *dst, mod_option_info_t *src, allocator_t alloc)
 {
   mem_zero(dst, sizeof(*dst));
 
   dst->type        = src->type;
-  dst->id          = str_push_copy(arena, src->id);
-  dst->label       = str_push_copy(arena, src->label);
-  dst->description = str_push_copy(arena, src->description);
+  dst->id          = str_copy(alloc, src->id);
+  dst->label       = str_copy(alloc, src->label);
+  dst->description = str_copy(alloc, src->description);
 
   switch (src->type) {
   case MOD_OPTION_NONE: {
@@ -781,12 +788,12 @@ mod_option_info_copy(mod_option_info_t *dst, mod_option_info_t *src, arena_t *ar
   } break;
 
   case MOD_OPTION_ENUM: {
-    dst->val.enumeration.values      = str_array_copy(arena, src->val.enumeration.values);
-    dst->val.enumeration.default_val = str_push_copy(arena, src->val.enumeration.default_val);
+    dst->val.enumeration.values      = str_array_copy(alloc, src->val.enumeration.values);
+    dst->val.enumeration.default_val = str_copy(alloc, src->val.enumeration.default_val);
   } break;
 
   case MOD_OPTION_STRING: {
-    dst->val.string.default_val = str_push_copy(arena, src->val.string.default_val);
+    dst->val.string.default_val = str_copy(alloc, src->val.string.default_val);
   } break;
 
   case MOD_OPTION_KEYBIND: {
@@ -804,63 +811,63 @@ mod_option_info_copy(mod_option_info_t *dst, mod_option_info_t *src, arena_t *ar
 }
 
 static void
-mod_manifest_copy(mod_manifest_t *dst, mod_manifest_t *src, arena_t *arena)
+mod_manifest_copy(mod_manifest_t *dst, mod_manifest_t *src, allocator_t alloc)
 {
   mem_zero(dst, sizeof(*dst));
 
-  dst->mod_dir_name  = str_push_copy(arena, src->mod_dir_name);
-  dst->mod_dir       = str_push_copy(arena, src->mod_dir);
-  dst->manifest_path = str_push_copy(arena, src->manifest_path);
-  dst->config_path   = str_push_copy(arena, src->config_path);
+  dst->mod_dir_name  = str_copy(alloc, src->mod_dir_name);
+  dst->mod_dir       = str_copy(alloc, src->mod_dir);
+  dst->manifest_path = str_copy(alloc, src->manifest_path);
+  dst->config_path   = str_copy(alloc, src->config_path);
 
-  mod_info_copy(&dst->info, &src->info, arena);
-  mod_dll_info_copy(&dst->dll, &src->dll, arena);
-  dst->lua.path         = str_push_copy(arena, src->lua.path);
+  mod_info_copy(&dst->info, &src->info, alloc);
+  mod_dll_info_copy(&dst->dll, &src->dll, alloc);
+  dst->lua.path         = str_copy(alloc, src->lua.path);
   dst->lua.runtime_kind = src->lua.runtime_kind;
-  mod_asset_info_copy(&dst->asset, &src->asset, arena);
+  mod_asset_info_copy(&dst->asset, &src->asset, alloc);
 
   dst->blueprint_count = src->blueprint_count;
-  dst->blueprints      = ARENA_PUSH_ARRAY(arena, mod_blueprint_info_t, dst->blueprint_count);
+  dst->blueprints      = ALLOCATOR_ALLOC_ARRAY(alloc, mod_blueprint_info_t, dst->blueprint_count);
   if (!dst->blueprints) {
     dst->blueprint_count = 0;
   }
 
   for (int i = 0; i < dst->blueprint_count; ++i) {
-    mod_blueprint_info_copy(&dst->blueprints[i], &src->blueprints[i], arena);
+    mod_blueprint_info_copy(&dst->blueprints[i], &src->blueprints[i], alloc);
   }
 
   dst->option_count = src->option_count;
-  dst->options      = ARENA_PUSH_ARRAY(arena, mod_option_info_t, dst->option_count);
+  dst->options      = ALLOCATOR_ALLOC_ARRAY(alloc, mod_option_info_t, dst->option_count);
   if (!dst->options) {
     dst->option_count = 0;
   }
 
   for (int i = 0; i < dst->option_count; ++i) {
-    mod_option_info_copy(&dst->options[i], &src->options[i], arena);
+    mod_option_info_copy(&dst->options[i], &src->options[i], alloc);
   }
 }
 
 static bool
-mod_manifest_parse(arena_t *arena, str_t mod_dir, mod_manifest_t *out)
+mod_manifest_parse(allocator_t alloc, str_t mod_dir, mod_manifest_t *out)
 {
-  tmp_arena_t tmp    = scratch_begin(arena);
-  bool        result = false;
+  temp_t tmp    = temp_begin_conflict(alloc);
+  bool   result = false;
 
-  str_t manifest_path = path_join(tmp.arena, mod_dir, CONFIG_MOD_MANIFEST_FILE_NAME);
-  str_t config_path   = path_join(tmp.arena, mod_dir, CONFIG_MOD_CONFIG_FILE_NAME);
+  str_t manifest_path = path_join(tmp.alloc, mod_dir, CONFIG_MOD_MANIFEST_FILE_NAME);
+  str_t config_path   = path_join(tmp.alloc, mod_dir, CONFIG_MOD_CONFIG_FILE_NAME);
 
   mem_zero(out, sizeof(*out));
   out->lua.runtime_kind = MOD_LUA_RUNTIME_OVERDUB;
   if (file_exists(manifest_path)) {
-    str_t text = file_read_all(manifest_path, tmp.arena);
+    str_t text = file_read_all(manifest_path, tmp.alloc);
     if (!str_is_empty(text)) {
-      out->mod_dir_name  = str_push_copy(arena, path_base(mod_dir));
-      out->mod_dir       = str_push_copy(arena, mod_dir);
-      out->manifest_path = str_push_copy(arena, manifest_path);
-      out->config_path   = str_push_copy(arena, config_path);
+      out->mod_dir_name  = str_copy(alloc, path_base(mod_dir));
+      out->mod_dir       = str_copy(alloc, mod_dir);
+      out->manifest_path = str_copy(alloc, manifest_path);
+      out->config_path   = str_copy(alloc, config_path);
 
-      str_array_t        lines    = ini_split_lines(tmp.arena, text);
-      ini_section_list_t sections = ini_parse_sections(tmp.arena, lines);
+      str_array_t        lines    = ini_split_lines(tmp.alloc, text);
+      ini_section_list_t sections = ini_parse_sections(tmp.alloc, lines);
 
       int blueprint_count = 0;
       int option_count    = 0;
@@ -874,24 +881,24 @@ mod_manifest_parse(arena_t *arena, str_t mod_dir, mod_manifest_t *out)
         }
       }
 
-      out->blueprints = ARENA_PUSH_ARRAY_ZERO(arena, mod_blueprint_info_t, blueprint_count);
-      out->options    = ARENA_PUSH_ARRAY_ZERO(arena, mod_option_info_t, option_count);
+      out->blueprints = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, mod_blueprint_info_t, blueprint_count);
+      out->options    = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, mod_option_info_t, option_count);
 
       for (ini_section_t *section = sections.first; section; section = section->next) {
         if (str_equal_icase(section->name, STR_LIT("info"))) {
-          mod_manifest_parse_info_section(arena, section, out);
+          mod_manifest_parse_info_section(alloc, section, out);
         } else if (str_equal_icase(section->name, STR_LIT("description"))) {
-          mod_manifest_parse_description_section(arena, section, out);
+          mod_manifest_parse_description_section(alloc, section, out);
         } else if (str_equal_icase(section->name, STR_LIT("code"))) {
-          mod_manifest_parse_dll_section(arena, section, out->mod_dir, out);
+          mod_manifest_parse_dll_section(alloc, section, out->mod_dir, out);
         } else if (str_equal_icase(section->name, STR_LIT("lua"))) {
-          mod_manifest_parse_lua_section(arena, section, out->mod_dir, out);
+          mod_manifest_parse_lua_section(alloc, section, out->mod_dir, out);
         } else if (str_equal_icase(section->name, STR_LIT("assets"))) {
-          mod_manifest_parse_assets_section(arena, section, out->mod_dir, out);
+          mod_manifest_parse_assets_section(alloc, section, out->mod_dir, out);
         } else if (str_equal_icase(section->name, STR_LIT("blueprint"))) {
-          mod_manifest_parse_blueprint_section(arena, section, out);
+          mod_manifest_parse_blueprint_section(alloc, section, out);
         } else if (str_equal_icase(section->name, STR_LIT("option"))) {
-          mod_manifest_parse_option_section(arena, section, out);
+          mod_manifest_parse_option_section(alloc, section, out);
         }
       }
 
@@ -902,9 +909,9 @@ mod_manifest_parse(arena_t *arena, str_t mod_dir, mod_manifest_t *out)
         };
 
         for (int i = 0; i < COUNTOF(candidates); ++i) {
-          str_t candidate = path_join(tmp.arena, out->mod_dir, candidates[i]);
+          str_t candidate = path_join(tmp.alloc, out->mod_dir, candidates[i]);
           if (file_exists(candidate)) {
-            out->lua.path = str_push_copy(arena, candidate);
+            out->lua.path = str_copy(alloc, candidate);
             break;
           }
         }
@@ -914,7 +921,7 @@ mod_manifest_parse(arena_t *arena, str_t mod_dir, mod_manifest_t *out)
     }
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -989,7 +996,7 @@ mod_cfg_parse_options_section(mod_t *m, ini_section_t *section)
 
     case MOD_OPTION_ENUM: {
       uint64_t idx = 0;
-      if (str_array_find(opt_info->val.enumeration.values, value, STR_CMP_FLAG_IGNORE_CASE, &idx)) {
+      if (str_array_find(opt_info->val.enumeration.values, value, STR_CMP_IGNORE_CASE, &idx)) {
         opt->cfg.enum_item_id = (int)idx;
       }
     } break;
@@ -1046,8 +1053,7 @@ mod_cfg_parse_blueprint_section(mod_t *mod, ini_section_t *section)
 static void
 mod_cfg_register_keybinds(mod_t *mod, mod_handle_t h)
 {
-  tmp_arena_t tmp = scratch_begin(NULL);
-
+  temp_t tmp = temp_begin();
   {
     str_t mod_id = mod->manifest.info.id;
     str_t source = str_is_empty(mod->manifest.info.name) ? mod_id : mod->manifest.info.name;
@@ -1059,7 +1065,7 @@ mod_cfg_register_keybinds(mod_t *mod, mod_handle_t h)
         continue;
       }
 
-      str_t id    = str_push_fmt(tmp.arena, "%.*s.%.*s", STR_ARG(mod_id), STR_ARG(info->id));
+      str_t id    = str_fmt(tmp.alloc, "%.*s.%.*s", STR_ARG(mod_id), STR_ARG(info->id));
       str_t label = str_is_empty(info->label) ? info->id : info->label;
 
       actions_register(&globals.actions, id, label, source, h, &mod->options[i].cfg.keybind, NULL, NULL);
@@ -1068,14 +1074,14 @@ mod_cfg_register_keybinds(mod_t *mod, mod_handle_t h)
     for (int i = 0; i < mod->blueprint_count && i < mod->manifest.blueprint_count; ++i) {
       mod_blueprint_info_t *info = &mod->manifest.blueprints[i];
 
-      str_t id    = str_push_fmt(tmp.arena, "%.*s.%.*s.spawn", STR_ARG(mod_id), STR_ARG(info->id));
-      str_t label = str_push_fmt(tmp.arena, "Spawn %.*s", STR_ARG(info->id));
+      str_t id    = str_fmt(tmp.alloc, "%.*s.%.*s.spawn", STR_ARG(mod_id), STR_ARG(info->id));
+      str_t label = str_fmt(tmp.alloc, "Spawn %.*s", STR_ARG(info->id));
 
       actions_register(&globals.actions, id, label, source, h, &mod->blueprints[i].cfg.spawn_keybind, NULL, NULL);
     }
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static bool
@@ -1117,7 +1123,7 @@ mod_keybind_find_conflict(mod_manager_t *manager, actions_t *registry, keybind_t
 }
 
 str_list_t
-mod_keybind_issues(mod_manager_t *manager, actions_t *registry, mod_handle_t h, arena_t *arena)
+mod_keybind_issues(mod_manager_t *manager, actions_t *registry, mod_handle_t h, allocator_t alloc)
 {
   str_list_t issues = {0};
 
@@ -1129,14 +1135,14 @@ mod_keybind_issues(mod_manager_t *manager, actions_t *registry, mod_handle_t h, 
     }
 
     if (a->bind->count == 0) {
-      str_list_push_fmt(arena, &issues, "'%.*s' has no keybind", STR_ARG(a->label));
+      str_list_push_str_fmt(alloc, &issues, "'%.*s' has no keybind", STR_ARG(a->label));
       continue;
     }
 
     action_t *other = mod_keybind_find_conflict(manager, registry, *a->bind, a->bind);
 
     if (other) {
-      str_list_push_fmt(arena, &issues, "'%.*s' shares a keybind with '%.*s' (%.*s)", STR_ARG(a->label), STR_ARG(other->label), STR_ARG(other->source));
+      str_list_push_str_fmt(alloc, &issues, "'%.*s' shares a keybind with '%.*s' (%.*s)", STR_ARG(a->label), STR_ARG(other->label), STR_ARG(other->source));
     }
   }
   return issues;
@@ -1145,14 +1151,13 @@ mod_keybind_issues(mod_manager_t *manager, actions_t *registry, mod_handle_t h, 
 bool
 mod_has_keybind_issues(mod_manager_t *manager, actions_t *registry, mod_handle_t h)
 {
-  bool        issues = false;
-  tmp_arena_t tmp    = scratch_begin(NULL);
-
+  bool   issues = false;
+  temp_t tmp    = temp_begin();
   {
-    issues = mod_keybind_issues(manager, registry, h, tmp.arena).count > 0;
+    issues = mod_keybind_issues(manager, registry, h, tmp.alloc).count > 0;
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
   return issues;
 }
 
@@ -1170,13 +1175,13 @@ mod_cfg_load(mod_manager_t *manager, mod_handle_t h)
 
   mod_cfg_reset(manager, h);
 
-  tmp_arena_t tmp    = scratch_begin(NULL);
-  bool        result = false;
+  temp_t tmp    = temp_begin();
+  bool   result = false;
   if (file_exists(mod->manifest.config_path)) {
-    str_t text = file_read_all(mod->manifest.config_path, tmp.arena);
+    str_t text = file_read_all(mod->manifest.config_path, tmp.alloc);
     if (!str_is_empty(text)) {
-      str_array_t        lines    = ini_split_lines(tmp.arena, text);
-      ini_section_list_t sections = ini_parse_sections(tmp.arena, lines);
+      str_array_t        lines    = ini_split_lines(tmp.alloc, text);
+      ini_section_list_t sections = ini_parse_sections(tmp.alloc, lines);
       for (ini_section_t *section = sections.first; section; section = section->next) {
 
         if (str_equal_icase(section->name, STR_LIT("options"))) {
@@ -1200,14 +1205,14 @@ mod_cfg_load(mod_manager_t *manager, mod_handle_t h)
 
   mod_cfg_register_keybinds(mod, h);
 
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
 static void
-mod_cfg_save_options(arena_t *arena, str_list_t *lines, mod_t *mod)
+mod_cfg_save_options(allocator_t alloc, str_list_t *lines, mod_t *mod)
 {
-  tmp_arena_t tmp = scratch_begin(arena);
+  temp_t tmp = temp_begin_conflict(alloc);
   {
     for (int i = 0; i < mod->manifest.option_count; ++i) {
       mod_option_info_t    *opt_info = &mod->manifest.options[i];
@@ -1215,15 +1220,15 @@ mod_cfg_save_options(arena_t *arena, str_list_t *lines, mod_t *mod)
 
       switch (opt_info->type) {
       case MOD_OPTION_BOOL: {
-        str_list_push_fmt(arena, lines, "%.*s = %s", STR_ARG(opt_info->id), opt->cfg.boolean ? "true" : "false");
+        str_list_push_str_fmt(alloc, lines, "%.*s = %s", STR_ARG(opt_info->id), opt->cfg.boolean ? "true" : "false");
       } break;
 
       case MOD_OPTION_INT: {
-        str_list_push_fmt(arena, lines, "%.*s = %d", STR_ARG(opt_info->id), opt->cfg.integer);
+        str_list_push_str_fmt(alloc, lines, "%.*s = %d", STR_ARG(opt_info->id), opt->cfg.integer);
       } break;
 
       case MOD_OPTION_FLOAT: {
-        str_list_push_fmt(arena, lines, "%.*s = %.9g", STR_ARG(opt_info->id), opt->cfg.floating);
+        str_list_push_str_fmt(alloc, lines, "%.*s = %.9g", STR_ARG(opt_info->id), opt->cfg.floating);
       } break;
 
       case MOD_OPTION_ENUM: {
@@ -1236,26 +1241,26 @@ mod_cfg_save_options(arena_t *arena, str_list_t *lines, mod_t *mod)
           item = items[item_id];
         }
 
-        str_list_push_fmt(arena, lines, "%.*s = %.*s", STR_ARG(opt_info->id), STR_ARG(item));
+        str_list_push_str_fmt(alloc, lines, "%.*s = %.*s", STR_ARG(opt_info->id), STR_ARG(item));
       } break;
 
       case MOD_OPTION_STRING: {
-        str_list_push_fmt(arena, lines, "%.*s = %.*s", STR_ARG(opt_info->id), STR_ARG(opt->cfg.string));
+        str_list_push_str_fmt(alloc, lines, "%.*s = %.*s", STR_ARG(opt_info->id), STR_ARG(opt->cfg.string));
       } break;
 
       case MOD_OPTION_KEYBIND: {
-        str_t value = keybind_to_str(opt->cfg.keybind, tmp.arena);
-        str_list_push_fmt(arena, lines, "%.*s = %.*s", STR_ARG(opt_info->id), STR_ARG(value));
+        str_t value = keybind_to_str(opt->cfg.keybind, tmp.alloc);
+        str_list_push_str_fmt(alloc, lines, "%.*s = %.*s", STR_ARG(opt_info->id), STR_ARG(value));
       } break;
 
       case MOD_OPTION_COLOR: {
-        str_t value = mod_color_to_str(tmp.arena, opt->cfg.color);
-        str_list_push_fmt(arena, lines, "%.*s = %.*s", STR_ARG(opt_info->id), STR_ARG(value));
+        str_t value = mod_color_to_str(tmp.alloc, opt->cfg.color);
+        str_list_push_str_fmt(alloc, lines, "%.*s = %.*s", STR_ARG(opt_info->id), STR_ARG(value));
       } break;
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 bool
@@ -1270,15 +1275,15 @@ mod_cfg_save(mod_manager_t *manager, mod_handle_t h)
     return false;
   }
 
-  tmp_arena_t tmp    = scratch_begin(NULL);
-  bool        result = false;
+  temp_t tmp    = temp_begin();
+  bool   result = false;
 
   str_list_t lines = {0};
   if (!str_is_empty(mod->manifest.config_path)) {
     if (mod->has_options) {
-      str_list_push(tmp.arena, &lines, STR_LIT("[options]"));
-      mod_cfg_save_options(tmp.arena, &lines, mod);
-      str_list_push(tmp.arena, &lines, STR_NULL);
+      str_list_push_str(tmp.alloc, &lines, STR_LIT("[options]"));
+      mod_cfg_save_options(tmp.alloc, &lines, mod);
+      str_list_push_str(tmp.alloc, &lines, STR_NULL);
     }
 
     if (mod->has_blueprints) {
@@ -1286,10 +1291,10 @@ mod_cfg_save(mod_manager_t *manager, mod_handle_t h)
         mod_blueprint_info_t    *bp_info = &mod->manifest.blueprints[i];
         mod_blueprint_runtime_t *bp      = &mod->blueprints[i];
 
-        str_list_push_fmt(tmp.arena, &lines, "[blueprint.%.*s]", STR_ARG(bp_info->id));
-        str_list_push_fmt(tmp.arena, &lines, "auto_spawn = %s", BOOL_AS_STR(bp->cfg.auto_spawn));
-        str_list_push_fmt(tmp.arena, &lines, "spawn_keybind = %.*s", STR_ARG(keybind_to_str(bp->cfg.spawn_keybind, tmp.arena)));
-        str_list_push(tmp.arena, &lines, STR_NULL);
+        str_list_push_str_fmt(tmp.alloc, &lines, "[blueprint.%.*s]", STR_ARG(bp_info->id));
+        str_list_push_str_fmt(tmp.alloc, &lines, "auto_spawn = %s", BOOL_AS_STR(bp->cfg.auto_spawn));
+        str_list_push_str_fmt(tmp.alloc, &lines, "spawn_keybind = %.*s", STR_ARG(keybind_to_str(bp->cfg.spawn_keybind, tmp.alloc)));
+        str_list_push_str(tmp.alloc, &lines, STR_NULL);
       }
     }
 
@@ -1306,7 +1311,7 @@ mod_cfg_save(mod_manager_t *manager, mod_handle_t h)
     }
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -1343,7 +1348,7 @@ mod_cfg_reset(mod_manager_t *manager, mod_handle_t h)
 
       case MOD_OPTION_ENUM: {
         uint64_t idx = 0;
-        if (str_array_find(opt_info->val.enumeration.values, opt_info->val.enumeration.default_val, STR_CMP_FLAG_IGNORE_CASE, &idx)) {
+        if (str_array_find(opt_info->val.enumeration.values, opt_info->val.enumeration.default_val, STR_CMP_IGNORE_CASE, &idx)) {
           opt->cfg.enum_item_id = (int)idx;
         } else {
           opt->cfg.enum_item_id = -1;
@@ -1393,14 +1398,14 @@ mod_cfg_revert(mod_manager_t *manager, mod_handle_t h)
 bool
 mod_manager_load_cfg(mod_manager_t *manager)
 {
-  tmp_arena_t tmp    = scratch_begin(NULL);
-  bool        result = false;
+  temp_t tmp    = temp_begin();
+  bool   result = false;
 
   if (file_exists(manager->config_path)) {
-    str_t text = file_read_all(manager->config_path, tmp.arena);
+    str_t text = file_read_all(manager->config_path, tmp.alloc);
     if (!str_is_empty(text)) {
-      str_array_t        lines    = ini_split_lines(tmp.arena, text);
-      ini_section_list_t sections = ini_parse_sections(tmp.arena, lines);
+      str_array_t        lines    = ini_split_lines(tmp.alloc, text);
+      ini_section_list_t sections = ini_parse_sections(tmp.alloc, lines);
 
       bool console_ok = true;
       for (ini_section_t *section = sections.first; section; section = section->next) {
@@ -1431,9 +1436,9 @@ mod_manager_load_cfg(mod_manager_t *manager)
             }
           }
         } else if (str_equal_icase(section->name, STR_LIT("mod_order"))) {
-          manager->mod_order.initial_ids = str_array_copy_from_list(&manager->perm, section->lines);
+          manager->mod_order.initial_ids = str_array_copy_from_list(manager->perm, section->lines);
         } else if (str_equal_icase(section->name, STR_LIT("disabled_mods"))) {
-          manager->disabled_mods = str_array_copy_from_list(&manager->perm, section->lines);
+          manager->disabled_mods = str_array_copy_from_list(manager->perm, section->lines);
         } else if (str_equal_icase(section->name, STR_LIT("console"))) {
           console_ok = ui_console_load_cfg(&globals.ui_manager.console, section->lines);
         }
@@ -1447,45 +1452,45 @@ mod_manager_load_cfg(mod_manager_t *manager)
     ui_console_commit_cfg(&globals.ui_manager.console);
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
 bool
 mod_manager_save_cfg(mod_manager_t *manager)
 {
-  bool        result = false;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  bool   result = false;
+  temp_t tmp    = temp_begin();
   {
     if (!str_is_empty(manager->config_path)) {
       str_t root_mod_dir            = mod_cfg_string_as_str(&manager->cfg.root_mod_dir);
-      str_t overlay_toggle_bind_str = keybind_to_str(manager->cfg.overlay_toggle, tmp.arena);
+      str_t overlay_toggle_bind_str = keybind_to_str(manager->cfg.overlay_toggle, tmp.alloc);
 
       str_list_t lines = {0};
-      str_list_push(tmp.arena, &lines, STR_LIT("[loader]"));
-      str_list_push_fmt(tmp.arena, &lines, "mod_dir                = %.*s", STR_ARG(root_mod_dir));
-      str_list_push_fmt(tmp.arena, &lines, "overlay_toggle_keybind = %.*s", STR_ARG(overlay_toggle_bind_str));
-      str_list_push_fmt(tmp.arena, &lines, "gamepad_hold_ms        = %d", manager->cfg.gamepad_hold_ms);
-      str_list_push_fmt(tmp.arena, &lines, "gamepad_cancel_ms      = %d", manager->cfg.gamepad_cancel_ms);
-      str_list_push(tmp.arena, &lines, STR_LIT(""));
+      str_list_push_str(tmp.alloc, &lines, STR_LIT("[loader]"));
+      str_list_push_str_fmt(tmp.alloc, &lines, "mod_dir                = %.*s", STR_ARG(root_mod_dir));
+      str_list_push_str_fmt(tmp.alloc, &lines, "overlay_toggle_keybind = %.*s", STR_ARG(overlay_toggle_bind_str));
+      str_list_push_str_fmt(tmp.alloc, &lines, "gamepad_hold_ms        = %d", manager->cfg.gamepad_hold_ms);
+      str_list_push_str_fmt(tmp.alloc, &lines, "gamepad_cancel_ms      = %d", manager->cfg.gamepad_cancel_ms);
+      str_list_push_str(tmp.alloc, &lines, STR_LIT(""));
 
-      str_list_t mod_order_id_list = mod_manager_get_mod_order_id_list(manager, tmp.arena);
+      str_list_t mod_order_id_list = mod_manager_get_mod_order_id_list(manager, tmp.alloc);
       if (mod_order_id_list.count > 0) {
-        str_list_push(tmp.arena, &lines, STR_LIT("[mod_order]"));
+        str_list_push_str(tmp.alloc, &lines, STR_LIT("[mod_order]"));
         str_list_concat_inplace(&lines, &mod_order_id_list);
-        str_list_push(tmp.arena, &lines, STR_LIT(""));
+        str_list_push_str(tmp.alloc, &lines, STR_LIT(""));
       }
 
-      str_list_t disabled_mods = mod_manager_get_disabled_mods_list(manager, tmp.arena);
+      str_list_t disabled_mods = mod_manager_get_disabled_mods_list(manager, tmp.alloc);
       if (disabled_mods.count > 0) {
-        str_list_push(tmp.arena, &lines, STR_LIT("[disabled_mods]"));
+        str_list_push_str(tmp.alloc, &lines, STR_LIT("[disabled_mods]"));
         str_list_concat_inplace(&lines, &disabled_mods);
-        str_list_push(tmp.arena, &lines, STR_LIT(""));
+        str_list_push_str(tmp.alloc, &lines, STR_LIT(""));
       }
 
-      str_list_push(tmp.arena, &lines, STR_LIT("[console]"));
-      ui_console_save_cfg(&globals.ui_manager.console, tmp.arena, &lines);
-      str_list_push(tmp.arena, &lines, STR_LIT(""));
+      str_list_push_str(tmp.alloc, &lines, STR_LIT("[console]"));
+      ui_console_save_cfg(&globals.ui_manager.console, tmp.alloc, &lines);
+      str_list_push_str(tmp.alloc, &lines, STR_LIT(""));
 
       result = file_write_lines(lines, manager->config_path);
     }
@@ -1495,7 +1500,7 @@ mod_manager_save_cfg(mod_manager_t *manager)
       ui_console_commit_cfg(&globals.ui_manager.console);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -1756,7 +1761,7 @@ mod_manager_cfg_get_string_data(mod_manager_t *manager, mod_cfg_handle_t h, void
 }
 
 str_t
-mod_cfg_get_string(mod_manager_t *manager, mod_cfg_handle_t h, arena_t *arena)
+mod_cfg_get_string(mod_manager_t *manager, mod_cfg_handle_t h, allocator_t alloc)
 {
   mod_option_runtime_t *opt  = mod_cfg_handle_resolve(manager, h);
   mod_option_info_t    *info = mod_option_info_get(manager, h);
@@ -1765,7 +1770,7 @@ mod_cfg_get_string(mod_manager_t *manager, mod_cfg_handle_t h, arena_t *arena)
     return (str_t){0};
   }
 
-  return str_push_copy(arena, mod_cfg_string_as_str(&opt->cfg.string));
+  return str_copy(alloc, mod_cfg_string_as_str(&opt->cfg.string));
 }
 
 keybind_t
@@ -1919,9 +1924,9 @@ mod_init_lua_runtime(mod_manager_t *manager, mod_t *m)
 
   str_t root_mod_dir = mod_cfg_string_as_str(&manager->cfg.root_mod_dir);
   if (!path_is_abs(root_mod_dir)) {
-    root_mod_dir = path_join(&manager->perm, manager->game_dir, root_mod_dir);
+    root_mod_dir = path_join(manager->perm, manager->game_dir, root_mod_dir);
   } else {
-    root_mod_dir = str_push_copy(&manager->perm, root_mod_dir);
+    root_mod_dir = str_copy(manager->perm, root_mod_dir);
   }
 
   m->lua.game_dir     = manager->game_dir;
@@ -1939,10 +1944,10 @@ mod_init_asset_runtime(mod_t *m)
 }
 
 static void
-mod_init_blueprint_runtime(arena_t *perm, mod_t *m)
+mod_init_blueprint_runtime(allocator_t alloc, mod_t *m)
 {
   m->blueprint_count = m->manifest.blueprint_count;
-  m->blueprints      = ARENA_PUSH_ARRAY_ZERO(perm, mod_blueprint_runtime_t, m->blueprint_count);
+  m->blueprints      = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, mod_blueprint_runtime_t, m->blueprint_count);
   if (!m->blueprints) {
     return;
   }
@@ -1966,10 +1971,10 @@ mod_init_blueprint_runtime(arena_t *perm, mod_t *m)
 }
 
 static void
-mod_init_option_runtime(arena_t *perm, mod_t *m)
+mod_init_option_runtime(allocator_t alloc, mod_t *m)
 {
   m->option_count = m->manifest.option_count;
-  m->options      = ARENA_PUSH_ARRAY_ZERO(perm, mod_option_runtime_t, m->option_count);
+  m->options      = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, mod_option_runtime_t, m->option_count);
   if (!m->options) {
     return;
   }
@@ -1997,7 +2002,7 @@ mod_init_option_runtime(arena_t *perm, mod_t *m)
 
     case MOD_OPTION_ENUM: {
       uint64_t idx = 0;
-      if (str_array_find(info->val.enumeration.values, info->val.enumeration.default_val, STR_CMP_FLAG_IGNORE_CASE, &idx)) {
+      if (str_array_find(info->val.enumeration.values, info->val.enumeration.default_val, STR_CMP_IGNORE_CASE, &idx)) {
         opt->cfg.enum_item_id = (int)idx;
       } else {
         opt->cfg.enum_item_id = -1;
@@ -2033,14 +2038,14 @@ mod_register(mod_manager_t *manager, mod_manifest_t *manifest)
 
   mod_handle_t mod_h = mod_handle_make(m);
 
-  mod_manifest_copy(&m->manifest, manifest, &manager->perm);
+  mod_manifest_copy(&m->manifest, manifest, manager->perm);
   m->kind = m->manifest.info.kind;
 
   mod_init_asset_runtime(m);
-  mod_init_blueprint_runtime(&manager->perm, m);
+  mod_init_blueprint_runtime(manager->perm, m);
   mod_init_dll_runtime(m, false);
   mod_init_lua_runtime(manager, m);
-  mod_init_option_runtime(&manager->perm, m);
+  mod_init_option_runtime(manager->perm, m);
 
   if (m->has_options || m->has_blueprints) {
     if (!mod_cfg_load(manager, mod_h)) {
@@ -2062,32 +2067,32 @@ mod_register_builtin(mod_manager_t *manager, mod_manifest_t *manifest, mod_dll_r
 
   mod_handle_t mod_h = mod_handle_make(m);
 
-  mod_manifest_copy(&m->manifest, manifest, &manager->perm);
+  mod_manifest_copy(&m->manifest, manifest, manager->perm);
   m->kind = m->manifest.info.kind;
 
   mod_init_asset_runtime(m);
-  mod_init_blueprint_runtime(&manager->perm, m);
+  mod_init_blueprint_runtime(manager->perm, m);
   mod_init_dll_runtime(m, true);
-  mod_init_option_runtime(&manager->perm, m);
+  mod_init_option_runtime(manager->perm, m);
 
   m->dll.funcs = funcs;
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     str_t root_mod_dir = mod_cfg_string_as_str(&manager->cfg.root_mod_dir);
     if (!path_is_abs(root_mod_dir)) {
-      root_mod_dir = path_join(tmp.arena, manager->game_dir, root_mod_dir);
+      root_mod_dir = path_join(tmp.alloc, manager->game_dir, root_mod_dir);
     }
 
-    str_t mod_dir_name = str_push_concat(tmp.arena, STR_LIT("builtin."), manifest->info.id);
-    str_t mod_dir      = path_join(tmp.arena, root_mod_dir, mod_dir_name);
-    str_t config_path  = path_join(tmp.arena, mod_dir, CONFIG_MOD_CONFIG_FILE_NAME);
+    str_t mod_dir_name = str_concat(tmp.alloc, STR_LIT("builtin."), manifest->info.id);
+    str_t mod_dir      = path_join(tmp.alloc, root_mod_dir, mod_dir_name);
+    str_t config_path  = path_join(tmp.alloc, mod_dir, CONFIG_MOD_CONFIG_FILE_NAME);
 
     dir_create_recursive(mod_dir);
 
-    m->manifest.mod_dir_name = str_push_copy(&manager->perm, mod_dir_name);
-    m->manifest.mod_dir      = str_push_copy(&manager->perm, mod_dir);
-    m->manifest.config_path  = str_push_copy(&manager->perm, config_path);
+    m->manifest.mod_dir_name = str_copy(manager->perm, mod_dir_name);
+    m->manifest.mod_dir      = str_copy(manager->perm, mod_dir);
+    m->manifest.config_path  = str_copy(manager->perm, config_path);
 
     if (m->has_options || m->has_blueprints) {
       if (!mod_cfg_load(manager, mod_h)) {
@@ -2096,7 +2101,7 @@ mod_register_builtin(mod_manager_t *manager, mod_manifest_t *manifest, mod_dll_r
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return mod_h;
 }
@@ -2104,14 +2109,14 @@ mod_register_builtin(mod_manager_t *manager, mod_manifest_t *manifest, mod_dll_r
 static void
 mod_manager_discover(mod_manager_t *manager)
 {
-  tmp_arena_t tmp          = scratch_begin(NULL);
-  str_t       root_mod_dir = mod_cfg_string_as_str(&manager->cfg.root_mod_dir);
+  temp_t tmp          = temp_begin();
+  str_t  root_mod_dir = mod_cfg_string_as_str(&manager->cfg.root_mod_dir);
 
   if (!path_is_abs(root_mod_dir)) {
-    root_mod_dir = path_join(tmp.arena, manager->game_dir, root_mod_dir);
+    root_mod_dir = path_join(tmp.alloc, manager->game_dir, root_mod_dir);
   }
 
-  dir_entry_list_t entries = dir_list(root_mod_dir, tmp.arena);
+  dir_entry_list_t entries = dir_list(root_mod_dir, tmp.alloc);
   for (int i = 0; i < entries.count; ++i) {
     dir_entry_t *ent = &entries.items[i];
     if (ent->kind != DIR_ENTRY_DIR) {
@@ -2119,7 +2124,7 @@ mod_manager_discover(mod_manager_t *manager)
     }
 
     mod_manifest_t tmp_manifest = {0};
-    if (!mod_manifest_parse(tmp.arena, ent->path, &tmp_manifest)) {
+    if (!mod_manifest_parse(tmp.alloc, ent->path, &tmp_manifest)) {
       continue;
     }
 
@@ -2130,7 +2135,7 @@ mod_manager_discover(mod_manager_t *manager)
     mod_register(manager, &tmp_manifest);
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static int
@@ -2389,7 +2394,7 @@ bool
 mod_dll_arena_free(mod_manager_t *manager, mod_handle_t h, arena_t *arena)
 {
   mod_t *m = mod_handle_resolve(manager, h);
-  if (!m || !m->has_code || !arena) {
+  if (!m || !m->has_code) {
     return false;
   }
 
@@ -2492,12 +2497,12 @@ mod_win32_load_library(str_t path)
     return NULL;
   }
 
-  tmp_arena_t tmp    = scratch_begin(NULL);
-  str16_t     path16 = str16_from_str(tmp.arena, path);
+  temp_t  tmp    = temp_begin();
+  str16_t path16 = str16_from_str(tmp.alloc, path);
 
   HMODULE h_mod = LoadLibraryW((const wchar_t *)path16.data);
 
-  scratch_end(tmp);
+  temp_end(tmp);
   return h_mod;
 }
 
@@ -2685,7 +2690,7 @@ mod_pe_read_cstr(mod_pe_file_t *pe, uint32_t rva)
     return STR_NULL;
   }
 
-  uint64_t len = calc_cstr_len_with_cap((const char *)data, available);
+  uint64_t len = str_calc_cstr_len_with_cap((const char *)data, available);
   if (len == available) {
     return STR_NULL;
   }
@@ -2695,14 +2700,14 @@ mod_pe_read_cstr(mod_pe_file_t *pe, uint32_t rva)
 static bool
 mod_pe_check_import(HMODULE overdub, str_t name, err_msg_t *err, bool *header_written)
 {
-  bool        found = false;
-  tmp_arena_t tmp   = scratch_begin(NULL);
+  bool   found = false;
+  temp_t tmp   = temp_begin();
   {
-    char *cstr = str_push_cstr(tmp.arena, name);
+    char *cstr = str_to_cstr(tmp.alloc, name);
 
     found = cstr && GetProcAddress(overdub, cstr) != NULL;
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!found) {
     if (!*header_written) {
@@ -2736,11 +2741,11 @@ mod_pe_check_ordinal_import(HMODULE overdub, WORD ordinal, err_msg_t *err, bool 
 static bool
 mod_pe_preflight_overdub_imports(str_t path, err_msg_t *err)
 {
-  bool        ok      = false;
-  bool        missing = false;
-  tmp_arena_t tmp     = scratch_begin(NULL);
+  bool   ok      = false;
+  bool   missing = false;
+  temp_t tmp     = temp_begin();
   {
-    str_t file = file_read_all(path, tmp.arena);
+    str_t file = file_read_all(path, tmp.alloc);
     if (!str_is_empty(file)) {
       mod_pe_file_t pe = {0};
       if (mod_pe_file_parse(file, &pe)) {
@@ -2770,7 +2775,7 @@ mod_pe_preflight_overdub_imports(str_t path, err_msg_t *err)
                   break;
                 }
 
-                if (!str_equal(dll_name, STR_LIT("overdub.dll"), STR_CMP_FLAG_IGNORE_CASE)) {
+                if (!str_equal(dll_name, STR_LIT("overdub.dll"), STR_CMP_IGNORE_CASE)) {
                   continue;
                 }
 
@@ -2857,7 +2862,7 @@ mod_pe_preflight_overdub_imports(str_t path, err_msg_t *err)
       err_msg_set(err, STR_LIT("failed to inspect DLL imports: could not read file"));
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return ok && !missing;
 }
 
@@ -3819,8 +3824,8 @@ mod_manager_register_cmd(mod_manager_t *manager, mod_handle_t h, str_t name, str
 
   mod_cmd_t *new_slot = &m->dll.commands[m->dll.command_count++];
 
-  new_slot->name        = str_push_copy(&m->dll.perm, name);
-  new_slot->description = str_push_copy(&m->dll.perm, description);
+  new_slot->name        = str_copy(arena_allocator(&m->dll.perm), name);
+  new_slot->description = str_copy(arena_allocator(&m->dll.perm), description);
   new_slot->cb          = cb;
   new_slot->user        = user;
   return true;
@@ -3859,16 +3864,16 @@ mod_manager_mount_assets(mod_manager_t *manager)
 
     asset->priority = CONFIG_MOD_ASSET_BASE_PRIORITY + i;
 
-    tmp_arena_t tmp = scratch_begin(NULL);
+    temp_t tmp = temp_begin();
     {
       str_list_t path_parts = {0};
 
-      str_list_push(tmp.arena, &path_parts, mod_cfg_string_as_str(&manager->cfg.root_mod_dir));
-      str_list_push(tmp.arena, &path_parts, m->manifest.mod_dir_name);
+      str_list_push_str(tmp.alloc, &path_parts, mod_cfg_string_as_str(&manager->cfg.root_mod_dir));
+      str_list_push_str(tmp.alloc, &path_parts, m->manifest.mod_dir_name);
 
       if (asset_info->pak_path.len > 0) {
-        str_list_push(tmp.arena, &path_parts, asset_info->pak_path);
-        str_t path = str_list_join(tmp.arena, path_parts, STR_NULL, STR_LIT("/"), STR_NULL);
+        str_list_push_str(tmp.alloc, &path_parts, asset_info->pak_path);
+        str_t path = str_list_join(tmp.alloc, path_parts, STR_NULL, STR_LIT("/"), STR_NULL);
 
         if (!unreal_mount_pak(path, asset->priority)) {
           err_msg_set(&asset->last_error, STR_LIT("failed to mount .pak file"));
@@ -3877,8 +3882,8 @@ mod_manager_mount_assets(mod_manager_t *manager)
           asset->state = MOD_ASSET_STATE_MOUNTED;
         }
       } else if (asset_info->utoc_path.len > 0 && asset_info->ucas_path.len > 0) {
-        str_list_push(tmp.arena, &path_parts, asset_info->utoc_path);
-        str_t path = str_list_join(tmp.arena, path_parts, STR_NULL, STR_LIT("/"), STR_NULL);
+        str_list_push_str(tmp.alloc, &path_parts, asset_info->utoc_path);
+        str_t path = str_list_join(tmp.alloc, path_parts, STR_NULL, STR_LIT("/"), STR_NULL);
 
         if (!unreal_mount_iostore(path, asset->priority)) {
           err_msg_set(&asset->last_error, STR_LIT("failed to mount .utoc and .ucas files"));
@@ -3888,7 +3893,7 @@ mod_manager_mount_assets(mod_manager_t *manager)
         }
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
   }
 }
 
@@ -3905,10 +3910,11 @@ void
 mod_manager_init(mod_manager_t *manager, str_t game_dir)
 {
   mem_zero(manager, sizeof(*manager));
-  manager->perm        = arena_new_dynamic(CONFIG_MOD_MANAGER_PERM_ARENA_SIZE, 64 * KB);
-  manager->game_dir    = str_push_copy(&manager->perm, game_dir);
-  manager->config_path = path_join(&manager->perm, game_dir, CONFIG_MOD_MANAGER_CONFIG_PATH);
-  manager->mods        = ARENA_PUSH_ARRAY_ZERO(&manager->perm, mod_t, CONFIG_MOD_MANAGER_MAX_MODS);
+  manager->perm_arena  = arena_new_dynamic(CONFIG_MOD_MANAGER_PERM_ARENA_SIZE, 64 * KB);
+  manager->perm        = arena_allocator(&manager->perm_arena);
+  manager->game_dir    = str_copy(manager->perm, game_dir);
+  manager->config_path = path_join(manager->perm, game_dir, CONFIG_MOD_MANAGER_CONFIG_PATH);
+  manager->mods        = ALLOCATOR_ALLOC_ARRAY_ZERO(manager->perm, mod_t, CONFIG_MOD_MANAGER_MAX_MODS);
 
   manager->cfg.gamepad_hold_ms   = CONFIG_ACTIONS_DEFAULT_HOLD_MS;
   manager->cfg.gamepad_cancel_ms = CONFIG_ACTIONS_DEFAULT_CANCEL_MS;
@@ -3967,10 +3973,10 @@ void
 mod_manager_startup_load_cfg(mod_manager_t *manager)
 {
   ASSERT(manager != NULL);
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     if (!mod_manager_load_cfg(manager)) {
-      dir_create_recursive(path_join(tmp.arena, manager->game_dir, CONFIG_MOD_MANAGER_MOD_DIR_NAME));
+      dir_create_recursive(path_join(tmp.alloc, manager->game_dir, CONFIG_MOD_MANAGER_MOD_DIR_NAME));
 
       str_t default_disabled_mods[] = {
         STR_LIT("uobject-search"),
@@ -3984,7 +3990,7 @@ mod_manager_startup_load_cfg(mod_manager_t *manager)
       manager->cfg.overlay_toggle    = keybind_parse(CONFIG_NK_OVERLAY_DEFAULT_TOGGLE_KEY, KEYBIND_NULL);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 void

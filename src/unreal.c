@@ -1,11 +1,14 @@
+#include "overdub/allocator.h"
+#include "overdub/arena.h"
+#include "overdub/unreal.h"
+#include "overdub/file.h"
+#include "overdub/str.h"
+#include "overdub/path.h"
+
 #include "unreal.h"
-#include "arena.h"
-#include "file.h"
+
 #include "globals.h"
-#include "path.h"
-#include "scratch.h"
 #include "signatures.h"
-#include "str.h"
 
 #include <windows.h>
 
@@ -17,10 +20,104 @@ STATIC_ASSERT(_Alignof(fcritical_section_t) == _Alignof(CRITICAL_SECTION), "crit
 
 TMAP_DEFINE_FUNCS(unreal_tmap_fname_uint8ptr, tmap_fname_uint8ptr_t, fname_t, uint8_t *, TMAP_FNAME_UINT8PTR_KEY_EQUAL, TMAP_FNAME_UINT8PTR_KEY_HASH)
 
+MOD_API const char *
+unreal_eio_err_code_to_str(unreal_eio_err_code_t code)
+{
+  switch (code) {
+    case IO_ERROR_OK:                     return "ok";
+    case IO_ERROR_UNKNOWN:                return "unknown";
+    case IO_ERROR_INVALID_CODE:           return "invalid code";
+    case IO_ERROR_CANCELLED:              return "cancelled";
+    case IO_ERROR_FILE_OPEN_FAILED:       return "file open failed";
+    case IO_ERROR_FILE_NOT_OPEN:          return "file not open";
+    case IO_ERROR_READ_ERROR:             return "read error";
+    case IO_ERROR_WRITE_ERROR:            return "write error";
+    case IO_ERROR_NOT_FOUND:              return "not found";
+    case IO_ERROR_CORRUPT_TOC:            return "corrupt TOC";
+    case IO_ERROR_UNKNOWN_CHUNK_ID:       return "uknown chunk ID";
+    case IO_ERROR_INVALID_PARAMETER:      return "invalid parameter";
+    case IO_ERROR_SIGNATURE_ERROR:        return "signature error";
+    case IO_ERROR_INVALID_ENCRYPTION_KEY: return "invalid encryption key";
+  }
+  return "-";
+}
+
 bool
 unreal_is_in_game_thread(void)
 {
   return globals.game_thread_id != 0 && globals.game_thread_id == thread_current_id();
+}
+
+/* ==================================================== FMALLOC ===================================================== */
+
+static void *MOD_CALL
+unreal_allocator_proc(allocator_mode_t mode, uint64_t size, uint64_t old_size, void *old_memory, uint64_t alignment, void *data)
+{
+  (void)old_size;
+
+  fmalloc_t *allocator = (fmalloc_t *)data;
+  if (!allocator) {
+    return NULL;
+  }
+
+  switch (mode) {
+    case ALLOCATOR_MODE_ALLOCATE:
+    case ALLOCATOR_MODE_RESIZE: {
+      if (!size) {
+        if (mode == ALLOCATOR_MODE_RESIZE && old_memory) {
+          allocator->vtable->free(allocator, old_memory);
+        }
+        return NULL;
+      }
+
+      if (alignment > UINT32_MAX) {
+        return NULL;
+      }
+
+      if (alignment & (alignment - 1)) {
+        return NULL;
+      }
+
+      if (mode == ALLOCATOR_MODE_ALLOCATE || !old_memory) {
+        return allocator->vtable->try_malloc(allocator, size, (uint32_t)alignment);
+      }
+      return allocator->vtable->try_realloc(allocator, old_memory, size, (uint32_t)alignment);
+    }
+
+    case ALLOCATOR_MODE_FREE: {
+      if (old_memory) {
+        allocator->vtable->free(allocator, old_memory);
+      }
+
+      return NULL;
+    }
+
+    case ALLOCATOR_MODE_RESET: {
+      /* FMalloc doesn't provide reset operation */
+      return NULL;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+MOD_API fmalloc_t *
+unreal_get_gmalloc(void)
+{
+  return globals.gmalloc;
+}
+
+allocator_t
+unreal_allocator(void)
+{
+  allocator_t result    = {0};
+  fmalloc_t  *allocator = unreal_get_gmalloc();
+  if (allocator) {
+    result.proc = unreal_allocator_proc;
+    result.data = allocator;
+  }
+  return result;
 }
 
 /* ===================================================== FNAME ====================================================== */
@@ -110,10 +207,10 @@ unreal_fname_utf8_len(fname_t name)
   uint64_t       len   = 0;
   fname_entry_t *entry = unreal_fname_entry_get(name.cmp_idx);
   if (entry) {
-    if (entry->header.is_wide) {
-      len += str16_utf8_len(str16_make(entry->name.wide, (uint64_t)entry->header.len));
+    if (unreal_fname_entry_header_is_wide(entry->header)) {
+      len += str16_utf8_len(str16_make(entry->name.wide, (uint64_t)unreal_fname_entry_header_len(entry->header)));
     } else {
-      len += entry->header.len;
+      len += unreal_fname_entry_header_len(entry->header);
     }
 
     if (name.num > 0) {
@@ -129,10 +226,10 @@ unreal_fname_utf8_write(uint8_t *buf, uint64_t max_len, fname_t name)
   uint64_t       len   = 0;
   fname_entry_t *entry = unreal_fname_entry_get(name.cmp_idx);
   if (buf && entry) {
-    if (entry->header.is_wide) {
-      len += str16_write_utf8(buf, max_len, str16_make(entry->name.wide, (uint64_t)entry->header.len));
+    if (unreal_fname_entry_header_is_wide(entry->header)) {
+      len += str16_write_utf8(buf, max_len, str16_make(entry->name.wide, (uint64_t)unreal_fname_entry_header_len(entry->header)));
     } else {
-      len = MIN_VAL(entry->header.len, max_len);
+      len = MIN_VAL(unreal_fname_entry_header_len(entry->header), max_len);
       mem_copy(buf, entry->name.ansi, len);
     }
 
@@ -159,11 +256,11 @@ unreal_fname_utf8_write(uint8_t *buf, uint64_t max_len, fname_t name)
 }
 
 str_t
-unreal_fname_to_str(fname_t fname, arena_t *arena)
+unreal_fname_to_str(fname_t fname, allocator_t a)
 {
   str_t    result = STR_NULL;
   uint64_t len    = unreal_fname_utf8_len(fname);
-  uint8_t *buf    = ARENA_PUSH_ARRAY(arena, uint8_t, len + 1);
+  uint8_t *buf    = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, len + 1);
   if (buf) {
     ASSERT(unreal_fname_utf8_write(buf, len, fname) == len);
     buf[len] = '\0';
@@ -177,12 +274,12 @@ fname_t
 unreal_fname_from_str(str_t s, efind_name_t find_type)
 {
   fname_t fname = {0};
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t  tmp   = temp_begin();
   {
-    str16_t s16 = str16_from_str(tmp.arena, s);
+    str16_t s16 = str16_from_str(tmp.alloc, s);
     fname_construct(&fname, (const wchar_t *)s16.data, find_type);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return fname;
 }
 
@@ -195,10 +292,10 @@ unreal_fname_entry_size_bytes(fname_entry_t *entry)
     return 0;
   }
 
-  uint32_t len  = entry->header.len;
+  uint32_t len  = unreal_fname_entry_header_len(entry->header);
   uint32_t size = sizeof(fname_entry_header_t);
 
-  if (entry->header.is_wide) {
+  if (unreal_fname_entry_header_is_wide(entry->header)) {
     size += len * sizeof(uint16_t);
   } else {
     size += len;
@@ -254,7 +351,7 @@ unreal_fname_pool_iterate(fname_pool_iter_cb_t cb, void *user)
 static bool
 unreal_fname_entry_match_text_ansi(fname_entry_t *entry, str_t text, bool ignore_case)
 {
-  uint32_t last = (uint32_t)entry->header.len - (uint32_t)text.len;
+  uint32_t last = (uint32_t)unreal_fname_entry_header_len(entry->header) - (uint32_t)text.len;
   for (uint32_t i = 0; i <= last; ++i) {
     bool match = true;
 
@@ -284,7 +381,7 @@ unreal_fname_entry_match_text_ansi(fname_entry_t *entry, str_t text, bool ignore
 static bool
 unreal_fname_entry_match_text_wide(fname_entry_t *entry, str_t text, bool ignore_case)
 {
-  uint32_t last = (uint32_t)entry->header.len - (uint32_t)text.len;
+  uint32_t last = (uint32_t)unreal_fname_entry_header_len(entry->header) - (uint32_t)text.len;
   for (uint32_t i = 0; i <= last; ++i) {
     bool match = true;
 
@@ -315,19 +412,19 @@ unreal_fname_entry_match_text_wide(fname_entry_t *entry, str_t text, bool ignore
 bool
 unreal_fname_entry_match_text(fname_entry_t *entry, str_t text, bool ignore_case, bool exact_match)
 {
-  if (!entry || str_is_empty(text) || entry->header.len == 0) {
+  if (!entry || str_is_empty(text) || unreal_fname_entry_header_len(entry->header) == 0) {
     return false;
   }
 
-  if (exact_match && text.len != entry->header.len) {
+  if (exact_match && text.len != unreal_fname_entry_header_len(entry->header)) {
     return false;
   }
 
-  if (text.len > entry->header.len) {
+  if (text.len > unreal_fname_entry_header_len(entry->header)) {
     return false;
   }
 
-  if (entry->header.is_wide) {
+  if (unreal_fname_entry_header_is_wide(entry->header)) {
     return unreal_fname_entry_match_text_wide(entry, text, ignore_case);
   } else {
     return unreal_fname_entry_match_text_ansi(entry, text, ignore_case);
@@ -337,7 +434,7 @@ unreal_fname_entry_match_text(fname_entry_t *entry, str_t text, bool ignore_case
 static bool
 unreal_fname_entry_match_text16_ansi(fname_entry_t *entry, str16_t text, bool ignore_case)
 {
-  uint32_t last = (uint32_t)entry->header.len - (uint32_t)text.len;
+  uint32_t last = (uint32_t)unreal_fname_entry_header_len(entry->header) - (uint32_t)text.len;
   for (uint32_t i = 0; i <= last; ++i) {
     bool match = true;
 
@@ -367,7 +464,7 @@ unreal_fname_entry_match_text16_ansi(fname_entry_t *entry, str16_t text, bool ig
 static bool
 unreal_fname_entry_match_text16_wide(fname_entry_t *entry, str16_t text, bool ignore_case)
 {
-  uint32_t last = (uint32_t)entry->header.len - (uint32_t)text.len;
+  uint32_t last = (uint32_t)unreal_fname_entry_header_len(entry->header) - (uint32_t)text.len;
   for (uint32_t i = 0; i <= last; ++i) {
     bool match = true;
 
@@ -397,19 +494,19 @@ unreal_fname_entry_match_text16_wide(fname_entry_t *entry, str16_t text, bool ig
 bool
 unreal_fname_entry_match_text16(fname_entry_t *entry, str16_t text, bool ignore_case, bool exact_match)
 {
-  if (!entry || str16_is_empty(text) || entry->header.len == 0) {
+  if (!entry || str16_is_empty(text) || unreal_fname_entry_header_len(entry->header) == 0) {
     return false;
   }
 
-  if (exact_match && text.len != entry->header.len) {
+  if (exact_match && text.len != unreal_fname_entry_header_len(entry->header)) {
     return false;
   }
 
-  if (text.len > entry->header.len) {
+  if (text.len > unreal_fname_entry_header_len(entry->header)) {
     return false;
   }
 
-  if (entry->header.is_wide) {
+  if (unreal_fname_entry_header_is_wide(entry->header)) {
     return unreal_fname_entry_match_text16_wide(entry, text, ignore_case);
   } else {
     return unreal_fname_entry_match_text16_ansi(entry, text, ignore_case);
@@ -424,7 +521,7 @@ unreal_fname_match_text(fname_t name, str_t text, bool ignore_case, bool exact_m
   }
 
   fname_entry_t *entry = unreal_fname_entry_get(name.cmp_idx);
-  if (!entry || entry->header.len == 0) {
+  if (!entry || unreal_fname_entry_header_len(entry->header) == 0) {
     return false;
   }
 
@@ -439,7 +536,7 @@ unreal_fname_match_text16(fname_t name, str16_t text, bool ignore_case, bool exa
   }
 
   fname_entry_t *entry = unreal_fname_entry_get(name.cmp_idx);
-  if (!entry || entry->header.len == 0) {
+  if (!entry || unreal_fname_entry_header_len(entry->header) == 0) {
     return false;
   }
 
@@ -499,9 +596,9 @@ unreal_fstring_view_to_str16(fstring_t fs)
 }
 
 fstring_t
-unreal_fstring_from_str(str_t s, arena_t *arena)
+unreal_fstring_from_str(str_t s, allocator_t a)
 {
-  str16_t s16 = str16_from_str(arena, s);
+  str16_t s16 = str16_from_str(a, s);
   ASSERT(s16.data[s16.len] == 0); // must be null-terminated
 
   return (fstring_t){
@@ -512,9 +609,9 @@ unreal_fstring_from_str(str_t s, arena_t *arena)
 }
 
 str_t
-unreal_fstring_to_str(fstring_t fs, arena_t *arena)
+unreal_fstring_to_str(fstring_t fs, allocator_t a)
 {
-  return str_from_str16(arena, str16_from_wstr_with_cap(fs.data, fs.len));
+  return str_from_str16(a, str16_from_wstr_with_cap(fs.data, fs.len));
 }
 
 static inline uint32_t
@@ -551,17 +648,17 @@ unreal_fstring_hash(fstring_t str)
 /* =================================================== FIOSTATUS ==================================================== */
 
 str_t
-unreal_fio_status_to_str(fio_status_t status, arena_t *arena)
+unreal_fio_status_to_str(fio_status_t status, allocator_t a)
 {
-  str_t       result = STR_NULL;
-  tmp_arena_t tmp    = scratch_begin(arena);
+  str_t  result = STR_NULL;
+  temp_t tmp    = temp_begin_conflict(a);
   {
-    str_t       err_msg_str  = str_from_str16(tmp.arena, str16_from_wstr_with_cap(status.err_msg, COUNTOF(status.err_msg)));
-    const char *err_code_str = eio_err_code_to_str(status.err_code);
+    str_t       err_msg_str  = str_from_str16(tmp.alloc, str16_from_wstr_with_cap(status.err_msg, COUNTOF(status.err_msg)));
+    const char *err_code_str = unreal_eio_err_code_to_str(status.err_code);
 
-    result = str_push_fmt(arena, "%.*s (%d - %s)", STR_ARG(err_msg_str), status.err_code, err_code_str);
+    result = str_fmt(a, "%.*s (%d - %s)", STR_ARG(err_msg_str), status.err_code, err_code_str);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -577,8 +674,8 @@ unreal_common_collect(unreal_common_t *common)
       continue;
     }
 
-    tmp_arena_t tmp       = scratch_begin(NULL);
-    str_t       full_name = unreal_uobject_push_full_name(obj, tmp.arena);
+    temp_t tmp       = temp_begin();
+    str_t  full_name = unreal_uobject_push_full_name(obj, tmp.alloc);
 
     if (str_equal(full_name, STR_LIT("/Script/CoreUObject.Object"), 0)) {
       common->core_object = (uclass_t *)obj;
@@ -635,7 +732,7 @@ unreal_common_collect(unreal_common_t *common)
     } else if (str_equal(full_name, STR_LIT("/Engine/Transient"), 0)) {
       common->transient_package = obj;
     }
-    scratch_end(tmp);
+    temp_end(tmp);
   }
 
   fname_entry_allocator_t *alloc = &globals.name_pool->entries;
@@ -663,9 +760,9 @@ unreal_common_collect(unreal_common_t *common)
         .num     = 0,
       };
 
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        str_t name_str = unreal_fname_to_str(name, tmp.arena);
+        str_t name_str = unreal_fname_to_str(name, tmp.alloc);
         if (str_equal(name_str, STR_LIT("BoolProperty"), 0)) {
           common->bool_prop = name;
         } else if (str_equal(name_str, STR_LIT("ByteProperty"), 0)) {
@@ -766,7 +863,7 @@ unreal_common_collect(unreal_common_t *common)
           common->int_vector = name;
         }
       }
-      scratch_end(tmp);
+      temp_end(tmp);
 
       byte_offset += entry_size;
     }
@@ -944,12 +1041,12 @@ unreal_uobject_write_name(uobject_t *obj, uint8_t *buf, uint64_t max_len)
 }
 
 str_t
-unreal_uobject_push_name(uobject_t *obj, arena_t *arena)
+unreal_uobject_push_name(uobject_t *obj, allocator_t a)
 {
   str_t result = STR_NULL;
   if (obj) {
     uint64_t len = unreal_uobject_get_name_len(obj);
-    uint8_t *buf = ARENA_PUSH_ARRAY(arena, uint8_t, len + 1);
+    uint8_t *buf = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, len + 1);
     if (buf) {
       ASSERT(unreal_uobject_write_name(obj, buf, len) == len);
       buf[len] = '\0';
@@ -1001,14 +1098,14 @@ unreal_uobject_write_full_name(uobject_t *obj, uint8_t *buf, uint64_t max_len)
 {
   uint64_t len = 0;
   if (obj && buf && max_len > 0) {
-    tmp_arena_t tmp = scratch_begin(NULL);
+    temp_t tmp = temp_begin();
     {
       uint64_t depth = 0;
       for (uobject_t *cur = obj; cur; cur = cur->outer) {
         depth += 1;
       }
 
-      uobject_t **chain = ARENA_PUSH_ARRAY(tmp.arena, uobject_t *, depth);
+      uobject_t **chain = ALLOCATOR_ALLOC_ARRAY(tmp.alloc, uobject_t *, depth);
       uint64_t    i     = depth;
       for (uobject_t *cur = obj; cur; cur = cur->outer) {
         chain[--i] = cur;
@@ -1021,19 +1118,19 @@ unreal_uobject_write_full_name(uobject_t *obj, uint8_t *buf, uint64_t max_len)
         }
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
   }
   return len;
 }
 
 str_t
-unreal_uobject_push_full_name(uobject_t *obj, arena_t *arena)
+unreal_uobject_push_full_name(uobject_t *obj, allocator_t a)
 {
   str_t result = STR_NULL;
   if (obj) {
     uint64_t len = unreal_uobject_get_full_name_len(obj);
     if (len > 0) {
-      uint8_t *buf = ARENA_PUSH_ARRAY(arena, uint8_t, len + 1);
+      uint8_t *buf = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, len + 1);
       if (buf) {
         unreal_uobject_write_full_name(obj, buf, len);
         buf[len] = '\0';
@@ -1045,22 +1142,22 @@ unreal_uobject_push_full_name(uobject_t *obj, arena_t *arena)
 }
 
 str_t
-unreal_uobject_push_ue_path_name(uobject_t *obj, arena_t *arena)
+unreal_uobject_push_ue_path_name(uobject_t *obj, allocator_t a)
 {
   str_t result = STR_NULL;
   if (obj) {
     uint64_t len = unreal_uobject_get_full_name_len(obj);
     if (len > 0) {
-      uint8_t *buf = ARENA_PUSH_ARRAY(arena, uint8_t, len + 1);
+      uint8_t *buf = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, len + 1);
       if (buf) {
-        tmp_arena_t tmp = scratch_begin(arena);
+        temp_t tmp = temp_begin_conflict(a);
         {
           uint64_t depth = 0;
           for (uobject_t *cur = obj; cur; cur = cur->outer) {
             depth += 1;
           }
 
-          uobject_t **chain = ARENA_PUSH_ARRAY(tmp.arena, uobject_t *, depth);
+          uobject_t **chain = ALLOCATOR_ALLOC_ARRAY(tmp.alloc, uobject_t *, depth);
           uint64_t    i     = depth;
           for (uobject_t *cur = obj; cur; cur = cur->outer) {
             chain[--i] = cur;
@@ -1079,7 +1176,7 @@ unreal_uobject_push_ue_path_name(uobject_t *obj, arena_t *arena)
           }
           MASSERT(written == len, "UE path-name length mismatch");
         }
-        scratch_end(tmp);
+        temp_end(tmp);
 
         buf[len] = '\0';
         result   = str_make(buf, len);
@@ -1415,12 +1512,12 @@ unreal_uobject_find_class_by_full_name(str_t full_name)
       continue;
     }
 
-    tmp_arena_t tmp = scratch_begin(NULL);
+    temp_t tmp = temp_begin();
 
-    str_t obj_full_name = unreal_uobject_push_full_name(obj, tmp.arena);
+    str_t obj_full_name = unreal_uobject_push_full_name(obj, tmp.alloc);
     bool  match         = str_equal(obj_full_name, full_name, 0);
 
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (match) {
       return (uclass_t *)obj;
@@ -1443,12 +1540,12 @@ unreal_uobject_find_by_full_name(uclass_t *cls, str_t full_name)
       continue;
     }
 
-    tmp_arena_t tmp = scratch_begin(NULL);
+    temp_t tmp = temp_begin();
 
-    str_t obj_full_name = unreal_uobject_push_full_name(obj, tmp.arena);
+    str_t obj_full_name = unreal_uobject_push_full_name(obj, tmp.alloc);
     bool  match         = str_equal(obj_full_name, full_name, 0);
 
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (match) {
       return obj;
@@ -1584,14 +1681,14 @@ unreal_console_output_emit(foutput_device_t *base, const wchar_t *text, elog_ver
     return;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     str16_t text16 = str16_from_wstr_with_cap(text, 16384);
-    str_t   text8  = str_from_str16(tmp.arena, text16);
+    str_t   text8  = str_from_str16(tmp.alloc, text16);
 
     output->callback(output->user, text8, verbosity);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void __fastcall
@@ -1714,9 +1811,9 @@ unreal_execute_console_command(str_t command, unreal_console_output_fn_t callbac
   if (local_player) {
     fexec_t *exec = (fexec_t *)((uint8_t *)local_player + sizeof(uobject_t));
     if (exec->vtable && unreal_address_is_executable((void *)exec->vtable->exec)) {
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        fstring_t               cmd    = unreal_fstring_from_str(command, tmp.arena);
+        fstring_t               cmd    = unreal_fstring_from_str(command, tmp.alloc);
         unreal_console_output_t output = {
           .base = {
             .vftable                   = &g_unreal_console_output_vtable,
@@ -1731,7 +1828,7 @@ unreal_execute_console_command(str_t command, unreal_console_output_fn_t callbac
           unreal_console_output_emit(&output.base, L"Command not recognized", ELVT_WARNING);
         }
       }
-      scratch_end(tmp);
+      temp_end(tmp);
       return true;
     }
   }
@@ -1742,15 +1839,15 @@ unreal_execute_console_command(str_t command, unreal_console_output_fn_t callbac
     return false;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     execute_console_cmd_params_t params = {
       .world_ctx_obj = (uobject_t *)world,
-      .cmd           = unreal_fstring_from_str(command, tmp.arena),
+      .cmd           = unreal_fstring_from_str(command, tmp.alloc),
     };
     unreal_process_event_observed(cdo, func, &params);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return true;
 }
 
@@ -1764,11 +1861,11 @@ unreal_spawn_actor(uobject_t *world_ctx_obj, uclass_t *cls)
     return NULL;
   }
 
-  uobject_t  *result = NULL;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  uobject_t *result = NULL;
+  temp_t     tmp    = temp_begin();
   {
-    begin_actor_spawn_params_t  *p1 = arena_push_aligned(tmp.arena, sizeof(*p1), 16);
-    finish_actor_spawn_params_t *p2 = arena_push_aligned(tmp.arena, sizeof(*p2), 16);
+    begin_actor_spawn_params_t  *p1 = allocator_alloc(tmp.alloc, sizeof(*p1), 16);
+    finish_actor_spawn_params_t *p2 = allocator_alloc(tmp.alloc, sizeof(*p2), 16);
 
     MASSERT(p1 != NULL, "failed to allocate begin actor spawn params");
     MASSERT(p2 != NULL, "failed to allocate finish actor spawn params");
@@ -1800,7 +1897,7 @@ unreal_spawn_actor(uobject_t *world_ctx_obj, uclass_t *cls)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -1853,11 +1950,11 @@ unreal_construct_object(uclass_t *cls, uobject_t *outer)
 uobject_t *
 unreal_static_load_object(uclass_t *obj_cls, uobject_t *outer, str_t name, str_t filename, uint32_t load_flags, void *sandbox, bool allow_obj_reconcile, void *instancing_ctx)
 {
-  uobject_t  *result = NULL;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  uobject_t *result = NULL;
+  temp_t     tmp    = temp_begin();
   {
-    str16_t name16     = str16_from_str(tmp.arena, name);
-    str16_t filename16 = str16_from_str(tmp.arena, filename);
+    str16_t name16     = str16_from_str(tmp.alloc, name);
+    str16_t filename16 = str16_from_str(tmp.alloc, filename);
 
     // NOTE: str16_from_str allocates wchar string with a null-terminator in mind, so the following is OK
     const wchar_t *namew     = str16_is_empty(name16)     ? NULL : name16.data;
@@ -1865,18 +1962,18 @@ unreal_static_load_object(uclass_t *obj_cls, uobject_t *outer, str_t name, str_t
 
     result = static_load_object(obj_cls, outer, namew, filenamew, load_flags, sandbox, allow_obj_reconcile, instancing_ctx);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
 uclass_t *
 unreal_static_load_class(uclass_t *base_cls, uobject_t *outer, str_t name, str_t filename, uint32_t load_flags)
 {
-  uclass_t   *result = NULL;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  uclass_t *result = NULL;
+  temp_t    tmp    = temp_begin();
   {
-    str16_t name16     = str16_from_str(tmp.arena, name);
-    str16_t filename16 = str16_from_str(tmp.arena, filename);
+    str16_t name16     = str16_from_str(tmp.alloc, name);
+    str16_t filename16 = str16_from_str(tmp.alloc, filename);
 
     // NOTE: str16_from_str allocates wchar string with a null-terminator in mind, so the following is OK
     const wchar_t *namew     = str16_is_empty(name16) ? NULL : name16.data;
@@ -1884,7 +1981,7 @@ unreal_static_load_class(uclass_t *base_cls, uobject_t *outer, str_t name, str_t
 
     result = static_load_class(base_cls, outer, namew, filenamew, load_flags);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -1893,23 +1990,23 @@ static THREAD_LOCAL int g_pak_only_mount_depth = 0;
 bool
 unreal_pak_is_standalone(str_t file_path)
 {
-  bool        result = false;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  bool   result = false;
+  temp_t tmp    = temp_begin();
   {
     str_t abs_file_path = file_path;
     if (!path_is_abs(file_path)) {
-      abs_file_path = path_join(tmp.arena, globals.game_dir, file_path);
+      abs_file_path = path_join(tmp.alloc, globals.game_dir, file_path);
     }
 
     if (file_exists(abs_file_path)) {
       str_t archive_base = path_trim_ext(abs_file_path);
-      str_t utoc_path    = str_push_concat(tmp.arena, archive_base, STR_LIT(".utoc"));
-      str_t ucas_path    = str_push_concat(tmp.arena, archive_base, STR_LIT(".ucas"));
+      str_t utoc_path    = str_concat(tmp.alloc, archive_base, STR_LIT(".utoc"));
+      str_t ucas_path    = str_concat(tmp.alloc, archive_base, STR_LIT(".ucas"));
 
       result = !file_exists(utoc_path) || !file_exists(ucas_path);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -1939,12 +2036,12 @@ unreal_mount_pak(str_t file_path, int order)
     return false;
   }
 
-  bool        result = false;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  bool   result = false;
+  temp_t tmp    = temp_begin();
   {
     str_t abs_file_path = file_path;
     if (!path_is_abs(file_path)) {
-      abs_file_path = path_join(tmp.arena, globals.game_dir, file_path);
+      abs_file_path = path_join(tmp.alloc, globals.game_dir, file_path);
     }
 
     if (file_exists(abs_file_path)) {
@@ -1957,7 +2054,7 @@ unreal_mount_pak(str_t file_path, int order)
         mount_file_path = rel_file_path;
       }
 
-      str16_t mount_file_path16 = str16_from_str(tmp.arena, mount_file_path);
+      str16_t mount_file_path16 = str16_from_str(tmp.alloc, mount_file_path);
       if (!str16_is_empty(mount_file_path16)) {
         if (pak_only) {
           unreal_pak_only_mount_push();
@@ -1969,7 +2066,7 @@ unreal_mount_pak(str_t file_path, int order)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -1981,17 +2078,17 @@ unreal_mount_iostore(str_t file_path, int order)
   }
 
   str_t file_ext = path_get_ext(file_path);
-  if (!str_equal(file_ext, STR_LIT("utoc"), STR_CMP_FLAG_IGNORE_CASE) && !str_equal(file_ext, STR_LIT("ucas"), STR_CMP_FLAG_IGNORE_CASE)) {
+  if (!str_equal(file_ext, STR_LIT("utoc"), STR_CMP_IGNORE_CASE) && !str_equal(file_ext, STR_LIT("ucas"), STR_CMP_IGNORE_CASE)) {
     /* invalid extension */
     return false;
   }
 
-  bool        result = false;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  bool   result = false;
+  temp_t tmp    = temp_begin();
   {
     str_t abs_file_path = file_path;
     if (!path_is_abs(file_path)) {
-      abs_file_path = path_join(tmp.arena, globals.game_dir, file_path);
+      abs_file_path = path_join(tmp.alloc, globals.game_dir, file_path);
     }
 
     if (file_exists(abs_file_path)) {
@@ -2005,7 +2102,7 @@ unreal_mount_iostore(str_t file_path, int order)
       /* mount accepts file path without .utoc/.ucas extension */
       mount_file_path = path_trim_ext(mount_file_path);
 
-      fstring_t path_fstring = unreal_fstring_from_str(mount_file_path, tmp.arena);
+      fstring_t path_fstring = unreal_fstring_from_str(mount_file_path, tmp.alloc);
       if (path_fstring.data && path_fstring.len > 0) {
         fio_env_t env = {
           .order = order,
@@ -2022,7 +2119,7 @@ unreal_mount_iostore(str_t file_path, int order)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -2292,3 +2389,4 @@ unreal_gameplay_tags_manager_request_tag(fname_t tag_name)
   }
   return tag;
 }
+

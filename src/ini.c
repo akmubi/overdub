@@ -1,6 +1,5 @@
-#include "ini.h"
-
-#include "scratch.h"
+#include "overdub/ini.h"
+#include "overdub/arena.h"
 
 bool
 ini_is_line_section(str_t line)
@@ -34,7 +33,7 @@ ini_section_list_push(ini_section_list_t *list, ini_section_t *section)
 }
 
 ini_section_list_t
-ini_parse_sections(arena_t *arena, str_array_t lines)
+ini_parse_sections(allocator_t alloc, str_array_t lines)
 {
   ini_section_list_t result  = {0};
   ini_section_t     *section = NULL;
@@ -45,10 +44,10 @@ ini_parse_sections(arena_t *arena, str_array_t lines)
       str_t name = {0};
       str_t arg  = {0};
       if (ini_parse_section_header(line, &name, &arg)) {
-        section = ARENA_PUSH_ZERO(arena, ini_section_t);
+        section = ALLOCATOR_ALLOC_ZERO(alloc, ini_section_t);
         if (section) {
-          section->name = str_push_copy(arena, name);
-          section->arg  = str_push_copy(arena, arg);
+          section->name = str_copy(alloc, name);
+          section->arg  = str_copy(alloc, arg);
 
           ini_section_list_push(&result, section);
         }
@@ -59,7 +58,7 @@ ini_parse_sections(arena_t *arena, str_array_t lines)
     }
 
     if (section) {
-      str_list_push(arena, &section->lines, str_push_copy(arena, line));
+      str_list_push_str(alloc, &section->lines, str_copy(alloc, line));
     }
   }
 
@@ -92,28 +91,29 @@ ini_parse_kv(str_t line, str_t *out_key, str_t *out_value)
 }
 
 str_array_t
-ini_split_lines(arena_t *arena, str_t text)
+ini_split_lines(allocator_t alloc, str_t text)
 {
-  if (!arena || str_is_empty(text)) {
+  if (str_is_empty(text)) {
     return (str_array_t){0};
   }
 
-  tmp_arena_t tmp       = scratch_begin(arena);
+  temp_t      tmp       = temp_begin_conflict(alloc);
   str_array_t out_array = {0};
   {
     str_list_t  parts     = {0};
-    str_list_t  raw_lines = str_split_lines(tmp.arena, text);
+    str_list_t  raw_lines = str_split_lines(tmp.alloc, text);
     for (str_node_t *node = raw_lines.first; node; node = node->next) {
       str_t line = node->str;
 
-      line = str_trim_comment(line, STR_LIT(";"), 0);
+      line = str_trim_everything_after(line, STR_LIT(";"), 0);
       line = str_trim_space(line);
 
-      str_list_push(tmp.arena, &parts, line);
+      str_list_push_str(tmp.alloc, &parts, line);
     }
-    out_array = str_array_copy_from_list(arena, parts);
+    out_array = str_array_copy_from_list(alloc, parts);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return out_array;
 }
+

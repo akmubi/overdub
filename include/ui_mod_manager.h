@@ -1,7 +1,8 @@
 #ifndef UI_MOD_MANAGER_H
 #define UI_MOD_MANAGER_H
 
-#include "input.h"
+#include "overdub/input.h"
+
 #include "mod_manager.h"
 #include "ui_keybind_capture.h"
 #include "ui_nuklear.h"

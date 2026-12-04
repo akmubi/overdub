@@ -85,3 +85,4 @@ profiler_log_report(void)
     LOG_INFO("%-40s calls=%llu total=%llu us avg=%llu us min=%llu us max=%llu us", z->name, z->call_count, z->total_us, avg_us, z->min_us, z->max_us);
   }
 }
+

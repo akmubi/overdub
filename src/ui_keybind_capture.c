@@ -3,7 +3,6 @@
 #include "actions.h"
 #include "globals.h"
 #include "input.h"
-#include "scratch.h"
 #include "ui_nuklear.h"
 
 static bool
@@ -232,12 +231,12 @@ ui_keybind_capture_input(ui_keybind_capture_t *cap, input_event_t *ev)
 }
 
 str_t
-ui_keybind_capture_display_text(ui_keybind_capture_t *cap, arena_t *arena)
+ui_keybind_capture_display_text(ui_keybind_capture_t *cap, allocator_t alloc)
 {
   keybind_t result = ui_keybind_capture_result(cap);
 
   if (keybind_is_valid(result)) {
-    return keybind_to_str(result, arena);
+    return keybind_to_str(result, alloc);
   }
 
   return STR_LIT("<unassigned>");
@@ -268,12 +267,12 @@ ui_keybind_capture(ui_keybind_capture_t *cap, struct nk_context *ctx, str_t name
     cap->result_hash     = 0;
     cap->result          = KEYBIND_NULL;
 
-    tmp_arena_t tmp = scratch_begin(NULL);
+    temp_t tmp = temp_begin();
     {
-      str_t s = keybind_to_str(*bind, tmp.arena);
+      str_t s = keybind_to_str(*bind, tmp.alloc);
       ui_button_str(ctx, s);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     return accepted;
   }
@@ -285,19 +284,19 @@ ui_keybind_capture(ui_keybind_capture_t *cap, struct nk_context *ctx, str_t name
   ctx->style.button.active       = ctx->style.property.active;
   ctx->style.button.border_color = ctx->style.property.border_color;
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     if (cap->active && cap->owner == hash) {
-      ui_button_str(ctx, ui_keybind_capture_display_text(cap, tmp.arena));
+      ui_button_str(ctx, ui_keybind_capture_display_text(cap, tmp.alloc));
     } else {
-      str_t s = keybind_is_valid(*bind) ? keybind_to_str(*bind, tmp.arena) : STR_LIT("<unassigned>");
+      str_t s = keybind_is_valid(*bind) ? keybind_to_str(*bind, tmp.alloc) : STR_LIT("<unassigned>");
 
       if (ui_button_str(ctx, s)) {
         ui_keybind_capture_start(cap, hash, bind);
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   ctx->style.button = saved_btn;
   return false;
@@ -346,9 +345,9 @@ ui_keybind_capture_draw(ui_keybind_capture_t *cap, struct nk_context *ctx, unsig
   struct nk_rect rect = centered_window_rect(460.0f, 190.0f, vw, vh);
   rect                = clamp_window_rect(rect, 380.0f, 190.0f, 460.0f, 190.0f, vw, vh);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   if (nk_begin_titled(ctx, name, title, rect, flags)) {
-    str_t text = cap->pending.count ? keybind_to_str(cap->pending, tmp.arena) : STR_LIT("<none>");
+    str_t text = cap->pending.count ? keybind_to_str(cap->pending, tmp.alloc) : STR_LIT("<none>");
 
     if (cap->capturing && !cap->combo_active) {
       text = cap->gamepad ? STR_LIT("Press buttons...") : STR_LIT("Press keys...");
@@ -361,11 +360,11 @@ ui_keybind_capture_draw(ui_keybind_capture_t *cap, struct nk_context *ctx, unsig
     str_t     status;
 
     if (other) {
-      status = str_push_fmt(tmp.arena, "Also used by '%.*s' (%.*s)", STR_ARG(other->label), STR_ARG(other->source));
+      status = str_fmt(tmp.alloc, "Also used by '%.*s' (%.*s)", STR_ARG(other->label), STR_ARG(other->source));
     } else if (cap->capturing) {
       status = cap->gamepad ? STR_LIT("The first button leads; release them all to finish") : STR_LIT("Release them all to finish");
     } else if (cap->gamepad) {
-      status = str_push_fmt(tmp.arena, "A combo works at once, a single button when held for %u ms", actions_get_hold_ms(&globals.actions));
+      status = str_fmt(tmp.alloc, "A combo works at once, a single button when held for %u ms", actions_get_hold_ms(&globals.actions));
     } else {
       status = STR_LIT("");
     }
@@ -403,7 +402,7 @@ ui_keybind_capture_draw(ui_keybind_capture_t *cap, struct nk_context *ctx, unsig
     }
   }
   nk_end(ctx);
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!ui_keybind_capture_is_open(cap)) {
     return;
@@ -415,3 +414,4 @@ ui_keybind_capture_draw(ui_keybind_capture_t *cap, struct nk_context *ctx, unsig
     nk_window_set_focus(ctx, name);
   }
 }
+

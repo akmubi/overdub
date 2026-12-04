@@ -1,14 +1,13 @@
 #include "uobject_search_internal.h"
 
-#include "arena.h"
+#include "overdub/arena.h"
+#include "overdub/mod.h"
+#include "overdub/str.h"
+#include "overdub/unreal.h"
+
 #include "globals.h"
 #include "log.h"
-#include "mod.h"
-#include "scratch.h"
-#include "str.h"
 #include "ui_nuklear.h"
-#include "unreal.h"
-#include "unreal_prop.h"
 
 #include "vendor_stb.h"
 
@@ -107,8 +106,8 @@ typedef struct call_picker_tooltip_s {
 } call_picker_tooltip_t;
 
 struct ufunc_call_dialog_s {
-  arena_t *model_arena;
-  arena_t *result_arena;
+  allocator_t model_alloc;
+  allocator_t result_alloc;
 
   bool           open;
   bool           bounds_inited;
@@ -169,7 +168,7 @@ call_tree_prefix(bool expanded)
 }
 
 static void *
-call_prop_value_alloc(arena_t *arena, fprop_t *prop)
+call_prop_value_alloc(allocator_t alloc, fprop_t *prop)
 {
   int32_t  alignment = unreal_fprop_min_alignment(prop);
   uint64_t size      = unreal_fprop_complete_size(prop);
@@ -177,7 +176,7 @@ call_prop_value_alloc(arena_t *arena, fprop_t *prop)
     return NULL;
   }
 
-  return arena_push_aligned(arena, size, (uint64_t)alignment);
+  return allocator_alloc(alloc, size, (uint64_t)alignment);
 }
 
 static bool
@@ -346,14 +345,14 @@ call_value_push_child(call_value_t *parent, call_value_t *child)
 static call_value_t *
 call_value_build_base(ufunc_call_dialog_t *dialog, fprop_t *prop, str_t name, call_param_role_t role)
 {
-  call_value_t *node = ARENA_PUSH_ZERO(dialog->model_arena, call_value_t);
+  call_value_t *node = ALLOCATOR_ALLOC_ZERO(dialog->model_alloc, call_value_t);
   if (!node) {
     return NULL;
   }
 
   node->prop        = prop;
-  node->name        = str_push_copy(dialog->model_arena, name);
-  node->type        = unreal_fprop_push_type_name(prop, dialog->model_arena);
+  node->name        = str_copy(dialog->model_alloc, name);
+  node->type        = unreal_fprop_push_type_name(prop, dialog->model_alloc);
   node->role        = role;
   node->array_index = -1;
   node->supported   = call_prop_is_supported(prop);
@@ -391,7 +390,7 @@ call_value_build(ufunc_call_dialog_t *dialog, fprop_t *prop, str_t name, call_pa
   if (allow_fixed_array && prop->array_dim > 1) {
     node->kind = CALL_VALUE_FIXED_ARRAY;
     for (int32_t i = 0; i < prop->array_dim; ++i) {
-      call_value_t *elem = call_value_build(dialog, prop, str_push_fmt(dialog->model_arena, "[%d]", i), role, false);
+      call_value_t *elem = call_value_build(dialog, prop, str_fmt(dialog->model_alloc, "[%d]", i), role, false);
       if (!elem) {
         node->supported = false;
         break;
@@ -421,7 +420,7 @@ call_value_build(ufunc_call_dialog_t *dialog, fprop_t *prop, str_t name, call_pa
     node->kind = CALL_VALUE_STRUCT;
     for (ffield_t *field = struct_prop->script_struct->child_props; field; field = field->next) {
       fprop_t *child_prop = (fprop_t *)field;
-      str_t    child_name = unreal_fname_to_str(child_prop->name, dialog->model_arena);
+      str_t    child_name = unreal_fname_to_str(child_prop->name, dialog->model_alloc);
 
       call_value_t *child = call_value_build(dialog, child_prop, child_name, role, true);
       if (!child) {
@@ -494,17 +493,17 @@ static call_value_t *
 call_map_pair_build(ufunc_call_dialog_t *dialog, call_value_t *map, int32_t idx)
 {
   fprop_map_t  *map_prop = (fprop_map_t *)map->prop;
-  call_value_t *pair     = ARENA_PUSH_ZERO(dialog->model_arena, call_value_t);
+  call_value_t *pair     = ALLOCATOR_ALLOC_ZERO(dialog->model_alloc, call_value_t);
   if (!pair) {
     return NULL;
   }
 
-  str_t key_type = unreal_fprop_push_type_name(map_prop->key_prop, dialog->model_arena);
-  str_t val_type = unreal_fprop_push_type_name(map_prop->val_prop, dialog->model_arena);
+  str_t key_type = unreal_fprop_push_type_name(map_prop->key_prop, dialog->model_alloc);
+  str_t val_type = unreal_fprop_push_type_name(map_prop->val_prop, dialog->model_alloc);
 
   pair->prop        = map->prop;
-  pair->name        = str_push_fmt(dialog->model_arena, "[%d]", idx);
-  pair->type        = str_push_fmt(dialog->model_arena, "TPair<%.*s, %.*s>", STR_ARG(key_type), STR_ARG(val_type));
+  pair->name        = str_fmt(dialog->model_alloc, "[%d]", idx);
+  pair->type        = str_fmt(dialog->model_alloc, "TPair<%.*s, %.*s>", STR_ARG(key_type), STR_ARG(val_type));
   pair->role        = map->role;
   pair->kind        = CALL_VALUE_MAP_PAIR;
   pair->array_index = idx;
@@ -537,10 +536,10 @@ call_container_sync(ufunc_call_dialog_t *dialog, call_value_t *node)
     call_value_t *child = NULL;
     if (node->kind == CALL_VALUE_ARRAY) {
       fprop_array_t *array_prop = (fprop_array_t *)node->prop;
-      child = call_value_build(dialog, array_prop->inner, str_push_fmt(dialog->model_arena, "[%d]", idx), node->role, true);
+      child = call_value_build(dialog, array_prop->inner, str_fmt(dialog->model_alloc, "[%d]", idx), node->role, true);
     } else if (node->kind == CALL_VALUE_SET) {
       fprop_set_t *set_prop = (fprop_set_t *)node->prop;
-      child = call_value_build(dialog, set_prop->elem_prop, str_push_fmt(dialog->model_arena, "[%d]", idx), node->role, true);
+      child = call_value_build(dialog, set_prop->elem_prop, str_fmt(dialog->model_alloc, "[%d]", idx), node->role, true);
     } else {
       child = call_map_pair_build(dialog, node, idx);
     }
@@ -563,8 +562,8 @@ call_results_build_placeholders(ufunc_call_dialog_t *dialog);
 static void
 call_model_build(search_tool_t *tool, ufunc_call_dialog_t *dialog)
 {
-  arena_reset(dialog->model_arena);
-  arena_reset(dialog->result_arena);
+  allocator_reset(dialog->model_alloc);
+  allocator_reset(dialog->result_alloc);
 
   dialog->first_param  = NULL;
   dialog->last_param   = NULL;
@@ -584,7 +583,7 @@ call_model_build(search_tool_t *tool, ufunc_call_dialog_t *dialog)
     }
 
     call_param_role_t role = unreal_fprop_get_param_role(prop);
-    call_value_t     *node = call_value_build(dialog, prop, unreal_fname_to_str(prop->name, dialog->model_arena), role, true);
+    call_value_t     *node = call_value_build(dialog, prop, unreal_fname_to_str(prop->name, dialog->model_alloc), role, true);
     if (!node) {
       call_status_set(dialog, true, "Failed to allocate the reflected parameter model");
       return;
@@ -601,7 +600,8 @@ call_model_build(search_tool_t *tool, ufunc_call_dialog_t *dialog)
   call_results_build_placeholders(dialog);
 
   call_status_set(dialog, false, "Ready. Blank values are zero/empty, not reflected C++ defaults.");
-  UNUSED_VAR(tool);
+
+  (void)tool;
 }
 
 static bool
@@ -685,7 +685,7 @@ call_picker_rebuild_tick(search_tool_t *tool, ufunc_call_dialog_t *dialog)
 }
 
 static bool
-call_apply_value(search_tool_t *tool, ufunc_call_dialog_t *dialog, call_value_t *node, uint8_t *value, uobject_t *owner, arena_t *arena)
+call_apply_value(search_tool_t *tool, ufunc_call_dialog_t *dialog, call_value_t *node, uint8_t *value, uobject_t *owner, allocator_t alloc)
 {
   if (!node || !node->supported || !value) {
     return false;
@@ -694,7 +694,7 @@ call_apply_value(search_tool_t *tool, ufunc_call_dialog_t *dialog, call_value_t 
   if (node->kind == CALL_VALUE_FIXED_ARRAY) {
     int32_t idx = 0;
     for (call_value_t *child = node->first_child; child; child = child->next, ++idx) {
-      if (!call_apply_value(tool, dialog, child, value + (uint64_t)idx * (uint64_t)node->prop->elem_size, owner, arena)) {
+      if (!call_apply_value(tool, dialog, child, value + (uint64_t)idx * (uint64_t)node->prop->elem_size, owner, alloc)) {
         return false;
       }
     }
@@ -703,7 +703,7 @@ call_apply_value(search_tool_t *tool, ufunc_call_dialog_t *dialog, call_value_t 
 
   if (node->kind == CALL_VALUE_STRUCT) {
     for (call_value_t *child = node->first_child; child; child = child->next) {
-      if (!call_apply_value(tool, dialog, child, value + child->prop->offset_internal, owner, arena)) {
+      if (!call_apply_value(tool, dialog, child, value + child->prop->offset_internal, owner, alloc)) {
         return false;
       }
     }
@@ -718,12 +718,12 @@ call_apply_value(search_tool_t *tool, ufunc_call_dialog_t *dialog, call_value_t 
     fprop_array_t *array_prop = (fprop_array_t *)node->prop;
     int32_t        idx        = 0;
     for (call_value_t *child = node->first_child; child && idx < node->array_count; child = child->next, ++idx) {
-      void *item = call_prop_value_alloc(arena, array_prop->inner);
+      void *item = call_prop_value_alloc(alloc, array_prop->inner);
       if (!item || !unreal_fprop_initialize_value(array_prop->inner, item)) {
         return false;
       }
 
-      bool ok = call_apply_value(tool, dialog, child, item, owner, arena) &&
+      bool ok = call_apply_value(tool, dialog, child, item, owner, alloc) &&
                 unreal_array_add(value, array_prop, item) >= 0;
       unreal_fprop_destroy_value(array_prop->inner, item);
       if (!ok) {
@@ -742,12 +742,12 @@ call_apply_value(search_tool_t *tool, ufunc_call_dialog_t *dialog, call_value_t 
     fprop_set_t *set_prop = (fprop_set_t *)node->prop;
     int32_t      idx      = 0;
     for (call_value_t *child = node->first_child; child && idx < node->array_count; child = child->next, ++idx) {
-      void *item = call_prop_value_alloc(arena, set_prop->elem_prop);
+      void *item = call_prop_value_alloc(alloc, set_prop->elem_prop);
       if (!item || !unreal_fprop_initialize_value(set_prop->elem_prop, item)) {
         return false;
       }
 
-      bool ok = call_apply_value(tool, dialog, child, item, owner, arena);
+      bool ok = call_apply_value(tool, dialog, child, item, owner, alloc);
       if (ok) {
         unreal_set_add(value, set_prop, item);
       }
@@ -775,8 +775,8 @@ call_apply_value(search_tool_t *tool, ufunc_call_dialog_t *dialog, call_value_t 
         val_node = key_node->next;
       }
 
-      void *key = call_prop_value_alloc(arena, map_prop->key_prop);
-      void *val = call_prop_value_alloc(arena, map_prop->val_prop);
+      void *key = call_prop_value_alloc(alloc, map_prop->key_prop);
+      void *val = call_prop_value_alloc(alloc, map_prop->val_prop);
       if (!key_node || !val_node || !key || !val) {
         return false;
       }
@@ -794,8 +794,8 @@ call_apply_value(search_tool_t *tool, ufunc_call_dialog_t *dialog, call_value_t 
         return false;
       }
 
-      bool ok = call_apply_value(tool, dialog, key_node, key, owner, arena) &&
-                call_apply_value(tool, dialog, val_node, val, owner, arena);
+      bool ok = call_apply_value(tool, dialog, key_node, key, owner, alloc) &&
+                call_apply_value(tool, dialog, val_node, val, owner, alloc);
       if (ok) {
         unreal_map_add(value, map_prop, key, val);
       }
@@ -844,14 +844,14 @@ call_apply_value(search_tool_t *tool, ufunc_call_dialog_t *dialog, call_value_t 
   }
 
   str_t input = str_from_cstr_with_cap(node->input, sizeof(node->input));
-  return unreal_fprop_import_text(node->prop, value, owner, input, arena);
+  return unreal_fprop_import_text(node->prop, value, owner, input);
 }
 
 static call_result_t *
 call_result_snapshot(ufunc_call_dialog_t *dialog, fprop_t *prop, str_t name, uint8_t *value)
 {
   unreal_prop_snapshot_builder_t builder = {0};
-  unreal_prop_snapshot_builder_init(&builder, dialog->result_arena);
+  unreal_prop_snapshot_builder_init(&builder, dialog->result_alloc);
   builder.max_container_elements = CALL_MAX_CONTAINER_ELEMS;
 
   return unreal_fprop_snapshot_build(&builder, prop, name, value);
@@ -952,12 +952,12 @@ call_execute(search_tool_t *tool, ufunc_call_dialog_t *dialog)
     return;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     bool     initialized = false;
     bool     imported    = true;
     uint64_t params_size = MAX_VAL((uint64_t)func->params_size, 1ULL);
-    uint8_t *params      = arena_push_zero_aligned(tmp.arena, params_size, 16);
+    uint8_t *params      = allocator_alloc_zero(tmp.alloc, params_size, 16);
     if (!params) {
       call_status_set(dialog, true, "Failed to allocate 0x%X bytes for parameters", func->params_size);
     } else {
@@ -969,7 +969,7 @@ call_execute(search_tool_t *tool, ufunc_call_dialog_t *dialog)
       for (call_value_t *node = dialog->first_param; node && imported; node = node->next) {
         if (node->role == UNREAL_FUNC_PARAM_INPUT) {
           uint8_t *value = params + node->prop->offset_internal;
-          if (!call_apply_value(tool, dialog, node, value, target, tmp.arena)) {
+          if (!call_apply_value(tool, dialog, node, value, target, tmp.alloc)) {
             call_status_set(dialog, true, "Could not parse %.*s (%.*s)", STR_ARG(node->name), STR_ARG(node->type));
             imported = false;
           }
@@ -984,7 +984,7 @@ call_execute(search_tool_t *tool, ufunc_call_dialog_t *dialog)
 
         unreal_process_event_observed(target, func, params_arg);
 
-        arena_reset(dialog->result_arena);
+        allocator_reset(dialog->result_alloc);
         dialog->first_result = NULL;
         dialog->last_result  = NULL;
         for (call_value_t *node = dialog->first_param; node; node = node->next) {
@@ -1006,7 +1006,7 @@ call_execute(search_tool_t *tool, ufunc_call_dialog_t *dialog)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 bool
@@ -1016,18 +1016,18 @@ ufunc_call_init(search_tool_t *tool, mod_handle_t h)
     return false;
   }
 
-  ufunc_call_dialog_t *dialog = ARENA_PUSH_ZERO(tool->perm, ufunc_call_dialog_t);
+  ufunc_call_dialog_t *dialog = ALLOCATOR_ALLOC_ZERO(tool->perm, ufunc_call_dialog_t);
   if (!dialog) {
     return false;
   }
 
-  dialog->model_arena  = mod_arena_create(h, 32 * MB, 64 * KB);
-  dialog->result_arena = mod_arena_create(h, 32 * MB, 64 * KB);
-  dialog->picker.slots = ARENA_PUSH_ARRAY(tool->perm, uint32_t, tool->cache.record_cap);
+  dialog->model_alloc  = arena_allocator(mod_arena_create(h, 32 * MB, 64 * KB));
+  dialog->result_alloc = arena_allocator(mod_arena_create(h, 32 * MB, 64 * KB));
+  dialog->picker.slots = ALLOCATOR_ALLOC_ARRAY(tool->perm, uint32_t, tool->cache.record_cap);
   dialog->func_slot    = RECORD_SLOT_INVALID;
   call_object_ref_set_none(&dialog->target);
 
-  if (!dialog->model_arena || !dialog->result_arena || (tool->cache.record_cap > 0 && !dialog->picker.slots)) {
+  if (!dialog->model_alloc.data || !dialog->result_alloc.data || (tool->cache.record_cap > 0 && !dialog->picker.slots)) {
     return false;
   }
 
@@ -1105,7 +1105,7 @@ ufunc_call_on_uobject_removed(search_tool_t *tool, uobject_t *obj)
 }
 
 static str_t
-call_object_ref_label(search_tool_t *tool, call_object_ref_t *ref, arena_t *arena)
+call_object_ref_label(search_tool_t *tool, call_object_ref_t *ref, allocator_t alloc)
 {
   if (!ref || ref->is_none) {
     return STR_LIT("None");
@@ -1115,7 +1115,7 @@ call_object_ref_label(search_tool_t *tool, call_object_ref_t *ref, arena_t *aren
     return STR_LIT("<destroyed>");
   }
 
-  return unreal_uobject_push_name(ref->expected, arena);
+  return unreal_uobject_push_name(ref->expected, alloc);
 }
 
 static void
@@ -1177,10 +1177,10 @@ call_picker_filter_tick(search_tool_t *tool, ufunc_call_dialog_t *dialog)
     return;
   }
 
-  uint64_t    start_us = time_now_us();
-  uint32_t    work     = 0;
-  bool        budget_exhausted = false;
-  tmp_arena_t tmp      = scratch_begin(NULL);
+  uint64_t start_us         = time_now_us();
+  uint32_t work             = 0;
+  bool     budget_exhausted = false;
+  temp_t   tmp              = temp_begin();
   while (picker->filter_cursor < picker->count && picker->match_count < CALL_MAX_PICKER_RESULTS && !budget_exhausted) {
     uint32_t  slot   = picker->slots[picker->filter_cursor++];
     record_t *record = record_from_slot(tool, slot);
@@ -1188,8 +1188,8 @@ call_picker_filter_tick(search_tool_t *tool, ufunc_call_dialog_t *dialog)
         call_candidate_matches(record->obj, picker->required_class, picker->class_values, picker->interface_values)) {
       bool matches = str_is_empty(search);
       if (!matches) {
-        str_t full_name = unreal_uobject_push_full_name(record->obj, tmp.arena);
-        matches = str_find(full_name, search, STR_CMP_FLAG_IGNORE_CASE, NULL);
+        str_t full_name = unreal_uobject_push_full_name(record->obj, tmp.alloc);
+        matches = str_find(full_name, search, STR_CMP_IGNORE_CASE, NULL);
       }
 
       if (matches) {
@@ -1202,7 +1202,7 @@ call_picker_filter_tick(search_tool_t *tool, ufunc_call_dialog_t *dialog)
       budget_exhausted = true;
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (picker->match_count == CALL_MAX_PICKER_RESULTS) {
     picker->matches_truncated = true;
@@ -1329,9 +1329,9 @@ call_picker_draw_contents(search_tool_t *tool, ufunc_call_dialog_t *dialog, call
       continue;
     }
 
-    tmp_arena_t tmp = scratch_begin(NULL);
+    temp_t tmp = temp_begin();
     {
-      str_t           name         = unreal_uobject_push_name(record->obj, tmp.arena);
+      str_t           name         = unreal_uobject_push_name(record->obj, tmp.alloc);
       struct nk_color object_color = uobject_kind_color(record->kind);
 
       nk_layout_row_dynamic(ctx, 22.0f, 1);
@@ -1349,7 +1349,7 @@ call_picker_draw_contents(search_tool_t *tool, ufunc_call_dialog_t *dialog, call
       nk_style_pop_color(ctx);
 
       if (hovered || pressed) {
-        str_t full_name = unreal_uobject_push_full_name(record->obj, tmp.arena);
+        str_t full_name = unreal_uobject_push_full_name(record->obj, tmp.alloc);
         if (hovered) {
           str_write_fmt(tooltip->text, sizeof(tooltip->text), "%.*s", STR_ARG(full_name));
           tooltip->anchor = item_bounds;
@@ -1365,7 +1365,7 @@ call_picker_draw_contents(search_tool_t *tool, ufunc_call_dialog_t *dialog, call
         }
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
   }
 
   if (!picker->scan_complete || !picker->filter_complete) {
@@ -1391,9 +1391,9 @@ call_draw_object_combo(search_tool_t       *tool,
                        bool                 interface_values,
                        bool                 allow_none)
 {
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t           label       = call_object_ref_label(tool, ref, tmp.arena);
+    str_t           label       = call_object_ref_label(tool, ref, tmp.alloc);
     float           width       = NK_MAX(260.0f, nk_widget_width(tool->ctx));
     struct nk_color label_color = UI_C_TEXT_DIM;
     if (ref && !ref->is_none && call_record_is_live_object(tool, ref->slot, ref->expected)) {
@@ -1412,7 +1412,7 @@ call_draw_object_combo(search_tool_t       *tool,
 
     if (!open && nk_widget_is_hovered(tool->ctx) && ref && !ref->is_none &&
         call_record_is_live_object(tool, ref->slot, ref->expected)) {
-      str_t full_name = unreal_uobject_push_full_name(ref->expected, tmp.arena);
+      str_t full_name = unreal_uobject_push_full_name(ref->expected, tmp.alloc);
       nk_tooltip_text(tool->ctx, (const char *)full_name.data, (int)full_name.len);
     }
 
@@ -1427,7 +1427,7 @@ call_draw_object_combo(search_tool_t       *tool,
       call_draw_popup_tooltip(tool->ctx, dialog->bounds, &tooltip);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -1550,15 +1550,15 @@ call_draw_value_row(search_tool_t *tool, ufunc_call_dialog_t *dialog, struct nk_
 {
   struct nk_context *ctx = tool->ctx;
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t indented_name = str_push_fmt(tmp.arena, "%*s%.*s", depth * 2, "", STR_ARG(node->name));
+    str_t indented_name = str_fmt(tmp.alloc, "%*s%.*s", depth * 2, "", STR_ARG(node->name));
     struct nk_grid grid;
     call_grid_begin(ctx, &grid, grid_state, 24.0f);
     nk_grid_row_begin(&grid);
 
     if (node->kind != CALL_VALUE_LEAF) {
-      str_t title = str_push_fmt(tmp.arena, "%s %.*s", call_tree_prefix(node->expanded), STR_ARG(node->type));
+      str_t title = str_fmt(tmp.alloc, "%s %.*s", call_tree_prefix(node->expanded), STR_ARG(node->type));
       float width = ui_text_width(ctx, title) + 2.0f * ctx->style.button.padding.x;
       nk_grid_push(&grid, 0, nk_vec2(width, ctx->style.font_size));
       if (call_tree_button(ctx, title)) {
@@ -1586,8 +1586,8 @@ call_draw_value_row(search_tool_t *tool, ufunc_call_dialog_t *dialog, struct nk_
       }
 
       if (world && unreal_uobject_is_valid((uobject_t *)world)) {
-        str_t name      = unreal_uobject_push_name((uobject_t *)world, tmp.arena);
-        str_t full_name = unreal_uobject_push_full_name((uobject_t *)world, tmp.arena);
+        str_t name      = unreal_uobject_push_name((uobject_t *)world, tmp.alloc);
+        str_t full_name = unreal_uobject_push_full_name((uobject_t *)world, tmp.alloc);
         nk_text_selectable_colored(ctx, (const char *)name.data, (int)name.len, NK_TEXT_LEFT, CALL_C_LINK_TEXT);
         if (nk_widget_is_hovered(ctx)) {
           nk_tooltip_text(ctx, (const char *)full_name.data, (int)full_name.len);
@@ -1606,28 +1606,28 @@ call_draw_value_row(search_tool_t *tool, ufunc_call_dialog_t *dialog, struct nk_
     nk_grid_row_end(&grid);
     nk_grid_end(&grid);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!node->expanded || !node->supported) {
     return;
   }
 
   if (call_value_kind_is_dynamic_container(node->kind)) {
-    tmp_arena_t label_tmp = scratch_begin(NULL);
+    temp_t label_tmp = temp_begin();
     {
       struct nk_grid grid;
       call_grid_begin(ctx, &grid, grid_state, 24.0f);
       {
         nk_grid_row_begin(&grid);
         call_grid_text(&grid, 0, STR_LIT("int32_t"), CALL_C_TYPE_TEXT);
-        call_grid_text(&grid, 1, str_push_fmt(label_tmp.arena, "%*sNum", (depth + 1) * 2, ""), UI_C_TEXT);
+        call_grid_text(&grid, 1, str_fmt(label_tmp.alloc, "%*sNum", (depth + 1) * 2, ""), UI_C_TEXT);
         nk_grid_push(&grid, 2, nk_vec2(0.0f, 22.0f));
         call_edit_colored(ctx, NK_EDIT_FIELD, node->input, sizeof(node->input), nk_filter_decimal, CALL_C_VALUE_TEXT);
         nk_grid_row_end(&grid);
       }
       nk_grid_end(&grid);
     }
-    scratch_end(label_tmp);
+    temp_end(label_tmp);
 
     call_container_sync(dialog, node);
 
@@ -1647,13 +1647,13 @@ call_draw_result_row(search_tool_t *tool, struct nk_grid_state *grid_state, call
 {
   struct nk_context *ctx = tool->ctx;
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t indented_name = str_push_fmt(tmp.arena, "%*s%.*s", depth * 2, "", STR_ARG(result->name));
+    str_t indented_name = str_fmt(tmp.alloc, "%*s%.*s", depth * 2, "", STR_ARG(result->name));
     str_t value         = result->value;
     if (result->truncated) {
       const char *suffix = str_is_empty(value) ? "truncated" : " [truncated]";
-      value              = str_push_fmt(tmp.arena, "%.*s%s", STR_ARG(value), suffix);
+      value              = str_fmt(tmp.alloc, "%.*s%s", STR_ARG(value), suffix);
     }
 
     struct nk_grid grid;
@@ -1661,7 +1661,7 @@ call_draw_result_row(search_tool_t *tool, struct nk_grid_state *grid_state, call
     nk_grid_row_begin(&grid);
 
     if (result->first_child) {
-      str_t title = str_push_fmt(tmp.arena, "%s %.*s", call_tree_prefix(result->expanded), STR_ARG(result->type));
+      str_t title = str_fmt(tmp.alloc, "%s %.*s", call_tree_prefix(result->expanded), STR_ARG(result->type));
       float width = ui_text_width(ctx, title) + 2.0f * ctx->style.button.padding.x;
       nk_grid_push(&grid, 0, nk_vec2(width, ctx->style.font_size));
       if (call_tree_button(ctx, title)) {
@@ -1680,7 +1680,7 @@ call_draw_result_row(search_tool_t *tool, struct nk_grid_state *grid_state, call
     nk_grid_row_end(&grid);
     nk_grid_end(&grid);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (result->expanded) {
     for (call_result_t *child = result->first_child; child; child = child->next) {
@@ -1786,13 +1786,13 @@ ufunc_call_draw(search_tool_t *tool, unsigned int vw, unsigned int vh)
     dialog->bounds_inited = true;
   }
 
-  tmp_arena_t title_tmp = scratch_begin(NULL);
-  str_t func_name = STR_LIT("<stale UFunction>");
+  temp_t title_tmp = temp_begin();
+  str_t  func_name = STR_LIT("<stale UFunction>");
   if (dialog->func_expected && unreal_uobject_is_valid((uobject_t *)dialog->func_expected)) {
-    func_name = unreal_uobject_push_full_name((uobject_t *)dialog->func_expected, title_tmp.arena);
+    func_name = unreal_uobject_push_full_name((uobject_t *)dialog->func_expected, title_tmp.alloc);
   }
 
-  str_t    title = str_push_fmt(title_tmp.arena, "Call %.*s", STR_ARG(func_name));
+  str_t    title = str_fmt(title_tmp.alloc, "Call %.*s", STR_ARG(func_name));
   nk_flags flags = NK_WINDOW_BORDER | NK_WINDOW_MOVABLE | NK_WINDOW_SCALABLE | NK_WINDOW_TITLE | NK_WINDOW_CLOSABLE | NK_WINDOW_NO_SCROLLBAR;
   if (nk_begin_titled(ctx, window_name, (const char *)title.data, dialog->bounds, flags)) {
     dialog->bounds = nk_window_get_bounds(ctx);
@@ -1809,13 +1809,13 @@ ufunc_call_draw(search_tool_t *tool, unsigned int vw, unsigned int vh)
       nk_layout_row_dynamic(ctx, 20.0f, 1);
       nk_label(ctx, "TARGET", NK_TEXT_LEFT);
 
-      tmp_arena_t target_tmp = scratch_begin(NULL);
+      temp_t target_tmp = temp_begin();
       {
         struct nk_grid grid;
         str_t          target_type = STR_LIT("Object<?>");
         if (dialog->receiver_class) {
-          str_t receiver_name = unreal_uobject_push_name((uobject_t *)dialog->receiver_class, target_tmp.arena);
-          target_type = str_push_fmt(target_tmp.arena, "Object<%.*s>", STR_ARG(receiver_name));
+          str_t receiver_name = unreal_uobject_push_name((uobject_t *)dialog->receiver_class, target_tmp.alloc);
+          target_type = str_fmt(target_tmp.alloc, "Object<%.*s>", STR_ARG(receiver_name));
         }
 
         call_target_grid_begin(ctx, &grid, &dialog->target_grid, 26.0f);
@@ -1830,7 +1830,7 @@ ufunc_call_draw(search_tool_t *tool, unsigned int vw, unsigned int vh)
         }
         nk_grid_end(&grid);
       }
-      scratch_end(target_tmp);
+      temp_end(target_tmp);
 
       if (dialog->func_expected && (dialog->func_expected->func_flags & FUNC_FLAG_NET)) {
         nk_layout_row_dynamic(ctx, 22.0f, 1);
@@ -1927,9 +1927,10 @@ ufunc_call_draw(search_tool_t *tool, unsigned int vw, unsigned int vh)
   }
   nk_end(ctx);
   dialog->picker.active_last_frame = dialog->picker.active_this_frame;
-  scratch_end(title_tmp);
+  temp_end(title_tmp);
 
   if (nk_window_is_closed(ctx, window_name)) {
     ufunc_call_close(tool);
   }
 }
+

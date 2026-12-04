@@ -1,7 +1,7 @@
 #ifndef LUA_SERIAL_H
 #define LUA_SERIAL_H
 
-#include "types.h"
+#include "overdub/types.h"
 
 typedef struct lua_State lua_State;
 

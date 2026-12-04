@@ -1,11 +1,11 @@
 #include "lua_ue4ss.h"
 
+#include "overdub/file.h"
+#include "overdub/path.h"
+
 #include "config.h"
-#include "file.h"
 #include "globals.h"
 #include "log.h"
-#include "path.h"
-#include "scratch.h"
 
 #include "lua/src/lauxlib.h"
 #include "lua/src/lua.h"
@@ -140,30 +140,30 @@ lua_ue4ss_context_from_state(lua_State *state)
 }
 
 bool
-lua_ue4ss_context_init(lua_ue4ss_context_t *context, arena_t *arena, lua_runtime_t *runtime)
+lua_ue4ss_context_init(lua_ue4ss_context_t *context, allocator_t alloc, lua_runtime_t *runtime)
 {
-  if (!context || !arena || !runtime) {
+  if (!context || !alloc.data || !runtime) {
     return false;
   }
 
-  context->arena                    = arena;
+  context->alloc                    = alloc;
   context->runtime                  = runtime;
-  context->commands                 = ARENA_PUSH_ARRAY_ZERO(arena, lua_ue4ss_command_t, CONFIG_LUA_UE4SS_MAX_COMMANDS);
+  context->commands                 = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, lua_ue4ss_command_t, CONFIG_LUA_UE4SS_MAX_COMMANDS);
   context->command_count            = 0;
-  context->keybinds                 = ARENA_PUSH_ARRAY_ZERO(arena, lua_ue4ss_keybind_t, CONFIG_LUA_UE4SS_MAX_KEYBINDS);
+  context->keybinds                 = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, lua_ue4ss_keybind_t, CONFIG_LUA_UE4SS_MAX_KEYBINDS);
   context->keybind_count            = 0;
-  context->hooks                    = ARENA_PUSH_ARRAY_ZERO(arena, lua_ue4ss_hook_t, CONFIG_LUA_UE4SS_MAX_HOOKS);
+  context->hooks                    = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, lua_ue4ss_hook_t, CONFIG_LUA_UE4SS_MAX_HOOKS);
   context->hook_count               = 0;
   context->next_hook_id             = 1;
-  context->notifications            = ARENA_PUSH_ARRAY_ZERO(arena, lua_ue4ss_notification_t, CONFIG_LUA_UE4SS_MAX_NOTIFICATIONS);
+  context->notifications            = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, lua_ue4ss_notification_t, CONFIG_LUA_UE4SS_MAX_NOTIFICATIONS);
   context->notification_count       = 0;
-  context->pending_objects          = ARENA_PUSH_ARRAY_ZERO(arena, lua_ue4ss_pending_object_t, CONFIG_LUA_UE4SS_MAX_PENDING_OBJECTS);
+  context->pending_objects          = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, lua_ue4ss_pending_object_t, CONFIG_LUA_UE4SS_MAX_PENDING_OBJECTS);
   context->pending_object_count     = 0;
-  context->pending_hooks            = ARENA_PUSH_ARRAY_ZERO(arena, lua_ue4ss_pending_hook_t, CONFIG_LUA_UE4SS_MAX_PENDING_HOOKS);
+  context->pending_hooks            = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, lua_ue4ss_pending_hook_t, CONFIG_LUA_UE4SS_MAX_PENDING_HOOKS);
   context->pending_hook_count       = 0;
-  context->pending_inputs           = ARENA_PUSH_ARRAY_ZERO(arena, input_event_t, CONFIG_LUA_UE4SS_MAX_PENDING_INPUTS);
+  context->pending_inputs           = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, input_event_t, CONFIG_LUA_UE4SS_MAX_PENDING_INPUTS);
   context->pending_input_count      = 0;
-  context->pending_commands         = ARENA_PUSH_ARRAY_ZERO(arena, lua_ue4ss_pending_command_t, CONFIG_LUA_UE4SS_MAX_PENDING_COMMANDS);
+  context->pending_commands         = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, lua_ue4ss_pending_command_t, CONFIG_LUA_UE4SS_MAX_PENDING_COMMANDS);
   context->pending_command_count    = 0;
   context->pending_lock             = 0;
   context->pending_overflow         = false;
@@ -171,7 +171,7 @@ lua_ue4ss_context_init(lua_ue4ss_context_t *context, arena_t *arena, lua_runtime
   context->pending_input_overflow   = false;
   context->pending_command_overflow = false;
   context->async_events             = false;
-  context->scheduled_jobs           = ARENA_PUSH_ARRAY_ZERO(arena, lua_ue4ss_scheduled_job_t, CONFIG_LUA_UE4SS_MAX_SCHEDULED_JOBS);
+  context->scheduled_jobs           = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, lua_ue4ss_scheduled_job_t, CONFIG_LUA_UE4SS_MAX_SCHEDULED_JOBS);
   context->scheduled_job_count      = 0;
   context->next_action_handle       = 1;
   context->scheduler_tick           = 0;
@@ -418,7 +418,7 @@ lua_ue4ss_register_console_command(lua_State *state)
   const char          *name_data = luaL_checklstring(state, 1, &name_len);
 
   luaL_checktype(state, 2, LUA_TFUNCTION);
-  if (!context || !context->arena || !context->commands) {
+  if (!context || !context->commands) {
     return luaL_error(state, "Lua mod context is unavailable");
   }
 
@@ -427,7 +427,7 @@ lua_ue4ss_register_console_command(lua_State *state)
   }
 
   str_t name       = str_make((void *)name_data, (uint64_t)name_len);
-  str_t saved_name = str_push_copy(context->arena, name);
+  str_t saved_name = str_copy(context->alloc, name);
   if (str_is_empty(saved_name)) {
     return luaL_error(state, "failed to allocate console command name");
   }
@@ -437,7 +437,7 @@ lua_ue4ss_register_console_command(lua_State *state)
   }
 
   for (int i = 0; i < context->command_count; ++i) {
-    if (str_equal(context->commands[i].name, name, STR_CMP_FLAG_IGNORE_CASE)) {
+    if (str_equal(context->commands[i].name, name, STR_CMP_IGNORE_CASE)) {
       lua_ue4ss_pending_unlock(context);
       return luaL_error(state, "console command '%.*s' is already registered by this mod", (int)name.len, name.data);
     }
@@ -476,9 +476,9 @@ lua_ue4ss_find_hook_function(str_t target)
     return function;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t lookup = str_push_copy(tmp.arena, target);
+    str_t lookup = str_copy(tmp.alloc, target);
     for (uint64_t i = lookup.len; i > 0; --i) {
       if (lookup.data[i - 1] == ':') {
         lookup.data[i - 1] = '.';
@@ -488,7 +488,7 @@ lua_ue4ss_find_hook_function(str_t target)
 
     function = (ufunc_t *)unreal_uobject_find_by_full_name(globals.unreal.core_func, lookup);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return function;
 }
@@ -502,7 +502,7 @@ lua_ue4ss_register_hook(lua_State *state)
   bool                 has_pre     = lua_type(state, 2) == LUA_TFUNCTION;
   bool                 has_post    = lua_type(state, 3) == LUA_TFUNCTION;
 
-  if (!context || !context->arena || !context->hooks) {
+  if (!context || !context->hooks) {
     return luaL_error(state, "Lua mod context is unavailable");
   }
 
@@ -537,7 +537,7 @@ lua_ue4ss_register_hook(lua_State *state)
     return luaL_error(state, "UFunction '%.*s' is not a valid UObject", (int)target.len, target.data);
   }
 
-  str_t saved_target = str_push_copy(context->arena, target);
+  str_t saved_target = str_copy(context->alloc, target);
   if (str_is_empty(saved_target)) {
     return luaL_error(state, "failed to allocate UFunction hook name");
   }
@@ -630,7 +630,7 @@ lua_ue4ss_notify_on_new_object(lua_State *state)
   const char          *class_path_data = luaL_checklstring(state, 1, &class_path_len);
 
   luaL_checktype(state, 2, LUA_TFUNCTION);
-  if (!context || !context->arena || !context->notifications) {
+  if (!context || !context->notifications) {
     return luaL_error(state, "Lua mod context is unavailable");
   }
 
@@ -649,7 +649,7 @@ lua_ue4ss_notify_on_new_object(lua_State *state)
     return luaL_error(state, "UClass '%.*s' is not a valid UObject", (int)class_path.len, class_path.data);
   }
 
-  str_t saved_path = str_push_copy(context->arena, class_path);
+  str_t saved_path = str_copy(context->alloc, class_path);
   if (str_is_empty(saved_path)) {
     return luaL_error(state, "failed to allocate UClass notification name");
   }
@@ -1044,10 +1044,10 @@ lua_ue4ss_push_directory(lua_State *state, str_t path, int depth, int *node_budg
 
   *node_budget -= 1;
 
-  int         table_idx = lua_absindex(state, -1);
-  tmp_arena_t tmp       = scratch_begin(NULL);
+  int    table_idx = lua_absindex(state, -1);
+  temp_t tmp       = temp_begin();
   {
-    dir_entry_list_t entries = dir_list(path, tmp.arena);
+    dir_entry_list_t entries = dir_list(path, tmp.alloc);
     for (int i = 0; i < entries.count && *node_budget > 0; ++i) {
       dir_entry_t *entry = &entries.items[i];
       if (entry->kind != DIR_ENTRY_DIR) {
@@ -1059,7 +1059,7 @@ lua_ue4ss_push_directory(lua_State *state, str_t path, int depth, int *node_budg
       lua_settable(state, table_idx);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static int
@@ -1151,12 +1151,12 @@ lua_ue4ss_buffer_add_pattern(luaL_Buffer *buffer, str_t directory, const char *s
 static void
 lua_ue4ss_set_package_paths(lua_State *state, lua_ue4ss_context_t *context)
 {
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     str_t entry_dir    = path_dir(context->entry_path);
-    str_t shared       = path_join(tmp.arena, context->root_mod_dir, STR_LIT("shared"));
-    str_t local_shared = path_join(tmp.arena, context->mod_dir, STR_LIT("shared"));
-    str_t scripts      = path_join(tmp.arena, context->mod_dir, STR_LIT("scripts"));
+    str_t shared       = path_join(tmp.alloc, context->root_mod_dir, STR_LIT("shared"));
+    str_t local_shared = path_join(tmp.alloc, context->mod_dir, STR_LIT("shared"));
+    str_t scripts      = path_join(tmp.alloc, context->mod_dir, STR_LIT("scripts"));
 
     lua_getglobal(state, "package");
     int package_idx = lua_absindex(state, -1);
@@ -1189,7 +1189,7 @@ lua_ue4ss_set_package_paths(lua_State *state, lua_ue4ss_context_t *context)
     lua_setfield(state, package_idx, "cpath");
     lua_pop(state, 1);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 bool
@@ -1198,7 +1198,6 @@ lua_ue4ss_register(lua_State *state, lua_ue4ss_context_t *context)
   if (!state                     ||
       !context                   ||
       !context->runtime          ||
-      !context->arena            ||
       !context->commands         ||
       !context->keybinds         ||
       !context->hooks            ||
@@ -1654,7 +1653,7 @@ lua_ue4ss_queue_command(lua_ue4ss_context_t *context, str_t name, str_t args)
 
   bool matched = false;
   for (int i = 0; i < context->command_count; ++i) {
-    if (str_equal(context->commands[i].name, name, STR_CMP_FLAG_IGNORE_CASE)) {
+    if (str_equal(context->commands[i].name, name, STR_CMP_IGNORE_CASE)) {
       matched = true;
       break;
     }
@@ -1826,7 +1825,7 @@ lua_ue4ss_dispatch_command(lua_ue4ss_context_t *context, str_t name, str_t args,
 
   for (int i = 0; i < context->command_count; ++i) {
     lua_ue4ss_command_t *command = &context->commands[i];
-    if (!str_equal(command->name, name, STR_CMP_FLAG_IGNORE_CASE)) {
+    if (!str_equal(command->name, name, STR_CMP_IGNORE_CASE)) {
       continue;
     }
 

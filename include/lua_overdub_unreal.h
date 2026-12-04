@@ -1,9 +1,9 @@
 #ifndef LUA_OVERDUB_UNREAL_H
 #define LUA_OVERDUB_UNREAL_H
 
-#include "arena.h"
-#include "str.h"
-#include "types.h"
+#include "overdub/arena.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
 
 typedef struct lua_State                    lua_State;
 typedef struct lua_runtime_s                lua_runtime_t;
@@ -12,7 +12,7 @@ typedef struct uobject_s                    uobject_t;
 typedef struct ufunc_s                      ufunc_t;
 
 lua_overdub_unreal_context_t *
-lua_overdub_unreal_context_create(arena_t *arena, lua_runtime_t *runtime, bool *in_callback, str_t mod_id, uint32_t owner_thread_id);
+lua_overdub_unreal_context_create(allocator_t alloc, lua_runtime_t *runtime, bool *in_callback, str_t mod_id, uint32_t owner_thread_id);
 void
 lua_overdub_unreal_context_deactivate(lua_overdub_unreal_context_t *context);
 void

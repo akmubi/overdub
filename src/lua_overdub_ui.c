@@ -4,7 +4,6 @@
 #include "globals.h"
 #include "log.h"
 #include "lua_overdub.h"
-#include "scratch.h"
 #include "ui_keybind_capture.h"
 #include "ui_nuklear.h"
 
@@ -1056,12 +1055,12 @@ lua_overdub_ui_keybind_lua(lua_State *state)
   lua_overdub_ui_prepare_labeled_control(draw, label, label_len);
   ui_keybind_capture(&globals.ui_manager.keybind_capture, draw->nk, str_make(name, strlen(name)), &bind);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t text = keybind_to_str(bind, tmp.arena);
+    str_t text = keybind_to_str(bind, tmp.alloc);
     lua_pushlstring(state, (const char *)text.data, (size_t)text.len);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -1657,9 +1656,9 @@ luaopen_overdub_ui(lua_State *state)
 }
 
 lua_overdub_ui_context_t *
-lua_overdub_ui_context_create(arena_t *arena, lua_runtime_t *runtime, str_t mod_id, uint32_t owner_thread_id)
+lua_overdub_ui_context_create(allocator_t alloc, lua_runtime_t *runtime, str_t mod_id, uint32_t owner_thread_id)
 {
-  if (!arena || !arena->backing || !runtime || !runtime->state) {
+  if (!alloc.data || !runtime || !runtime->state) {
     return NULL;
   }
 
@@ -1667,7 +1666,7 @@ lua_overdub_ui_context_create(arena_t *arena, lua_runtime_t *runtime, str_t mod_
     return NULL;
   }
 
-  lua_overdub_ui_context_t *context = ARENA_PUSH_ZERO(arena, lua_overdub_ui_context_t);
+  lua_overdub_ui_context_t *context = ALLOCATOR_ALLOC_ZERO(alloc, lua_overdub_ui_context_t);
   if (!context) {
     return NULL;
   }

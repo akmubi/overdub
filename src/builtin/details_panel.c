@@ -1,14 +1,14 @@
 #include "common.h"
+#include "overdub/allocator.h"
 #include "uobject_search_internal.h"
 
-#include "arena.h"
+#include "overdub/arena.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
+#include "overdub/unreal.h"
+
 #include "globals.h"
-#include "scratch.h"
-#include "str.h"
-#include "types.h"
 #include "ui_nuklear.h"
-#include "unreal.h"
-#include "unreal_prop.h"
 
 #include "vendor_stb.h"
 
@@ -53,101 +53,101 @@ detail_copy_text(struct nk_context *ctx, str_t text)
 }
 
 static str_t
-obj_flags_push_text(arena_t *arena, eobj_flags_t flags)
+obj_flags_push_text(allocator_t alloc, eobj_flags_t flags)
 {
-  str_t       decoded = {0};
-  tmp_arena_t tmp     = scratch_begin(arena);
+  str_t  decoded = {0};
+  temp_t tmp     = temp_begin_conflict(alloc);
   {
     str_list_t list = {0};
 
-    if (flags & RF_PUBLIC)                    str_list_push(tmp.arena, &list, STR_LIT("Public"));
-    if (flags & RF_STANDALONE)                str_list_push(tmp.arena, &list, STR_LIT("Standalone"));
-    if (flags & RF_MARK_AS_NATIVE)            str_list_push(tmp.arena, &list, STR_LIT("Native"));
-    if (flags & RF_TRANSACTIONAL)             str_list_push(tmp.arena, &list, STR_LIT("Transactional"));
-    if (flags & RF_CLASS_DEFAULT_OBJECT)      str_list_push(tmp.arena, &list, STR_LIT("ClassDefaultObject"));
-    if (flags & RF_ARCHETYPE_OBJECT)          str_list_push(tmp.arena, &list, STR_LIT("ArchetypeObject"));
-    if (flags & RF_TRANSIENT)                 str_list_push(tmp.arena, &list, STR_LIT("Transient"));
-    if (flags & RF_MARK_AS_ROOT_SET)          str_list_push(tmp.arena, &list, STR_LIT("RootSet"));
-    if (flags & RF_TAG_GARBAGE_TEMP)          str_list_push(tmp.arena, &list, STR_LIT("TagGarbageTemp"));
-    if (flags & RF_NEED_INITIALIZATION)       str_list_push(tmp.arena, &list, STR_LIT("NeedInitialization"));
-    if (flags & RF_NEED_LOAD)                 str_list_push(tmp.arena, &list, STR_LIT("NeedLoad"));
-    if (flags & RF_NEED_POST_LOAD)            str_list_push(tmp.arena, &list, STR_LIT("NeedPostLoad"));
-    if (flags & RF_NEED_POST_LOAD_SUBOBJECTS) str_list_push(tmp.arena, &list, STR_LIT("NeedPostLoadSubobjects"));
-    if (flags & RF_BEGIN_DESTROYED)           str_list_push(tmp.arena, &list, STR_LIT("BeginDestroyed"));
-    if (flags & RF_FINISH_DESTROYED)          str_list_push(tmp.arena, &list, STR_LIT("FinishDestroyed"));
-    if (flags & RF_DEFAULT_SUB_OBJECT)        str_list_push(tmp.arena, &list, STR_LIT("DefaultSubObject"));
-    if (flags & RF_WAS_LOADED)                str_list_push(tmp.arena, &list, STR_LIT("WasLoaded"));
-    if (flags & RF_LOAD_COMPLETED)            str_list_push(tmp.arena, &list, STR_LIT("LoadCompleted"));
-    if (flags & RF_DYNAMIC)                   str_list_push(tmp.arena, &list, STR_LIT("Dynamic"));
+    if (flags & RF_PUBLIC)                    str_list_push_str(tmp.alloc, &list, STR_LIT("Public"));
+    if (flags & RF_STANDALONE)                str_list_push_str(tmp.alloc, &list, STR_LIT("Standalone"));
+    if (flags & RF_MARK_AS_NATIVE)            str_list_push_str(tmp.alloc, &list, STR_LIT("Native"));
+    if (flags & RF_TRANSACTIONAL)             str_list_push_str(tmp.alloc, &list, STR_LIT("Transactional"));
+    if (flags & RF_CLASS_DEFAULT_OBJECT)      str_list_push_str(tmp.alloc, &list, STR_LIT("ClassDefaultObject"));
+    if (flags & RF_ARCHETYPE_OBJECT)          str_list_push_str(tmp.alloc, &list, STR_LIT("ArchetypeObject"));
+    if (flags & RF_TRANSIENT)                 str_list_push_str(tmp.alloc, &list, STR_LIT("Transient"));
+    if (flags & RF_MARK_AS_ROOT_SET)          str_list_push_str(tmp.alloc, &list, STR_LIT("RootSet"));
+    if (flags & RF_TAG_GARBAGE_TEMP)          str_list_push_str(tmp.alloc, &list, STR_LIT("TagGarbageTemp"));
+    if (flags & RF_NEED_INITIALIZATION)       str_list_push_str(tmp.alloc, &list, STR_LIT("NeedInitialization"));
+    if (flags & RF_NEED_LOAD)                 str_list_push_str(tmp.alloc, &list, STR_LIT("NeedLoad"));
+    if (flags & RF_NEED_POST_LOAD)            str_list_push_str(tmp.alloc, &list, STR_LIT("NeedPostLoad"));
+    if (flags & RF_NEED_POST_LOAD_SUBOBJECTS) str_list_push_str(tmp.alloc, &list, STR_LIT("NeedPostLoadSubobjects"));
+    if (flags & RF_BEGIN_DESTROYED)           str_list_push_str(tmp.alloc, &list, STR_LIT("BeginDestroyed"));
+    if (flags & RF_FINISH_DESTROYED)          str_list_push_str(tmp.alloc, &list, STR_LIT("FinishDestroyed"));
+    if (flags & RF_DEFAULT_SUB_OBJECT)        str_list_push_str(tmp.alloc, &list, STR_LIT("DefaultSubObject"));
+    if (flags & RF_WAS_LOADED)                str_list_push_str(tmp.alloc, &list, STR_LIT("WasLoaded"));
+    if (flags & RF_LOAD_COMPLETED)            str_list_push_str(tmp.alloc, &list, STR_LIT("LoadCompleted"));
+    if (flags & RF_DYNAMIC)                   str_list_push_str(tmp.alloc, &list, STR_LIT("Dynamic"));
 
     if (list.count == 0) {
-      decoded = str_push_fmt(arena, "0x%08X", flags);
+      decoded = str_fmt(alloc, "0x%08X", flags);
     } else {
-      decoded = str_list_join(arena, list, str_push_fmt(tmp.arena, "0x%08X (", flags), STR_LIT(" | "), STR_LIT(")"));
+      decoded = str_list_join(alloc, list, str_fmt(tmp.alloc, "0x%08X (", flags), STR_LIT(" | "), STR_LIT(")"));
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return decoded;
 }
 
 static str_t
-func_flags_push_text(arena_t *arena, uint32_t flags)
+func_flags_push_text(allocator_t alloc, uint32_t flags)
 {
-  str_t       decoded = STR_NULL;
-  tmp_arena_t tmp     = scratch_begin(arena);
+  str_t  decoded = STR_NULL;
+  temp_t tmp     = temp_begin_conflict(alloc);
   {
     str_list_t list = {0};
 
-    if (flags & FUNC_FLAG_FINAL)              str_list_push(tmp.arena, &list, STR_LIT("Final"));
-    if (flags & FUNC_FLAG_NATIVE)             str_list_push(tmp.arena, &list, STR_LIT("Native"));
-    if (flags & FUNC_FLAG_EVENT)              str_list_push(tmp.arena, &list, STR_LIT("Event"));
-    if (flags & FUNC_FLAG_STATIC)             str_list_push(tmp.arena, &list, STR_LIT("Static"));
-    if (flags & FUNC_FLAG_PUBLIC)             str_list_push(tmp.arena, &list, STR_LIT("Public"));
-    if (flags & FUNC_FLAG_PRIVATE)            str_list_push(tmp.arena, &list, STR_LIT("Private"));
-    if (flags & FUNC_FLAG_PROTECTED)          str_list_push(tmp.arena, &list, STR_LIT("Protected"));
-    if (flags & FUNC_FLAG_NET)                str_list_push(tmp.arena, &list, STR_LIT("Net"));
-    if (flags & FUNC_FLAG_NET_RELIABLE)       str_list_push(tmp.arena, &list, STR_LIT("Reliable"));
-    if (flags & FUNC_FLAG_NET_SERVER)         str_list_push(tmp.arena, &list, STR_LIT("Server"));
-    if (flags & FUNC_FLAG_NET_CLIENT)         str_list_push(tmp.arena, &list, STR_LIT("Client"));
-    if (flags & FUNC_FLAG_NET_MULTICAST)      str_list_push(tmp.arena, &list, STR_LIT("Multicast"));
-    if (flags & FUNC_FLAG_BLUEPRINT_CALLABLE) str_list_push(tmp.arena, &list, STR_LIT("BlueprintCallable"));
-    if (flags & FUNC_FLAG_BLUEPRINT_EVENT)    str_list_push(tmp.arena, &list, STR_LIT("BlueprintEvent"));
-    if (flags & FUNC_FLAG_BLUEPRINT_PURE)     str_list_push(tmp.arena, &list, STR_LIT("BlueprintPure"));
-    if (flags & FUNC_FLAG_CONST)              str_list_push(tmp.arena, &list, STR_LIT("Const"));
-    if (flags & FUNC_FLAG_EXEC)               str_list_push(tmp.arena, &list, STR_LIT("Exec"));
+    if (flags & FUNC_FLAG_FINAL)              str_list_push_str(tmp.alloc, &list, STR_LIT("Final"));
+    if (flags & FUNC_FLAG_NATIVE)             str_list_push_str(tmp.alloc, &list, STR_LIT("Native"));
+    if (flags & FUNC_FLAG_EVENT)              str_list_push_str(tmp.alloc, &list, STR_LIT("Event"));
+    if (flags & FUNC_FLAG_STATIC)             str_list_push_str(tmp.alloc, &list, STR_LIT("Static"));
+    if (flags & FUNC_FLAG_PUBLIC)             str_list_push_str(tmp.alloc, &list, STR_LIT("Public"));
+    if (flags & FUNC_FLAG_PRIVATE)            str_list_push_str(tmp.alloc, &list, STR_LIT("Private"));
+    if (flags & FUNC_FLAG_PROTECTED)          str_list_push_str(tmp.alloc, &list, STR_LIT("Protected"));
+    if (flags & FUNC_FLAG_NET)                str_list_push_str(tmp.alloc, &list, STR_LIT("Net"));
+    if (flags & FUNC_FLAG_NET_RELIABLE)       str_list_push_str(tmp.alloc, &list, STR_LIT("Reliable"));
+    if (flags & FUNC_FLAG_NET_SERVER)         str_list_push_str(tmp.alloc, &list, STR_LIT("Server"));
+    if (flags & FUNC_FLAG_NET_CLIENT)         str_list_push_str(tmp.alloc, &list, STR_LIT("Client"));
+    if (flags & FUNC_FLAG_NET_MULTICAST)      str_list_push_str(tmp.alloc, &list, STR_LIT("Multicast"));
+    if (flags & FUNC_FLAG_BLUEPRINT_CALLABLE) str_list_push_str(tmp.alloc, &list, STR_LIT("BlueprintCallable"));
+    if (flags & FUNC_FLAG_BLUEPRINT_EVENT)    str_list_push_str(tmp.alloc, &list, STR_LIT("BlueprintEvent"));
+    if (flags & FUNC_FLAG_BLUEPRINT_PURE)     str_list_push_str(tmp.alloc, &list, STR_LIT("BlueprintPure"));
+    if (flags & FUNC_FLAG_CONST)              str_list_push_str(tmp.alloc, &list, STR_LIT("Const"));
+    if (flags & FUNC_FLAG_EXEC)               str_list_push_str(tmp.alloc, &list, STR_LIT("Exec"));
 
     if (list.count == 0) {
-      decoded = str_push_fmt(arena, "0x%08X", flags);
+      decoded = str_fmt(alloc, "0x%08X", flags);
     } else {
-      decoded = str_list_join(arena, list, str_push_fmt(tmp.arena, "0x%08X (", flags), STR_LIT(" | "), STR_LIT(")"));
+      decoded = str_list_join(alloc, list, str_fmt(tmp.alloc, "0x%08X (", flags), STR_LIT(" | "), STR_LIT(")"));
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return decoded;
 }
 
 static str_t
-param_flags_push_text(arena_t *arena, eprop_flags_t flags)
+param_flags_push_text(allocator_t alloc, eprop_flags_t flags)
 {
   str_t       decoded = STR_NULL;
-  tmp_arena_t tmp     = scratch_begin(arena);
+  temp_t tmp     = temp_begin_conflict(alloc);
   {
     str_list_t list = {0};
 
-    if (flags & CPF_PARM)           str_list_push(tmp.arena, &list, STR_LIT("Parm"));
-    if (flags & CPF_RETURN_PARM)    str_list_push(tmp.arena, &list, STR_LIT("Return"));
-    if (flags & CPF_OUT_PARM)       str_list_push(tmp.arena, &list, STR_LIT("Out"));
-    if (flags & CPF_CONST_PARM)     str_list_push(tmp.arena, &list, STR_LIT("Const"));
-    if (flags & CPF_REFERENCE_PARM) str_list_push(tmp.arena, &list, STR_LIT("Ref"));
+    if (flags & CPF_PARM)           str_list_push_str(tmp.alloc, &list, STR_LIT("Parm"));
+    if (flags & CPF_RETURN_PARM)    str_list_push_str(tmp.alloc, &list, STR_LIT("Return"));
+    if (flags & CPF_OUT_PARM)       str_list_push_str(tmp.alloc, &list, STR_LIT("Out"));
+    if (flags & CPF_CONST_PARM)     str_list_push_str(tmp.alloc, &list, STR_LIT("Const"));
+    if (flags & CPF_REFERENCE_PARM) str_list_push_str(tmp.alloc, &list, STR_LIT("Ref"));
 
     if (list.count == 0) {
-      decoded = str_push_fmt(arena, "0x%llX", flags);
+      decoded = str_fmt(alloc, "0x%llX", flags);
     } else {
-      decoded = str_list_join(arena, list, str_push_fmt(tmp.arena, "0x%llX (", flags), STR_LIT(" | "), STR_LIT(")"));
+      decoded = str_list_join(alloc, list, str_fmt(tmp.alloc, "0x%llX (", flags), STR_LIT(" | "), STR_LIT(")"));
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return decoded;
 }
 
@@ -185,7 +185,7 @@ detail_prop_alloc_runtime(detail_tab_t *tab)
     tab->free_prop = node->free_next;
     mem_zero(node, sizeof(*node));
   } else {
-    node = ARENA_PUSH_ZERO(tab->info_arena, detail_prop_t);
+    node = ALLOCATOR_ALLOC_ZERO(tab->info_alloc, detail_prop_t);
   }
 
   if (node) {
@@ -258,12 +258,12 @@ detail_prop_push_pseudo(search_tool_t *tool, detail_tab_t *tab, fprop_t *prop, s
   ASSERT(tool->ctx != NULL);
   ASSERT(tab != NULL);
 
-  arena_t       *arena = (permanent) ? tab->info_arena : tab->value_arena;
-  detail_prop_t *node  = (runtime) ? detail_prop_alloc_runtime(tab) : ARENA_PUSH_ZERO(arena, detail_prop_t);
+  allocator_t    alloc = (permanent) ? tab->info_alloc : tab->value_alloc;
+  detail_prop_t *node  = (runtime) ? detail_prop_alloc_runtime(tab) : ALLOCATOR_ALLOC_ZERO(alloc, detail_prop_t);
   if (node) {
     node->prop        = prop;
-    node->name        = ui_text_span_make(tool->ctx, str_push_copy(arena, name));
-    node->type        = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(prop, arena));
+    node->name        = ui_text_span_make(tool->ctx, str_copy(alloc, name));
+    node->type        = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(prop, alloc));
     node->offset      = 0;
     node->size        = 0;
     node->array_dim   = 0;
@@ -274,8 +274,8 @@ detail_prop_push_pseudo(search_tool_t *tool, detail_tab_t *tab, fprop_t *prop, s
       node->offset      = prop->offset_internal;
       node->size        = prop->elem_size;
       node->array_dim   = prop->array_dim;
-      node->offset_text = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->offset));
-      node->size_text   = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->size));
+      node->offset_text = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->offset));
+      node->size_text   = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->size));
 
       detail_prop_t *expanded = detail_prop_push(tool, tab, prop, false, depth + 1, permanent, runtime);
       if (expanded) {
@@ -363,21 +363,21 @@ detail_prop_push(search_tool_t *tool, detail_tab_t *tab, fprop_t *prop, bool is_
     return NULL;
   }
 
-  arena_t       *arena = (permanent) ? tab->info_arena : tab->value_arena;
-  detail_prop_t *node  = (runtime) ? detail_prop_alloc_runtime(tab) : ARENA_PUSH_ZERO(arena, detail_prop_t);
+  allocator_t    alloc = (permanent) ? tab->info_alloc : tab->value_alloc;
+  detail_prop_t *node  = (runtime) ? detail_prop_alloc_runtime(tab) : ALLOCATOR_ALLOC_ZERO(alloc, detail_prop_t);
   if (node) {
     node->prop        = prop;
-    node->name        = ui_text_span_make(tool->ctx, unreal_fname_to_str(prop->name, arena));
-    node->type        = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(prop, arena));
+    node->name        = ui_text_span_make(tool->ctx, unreal_fname_to_str(prop->name, alloc));
+    node->type        = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(prop, alloc));
     node->offset      = prop->offset_internal;
     node->size        = prop->elem_size;
     node->array_dim   = prop->array_dim;
     node->is_param    = is_param;
-    node->offset_text = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->offset));
-    node->size_text   = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->size));
+    node->offset_text = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->offset));
+    node->size_text   = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->size));
 
     if (is_param) {
-      node->summary = ui_text_span_make(tool->ctx, param_flags_push_text(arena, prop->prop_flags));
+      node->summary = ui_text_span_make(tool->ctx, param_flags_push_text(alloc, prop->prop_flags));
     }
 
     detail_prop_expand_complex(tool, tab, node, prop, depth, permanent, runtime);
@@ -397,20 +397,20 @@ detail_prop_push_array_elem(
     return NULL;
   }
 
-  arena_t       *arena = (permanent) ? tab->info_arena : tab->value_arena;
-  detail_prop_t *node  = (runtime) ? detail_prop_alloc_runtime(tab) : ARENA_PUSH_ZERO(arena, detail_prop_t);
+  allocator_t    alloc = (permanent) ? tab->info_alloc : tab->value_alloc;
+  detail_prop_t *node  = (runtime) ? detail_prop_alloc_runtime(tab) : ALLOCATOR_ALLOC_ZERO(alloc, detail_prop_t);
   if (node) {
     node->prop           = elem;
-    node->name           = ui_text_span_make(tool->ctx, str_push_fmt(arena, "[%u]", elem_idx));
-    node->type           = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(elem, arena));
+    node->name           = ui_text_span_make(tool->ctx, str_fmt(alloc, "[%u]", elem_idx));
+    node->type           = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(elem, alloc));
     node->offset         = elem_offset;
     node->size           = elem->elem_size;
     node->array_dim      = elem->array_dim;
     node->has_value_addr = elem_addr != NULL;
     node->value_addr     = elem_addr;
     node->live_slot_idx  = elem_idx;
-    node->offset_text    = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->offset));
-    node->size_text      = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->size));
+    node->offset_text    = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->offset));
+    node->size_text      = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->size));
 
     detail_prop_expand_complex(tool, tab, node, elem, depth + 1, permanent, runtime);
   }
@@ -429,20 +429,20 @@ detail_prop_push_set_elem(
     return NULL;
   }
 
-  arena_t       *arena = (permanent) ? tab->info_arena : tab->value_arena;
-  detail_prop_t *node  = (runtime) ? detail_prop_alloc_runtime(tab) : ARENA_PUSH_ZERO(arena, detail_prop_t);
+  allocator_t    alloc = (permanent) ? tab->info_alloc : tab->value_alloc;
+  detail_prop_t *node  = (runtime) ? detail_prop_alloc_runtime(tab) : ALLOCATOR_ALLOC_ZERO(alloc, detail_prop_t);
   if (node) {
     node->prop           = elem;
-    node->name           = ui_text_span_make(tool->ctx, str_push_fmt(arena, "[%u]", elem_idx));
-    node->type           = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(elem, arena));
+    node->name           = ui_text_span_make(tool->ctx, str_fmt(alloc, "[%u]", elem_idx));
+    node->type           = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(elem, alloc));
     node->offset         = elem_offset;
     node->size           = elem->elem_size;
     node->array_dim      = elem->array_dim;
     node->has_value_addr = (elem_addr != NULL);
     node->value_addr     = elem_addr;
     node->live_slot_idx  = elem_idx;
-    node->offset_text    = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->offset));
-    node->size_text      = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->size));
+    node->offset_text    = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->offset));
+    node->size_text      = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->size));
 
     detail_prop_expand_complex(tool, tab, node, elem, depth + 1, permanent, runtime);
   }
@@ -461,7 +461,7 @@ detail_prop_push_map_pair(
     return NULL;
   }
 
-  arena_t *arena = (permanent) ? tab->info_arena : tab->value_arena;
+  allocator_t alloc = (permanent) ? tab->info_alloc : tab->value_alloc;
 
   detail_prop_t *pair = NULL;
   detail_prop_t *key  = NULL;
@@ -476,7 +476,7 @@ detail_prop_push_map_pair(
       return NULL;
     }
   } else {
-    detail_prop_t *nodes = ARENA_PUSH_ARRAY_ZERO(arena, detail_prop_t, 3);
+    detail_prop_t *nodes = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, detail_prop_t, 3);
     if (!nodes) {
       return NULL;
     }
@@ -486,11 +486,11 @@ detail_prop_push_map_pair(
     val  = &nodes[2];
   }
 
-  str_t key_type_name  = unreal_fprop_push_type_name(map->key_prop, arena);
-  str_t val_type_name  = unreal_fprop_push_type_name(map->val_prop, arena);
-  str_t pair_type_name = str_push_fmt(arena, "TPair<%.*s, %.*s>", STR_ARG(key_type_name), STR_ARG(val_type_name));
+  str_t key_type_name  = unreal_fprop_push_type_name(map->key_prop, alloc);
+  str_t val_type_name  = unreal_fprop_push_type_name(map->val_prop, alloc);
+  str_t pair_type_name = str_fmt(alloc, "TPair<%.*s, %.*s>", STR_ARG(key_type_name), STR_ARG(val_type_name));
 
-  pair->name           = ui_text_span_make(tool->ctx, str_push_fmt(arena, "[%u]", pair_idx));
+  pair->name           = ui_text_span_make(tool->ctx, str_fmt(alloc, "[%u]", pair_idx));
   pair->type           = ui_text_span_make(tool->ctx, pair_type_name);
   pair->offset         = pair_offset;
   pair->size           = map->map_layout.set_layout.size;
@@ -498,8 +498,8 @@ detail_prop_push_map_pair(
   pair->value_addr     = key_addr;
   pair->live_slot_idx  = pair_idx;
   pair->children_kind  = DETAIL_PROP_CHILDREN_SCHEMA;
-  pair->offset_text    = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)pair->offset));
-  pair->size_text      = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)pair->size));
+  pair->offset_text    = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)pair->offset));
+  pair->size_text      = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)pair->size));
 
   key->prop           = map->key_prop;
   key->name           = ui_text_span_make(tool->ctx, STR_LIT("Key"));
@@ -509,8 +509,8 @@ detail_prop_push_map_pair(
   key->array_dim      = map->key_prop->array_dim;
   key->has_value_addr = key_addr != NULL;
   key->value_addr     = key_addr;
-  key->offset_text    = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)key->offset));
-  key->size_text      = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)key->size));
+  key->offset_text    = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)key->offset));
+  key->size_text      = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)key->size));
 
   detail_prop_expand_complex(tool, tab, key, map->key_prop, depth + 1, permanent, runtime);
   QUEUE_PUSH(pair->first_child, pair->last_child, key);
@@ -523,8 +523,8 @@ detail_prop_push_map_pair(
   val->array_dim      = map->val_prop->array_dim;
   val->has_value_addr = val_addr != NULL;
   val->value_addr     = val_addr;
-  val->offset_text    = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)val->offset));
-  val->size_text      = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)val->size));
+  val->offset_text    = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)val->offset));
+  val->size_text      = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)val->size));
 
   detail_prop_expand_complex(tool, tab, val, map->val_prop, depth + 1, permanent, runtime);
   QUEUE_PUSH(pair->first_child, pair->last_child, val);
@@ -540,20 +540,20 @@ detail_func_push(search_tool_t *tool, detail_tab_t *tab, record_t *func_record, 
   ASSERT(func_record != NULL);
   ASSERT(func_record->kind == UOBJECT_KIND_FUNC);
 
-  arena_t       *arena = tab->info_arena;
+  allocator_t    alloc = tab->info_alloc;
   ufunc_t       *ufunc = (ufunc_t *)func_record->obj;
-  detail_func_t *node  = ARENA_PUSH_ZERO(arena, detail_func_t);
+  detail_func_t *node  = ALLOCATOR_ALLOC_ZERO(alloc, detail_func_t);
   if (node) {
     node->record           = func_record;
     node->flags            = ufunc->func_flags;
     node->params_size      = ufunc->params_size;
     node->index            = index;
-    node->flags_text       = ui_text_span_make(tool->ctx, func_flags_push_text(arena, node->flags));
-    node->params_size_text = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%X", node->params_size));
+    node->flags_text       = ui_text_span_make(tool->ctx, func_flags_push_text(alloc, node->flags));
+    node->params_size_text = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%X", node->params_size));
 
-    node->native_func_text             = ui_text_span_make(tool->ctx, str_push_fmt(arena, "%p", ufunc->func));
-    node->event_graph_func_text        = ui_text_span_make(tool->ctx, str_push_fmt(arena, "%p", ufunc->event_graph_func));
-    node->event_graph_call_offset_text = ui_text_span_make(tool->ctx, str_push_fmt(arena, "%p", ufunc->event_graph_call_offset));
+    node->native_func_text             = ui_text_span_make(tool->ctx, str_fmt(alloc, "%p", ufunc->func));
+    node->event_graph_func_text        = ui_text_span_make(tool->ctx, str_fmt(alloc, "%p", ufunc->event_graph_func));
+    node->event_graph_call_offset_text = ui_text_span_make(tool->ctx, str_fmt(alloc, "%p", ufunc->event_graph_call_offset));
 
     for (ffield_t *f = ufunc->child_props; f; f = f->next) {
       fprop_t *prop = (fprop_t *)f;
@@ -580,19 +580,19 @@ detail_enum_push(search_tool_t *tool, detail_tab_t *tab, record_t *enum_record)
   ASSERT(enum_record != NULL);
   ASSERT(enum_record->kind == UOBJECT_KIND_ENUM);
 
-  arena_t       *arena = tab->info_arena;
+  allocator_t    alloc = tab->info_alloc;
   uenum_t       *uenum = (uenum_t *)enum_record->obj;
-  detail_enum_t *node  = ARENA_PUSH_ZERO(arena, detail_enum_t);
+  detail_enum_t *node  = ALLOCATOR_ALLOC_ZERO(alloc, detail_enum_t);
   if (node) {
     node->record   = enum_record;
-    node->cpp_type = ui_text_span_make(tool->ctx, unreal_fstring_to_str(uenum->cpp_type, arena));
+    node->cpp_type = ui_text_span_make(tool->ctx, unreal_fstring_to_str(uenum->cpp_type, alloc));
 
     for (int i = 0; i < uenum->names.num; ++i) {
-      detail_enum_entry_t *entry = ARENA_PUSH_ZERO(arena, detail_enum_entry_t);
+      detail_enum_entry_t *entry = ALLOCATOR_ALLOC_ZERO(alloc, detail_enum_entry_t);
       if (entry) {
-        entry->name       = ui_text_span_make(tool->ctx, unreal_fname_to_str(uenum->names.data[i].key, arena));
+        entry->name       = ui_text_span_make(tool->ctx, unreal_fname_to_str(uenum->names.data[i].key, alloc));
         entry->value      = uenum->names.data[i].value;
-        entry->value_text = ui_text_span_make(tool->ctx, str_push_fmt(arena, "%lld", (long long)entry->value));
+        entry->value_text = ui_text_span_make(tool->ctx, str_fmt(alloc, "%lld", (long long)entry->value));
 
         QUEUE_PUSH(node->first_entry, node->last_entry, entry);
       }
@@ -670,9 +670,9 @@ detail_tab_build(search_tool_t *tool, detail_tab_t *tab)
 {
   ASSERT(cache_names(tool, tab->record));
 
-  tab->flags        = ui_text_span_make(tool->ctx, obj_flags_push_text(tab->info_arena, tab->record->obj->obj_flags));
-  tab->internal_idx = ui_text_span_make(tool->ctx, str_push_fmt(tab->info_arena, "%d", tab->record->obj->internal_idx));
-  tab->addr         = ui_text_span_make(tool->ctx, str_push_fmt(tab->info_arena, "%p", tab->record->obj));
+  tab->flags        = ui_text_span_make(tool->ctx, obj_flags_push_text(tab->info_alloc, tab->record->obj->obj_flags));
+  tab->internal_idx = ui_text_span_make(tool->ctx, str_fmt(tab->info_alloc, "%d", tab->record->obj->internal_idx));
+  tab->addr         = ui_text_span_make(tool->ctx, str_fmt(tab->info_alloc, "%p", tab->record->obj));
   tab->offset_col   = ui_text_span_make(tool->ctx, STR_LIT(DETAIL_PROP_COL_TEXT_OFFSET));
   tab->size_col     = ui_text_span_make(tool->ctx, STR_LIT(DETAIL_PROP_COL_TEXT_SIZE));
   tab->type_col     = ui_text_span_make(tool->ctx, STR_LIT(DETAIL_PROP_COL_TEXT_TYPE));
@@ -693,7 +693,7 @@ detail_tab_build(search_tool_t *tool, detail_tab_t *tab)
 
   if (tab->record->kind == UOBJECT_KIND_PACKAGE) {
     uint64_t state_size   = ((uint64_t)tool->cache.record_cap + 7) / 8;
-    tab->package_expanded = ARENA_PUSH_ARRAY_ZERO(tab->info_arena, uint8_t, state_size);
+    tab->package_expanded = ALLOCATOR_ALLOC_ARRAY_ZERO(tab->info_alloc, uint8_t, state_size);
     ASSERT(tab->package_expanded != NULL);
     return;
   }
@@ -723,14 +723,14 @@ detail_tab_build(search_tool_t *tool, detail_tab_t *tab)
 
   tab->value_base = value_base;
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     uint32_t depth = 0;
     for (ustruct_t *s = layout_type; s; s = s->super_struct) {
       depth += 1;
     }
 
-    record_t **chain = ARENA_PUSH_ARRAY_ZERO(tmp.arena, record_t *, depth);
+    record_t **chain = ALLOCATOR_ALLOC_ARRAY_ZERO(tmp.alloc, record_t *, depth);
     if (chain) {
       uint32_t i = depth;
       for (ustruct_t *s = layout_type; s; s = s->super_struct) {
@@ -749,7 +749,7 @@ detail_tab_build(search_tool_t *tool, detail_tab_t *tab)
 
       uint32_t func_index_counter = 0;
       for (i = 0; i < depth; ++i) {
-        detail_owner_t *owner = ARENA_PUSH_ZERO(tab->info_arena, detail_owner_t);
+        detail_owner_t *owner = ALLOCATOR_ALLOC_ZERO(tab->info_alloc, detail_owner_t);
         if (owner) {
           owner->record = chain[i];
           ASSERT(cache_name(tool, owner->record));
@@ -761,7 +761,7 @@ detail_tab_build(search_tool_t *tool, detail_tab_t *tab)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -769,16 +769,16 @@ detail_tab_reset_storage(detail_tab_t *tab)
 {
   ASSERT(tab != NULL);
 
-  arena_t *info_arena  = tab->info_arena;
-  arena_t *value_arena = tab->value_arena;
+  allocator_t info_alloc  = tab->info_alloc;
+  allocator_t value_alloc = tab->value_alloc;
 
-  arena_pop_to(info_arena, 0);
-  arena_pop_to(value_arena, 0);
+  ASSERT(allocator_reset(info_alloc));
+  ASSERT(allocator_reset(value_alloc));
 
   mem_zero(tab, sizeof(*tab));
 
-  tab->info_arena  = info_arena;
-  tab->value_arena = value_arena;
+  tab->info_alloc  = info_alloc;
+  tab->value_alloc = value_alloc;
 }
 
 static void
@@ -1289,7 +1289,7 @@ mcast_delegate_rebuild_children(search_tool_t *tool, detail_tab_t *tab, detail_p
     QUEUE_PUSH(node->first_child, node->last_child, elem);
   }
 
-  UNUSED_VAR(depth);
+  (void)depth;
 }
 
 static record_t *
@@ -1355,18 +1355,18 @@ detail_prop_refresh_runtime_text(search_tool_t *tool, detail_tab_t *tab, detail_
     return;
   }
 
-  arena_t *arena = tab->value_arena;
+  allocator_t alloc = tab->value_alloc;
 
   if (!str_is_empty(name)) {
     node->name = ui_text_span_make(tool->ctx, name);
   }
 
   if (node->prop) {
-    node->type = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(node->prop, arena));
+    node->type = ui_text_span_make(tool->ctx, unreal_fprop_push_type_name(node->prop, alloc));
   }
 
-  node->offset_text = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->offset));
-  node->size_text   = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)node->size));
+  node->offset_text = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->offset));
+  node->size_text   = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)node->size));
 }
 
 static void
@@ -1396,7 +1396,7 @@ detail_prop_fill_value_tarray_children(search_tool_t *tool, detail_tab_t *tab, d
     return;
   }
 
-  arena_t *arena = tab->value_arena;
+  allocator_t alloc = tab->value_alloc;
 
   ASSERT(node->value_addr != NULL);
   ASSERT(array_prop != NULL);
@@ -1404,7 +1404,7 @@ detail_prop_fill_value_tarray_children(search_tool_t *tool, detail_tab_t *tab, d
 
   void   *array = node->value_addr;
   int32_t num   = unreal_array_num(array, array_prop);
-  node->summary = ui_text_span_make(tool->ctx, unreal_fprop_push_value_summary(&array_prop->base, array, node->size, arena));
+  node->summary = ui_text_span_make(tool->ctx, unreal_fprop_push_value_summary(&array_prop->base, array, node->size, alloc));
 
   if (num < 0) {
     detail_prop_clear_runtime_children(tab, node);
@@ -1461,7 +1461,7 @@ detail_prop_fill_value_tarray_children(search_tool_t *tool, detail_tab_t *tab, d
       continue;
     }
 
-    detail_prop_refresh_runtime_text(tool, tab, elem, str_push_fmt(tab->value_arena, "[%d]", elem_idx));
+    detail_prop_refresh_runtime_text(tool, tab, elem, str_fmt(tab->value_alloc, "[%d]", elem_idx));
     detail_prop_fill_value_direct(tool, tab, elem, depth + 1);
 
     elem_idx += 1;
@@ -1479,7 +1479,7 @@ detail_prop_fill_value_tset_children(search_tool_t *tool, detail_tab_t *tab, det
     return;
   }
 
-  arena_t *arena = tab->value_arena;
+  allocator_t alloc = tab->value_alloc;
 
   ASSERT(node->value_addr != NULL);
   ASSERT(set_prop != NULL);
@@ -1488,7 +1488,7 @@ detail_prop_fill_value_tset_children(search_tool_t *tool, detail_tab_t *tab, det
   void   *set        = node->value_addr;
   int32_t live_count = unreal_set_num(set, set_prop);
   int32_t slot_count = unreal_set_max_index(set, set_prop);
-  node->summary      = ui_text_span_make(tool->ctx, unreal_fprop_push_value_summary(&set_prop->base, set, node->size, arena));
+  node->summary      = ui_text_span_make(tool->ctx, unreal_fprop_push_value_summary(&set_prop->base, set, node->size, alloc));
 
   if (live_count < 0 || slot_count < 0) {
     detail_prop_clear_runtime_children(tab, node);
@@ -1545,7 +1545,7 @@ detail_prop_fill_value_tset_children(search_tool_t *tool, detail_tab_t *tab, det
     elem->offset         = elem_offset;
     elem->size           = elem_size;
 
-    detail_prop_refresh_runtime_text(tool, tab, elem, str_push_fmt(tab->value_arena, "[%d]", slot_idx));
+    detail_prop_refresh_runtime_text(tool, tab, elem, str_fmt(tab->value_alloc, "[%d]", slot_idx));
     detail_prop_fill_value_direct(tool, tab, elem, depth + 1);
   }
 }
@@ -1561,7 +1561,7 @@ detail_prop_fill_value_tmap_children(search_tool_t *tool, detail_tab_t *tab, det
     return;
   }
 
-  arena_t *arena = tab->value_arena;
+  allocator_t alloc = tab->value_alloc;
 
   ASSERT(node->value_addr != NULL);
   ASSERT(map_prop != NULL);
@@ -1569,7 +1569,7 @@ detail_prop_fill_value_tmap_children(search_tool_t *tool, detail_tab_t *tab, det
   void   *map        = node->value_addr;
   int32_t live_count = unreal_map_num(map, map_prop);
   int32_t slot_count = unreal_map_max_index(map, map_prop);
-  node->summary      = ui_text_span_make(tool->ctx, unreal_fprop_push_value_summary(&map_prop->base, map, node->size, arena));
+  node->summary      = ui_text_span_make(tool->ctx, unreal_fprop_push_value_summary(&map_prop->base, map, node->size, alloc));
 
   if (live_count < 0 || slot_count < 0) {
     detail_prop_clear_runtime_children(tab, node);
@@ -1630,14 +1630,14 @@ detail_prop_fill_value_tmap_children(search_tool_t *tool, detail_tab_t *tab, det
     pair->summary        = ui_text_span_make(tool->ctx, STR_LIT("{...}"));
 
     {
-      str_t key_type_name  = unreal_fprop_push_type_name(map_prop->key_prop, arena);
-      str_t val_type_name  = unreal_fprop_push_type_name(map_prop->val_prop, arena);
-      str_t pair_type_name = str_push_fmt(arena, "TPair<%.*s, %.*s>", STR_ARG(key_type_name), STR_ARG(val_type_name));
+      str_t key_type_name  = unreal_fprop_push_type_name(map_prop->key_prop, alloc);
+      str_t val_type_name  = unreal_fprop_push_type_name(map_prop->val_prop, alloc);
+      str_t pair_type_name = str_fmt(alloc, "TPair<%.*s, %.*s>", STR_ARG(key_type_name), STR_ARG(val_type_name));
 
-      pair->name        = ui_text_span_make(tool->ctx, str_push_fmt(arena, "[%d]", slot_idx));
+      pair->name        = ui_text_span_make(tool->ctx, str_fmt(alloc, "[%d]", slot_idx));
       pair->type        = ui_text_span_make(tool->ctx, pair_type_name);
-      pair->offset_text = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)pair->offset));
-      pair->size_text   = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)pair->size));
+      pair->offset_text = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)pair->offset));
+      pair->size_text   = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)pair->size));
     }
 
     if (pair->first_child && pair->first_child->prop) {
@@ -1677,7 +1677,7 @@ detail_prop_fill_value_mcast_delegate_children(search_tool_t *tool, detail_tab_t
     return;
   }
 
-  arena_t *arena = tab->value_arena;
+  allocator_t alloc = tab->value_alloc;
 
   detail_fscript_delegate_array_t *list = (detail_fscript_delegate_array_t *)node->value_addr;
 
@@ -1686,7 +1686,7 @@ detail_prop_fill_value_mcast_delegate_children(search_tool_t *tool, detail_tab_t
 
   ASSERT(num <= max);
 
-  node->summary = ui_text_span_make(tool->ctx, str_push_fmt(arena, "Num=%d Max=%d Data=%p", num, max, list->data));
+  node->summary = ui_text_span_make(tool->ctx, str_fmt(alloc, "Num=%d Max=%d Data=%p", num, max, list->data));
 
   if (!list->data || num <= 0 || max <= 0) {
     detail_prop_clear_runtime_children(tab, node);
@@ -1694,7 +1694,7 @@ detail_prop_fill_value_mcast_delegate_children(search_tool_t *tool, detail_tab_t
     node->children_kind    = DETAIL_PROP_CHILDREN_MCAST_DELEGATE;
     node->live_child_count = 0;
     node->live_slot_count  = 0;
-    node->summary          = ui_text_span_make(tool->ctx, str_push_fmt(arena, "Num=%d Max=%d Data=%p", num, max, list->data));
+    node->summary          = ui_text_span_make(tool->ctx, str_fmt(alloc, "Num=%d Max=%d Data=%p", num, max, list->data));
     node->maximized        = false;
     return;
   }
@@ -1723,15 +1723,15 @@ detail_prop_fill_value_mcast_delegate_children(search_tool_t *tool, detail_tab_t
     elem->has_value_addr = true;
     elem->value_addr     = (uint8_t *)d;
 
-    elem->name           = ui_text_span_make(tool->ctx, str_push_fmt(arena, "[%d]", idx));
+    elem->name           = ui_text_span_make(tool->ctx, str_fmt(alloc, "[%d]", idx));
     elem->type           = ui_text_span_make(tool->ctx, STR_LIT("DelegateBinding"));
-    elem->offset_text    = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)elem->offset));
-    elem->size_text      = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)elem->size));
-    elem->summary        = ui_text_span_make(tool->ctx, unreal_fscript_delegate_push_summary((fscript_delegate_t *)d, arena));
+    elem->offset_text    = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)elem->offset));
+    elem->size_text      = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)elem->size));
+    elem->summary        = ui_text_span_make(tool->ctx, unreal_fscript_delegate_push_summary((fscript_delegate_t *)d, alloc));
     elem->record_to_open = detail_script_delegate_open_record(tool, d);
   }
 
-  UNUSED_VAR(depth);
+  (void)depth;
 }
 
 void
@@ -1745,7 +1745,7 @@ detail_prop_fill_value_sparse_mcast_delegate_children(search_tool_t *tool, detai
     return;
   }
 
-  arena_t                         *arena       = tab->value_arena;
+  allocator_t                      alloc       = tab->value_alloc;
   uobject_t                       *value_owner = tab->record ? tab->record->obj : NULL;
   detail_fscript_delegate_array_t *list        = unreal_get_mcast_sparse_delegate(value_owner, node->prop->name);
 
@@ -1755,7 +1755,7 @@ detail_prop_fill_value_sparse_mcast_delegate_children(search_tool_t *tool, detai
     node->children_kind    = DETAIL_PROP_CHILDREN_MCAST_DELEGATE;
     node->live_child_count = 0;
     node->live_slot_count  = 0;
-    node->summary          = ui_text_span_make(tool->ctx, str_push_fmt(arena, "<unbound>"));
+    node->summary          = ui_text_span_make(tool->ctx, str_fmt(alloc, "<unbound>"));
     node->maximized        = false;
     return;
   }
@@ -1769,14 +1769,14 @@ detail_prop_fill_value_sparse_mcast_delegate_children(search_tool_t *tool, detai
     node->children_kind    = DETAIL_PROP_CHILDREN_MCAST_DELEGATE;
     node->live_child_count = 0;
     node->live_slot_count  = 0;
-    node->summary          = ui_text_span_make(tool->ctx, str_push_fmt(arena, "Num=%d Max=%d Data=%p", num, max, list->data));
+    node->summary          = ui_text_span_make(tool->ctx, str_fmt(alloc, "Num=%d Max=%d Data=%p", num, max, list->data));
     node->maximized        = false;
     return;
   }
 
   ASSERT(num <= max);
 
-  node->summary = ui_text_span_make(tool->ctx, str_push_fmt(arena, "Num=%d Max=%d Data=%p", num, max, list->data));
+  node->summary = ui_text_span_make(tool->ctx, str_fmt(alloc, "Num=%d Max=%d Data=%p", num, max, list->data));
 
   if (!node->maximized && !tab->force_expand_values) {
     node->children_kind    = DETAIL_PROP_CHILDREN_MCAST_DELEGATE;
@@ -1802,11 +1802,11 @@ detail_prop_fill_value_sparse_mcast_delegate_children(search_tool_t *tool, detai
     elem->has_value_addr = true;
     elem->value_addr     = (uint8_t *)d;
 
-    elem->name           = ui_text_span_make(tool->ctx, str_push_fmt(arena, "[%d]", idx));
+    elem->name           = ui_text_span_make(tool->ctx, str_fmt(alloc, "[%d]", idx));
     elem->type           = ui_text_span_make(tool->ctx, STR_LIT("DelegateBinding"));
-    elem->offset_text    = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)elem->offset));
-    elem->size_text      = ui_text_span_make(tool->ctx, str_push_fmt(arena, "0x%04X", (uint32_t)elem->size));
-    elem->summary        = ui_text_span_make(tool->ctx, unreal_fscript_delegate_push_summary((fscript_delegate_t *)d, arena));
+    elem->offset_text    = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)elem->offset));
+    elem->size_text      = ui_text_span_make(tool->ctx, str_fmt(alloc, "0x%04X", (uint32_t)elem->size));
+    elem->summary        = ui_text_span_make(tool->ctx, unreal_fscript_delegate_push_summary((fscript_delegate_t *)d, alloc));
     elem->record_to_open = detail_script_delegate_open_record(tool, d);
   }
 }
@@ -1853,7 +1853,7 @@ detail_prop_fill_value_direct(search_tool_t *tool, detail_tab_t *tab, detail_pro
     }
 
     default: {
-      node->summary        = ui_text_span_make(tool->ctx, unreal_fprop_push_value_summary(node->prop, node->value_addr, node->size, tab->value_arena));
+      node->summary        = ui_text_span_make(tool->ctx, unreal_fprop_push_value_summary(node->prop, node->value_addr, node->size, tab->value_alloc));
       node->record_to_open = detail_prop_open_record(tool, node);
 
       if (node->first_child && (node->maximized || tab->force_expand_values)) {
@@ -1897,7 +1897,7 @@ detail_prop_fill_value_from_base(search_tool_t *tool, detail_tab_t *tab, detail_
     }
 
     if (prop->runtime_node) {
-      detail_prop_refresh_runtime_text(tool, tab, prop, unreal_fname_to_str(prop->prop->name, tab->value_arena));
+      detail_prop_refresh_runtime_text(tool, tab, prop, unreal_fname_to_str(prop->prop->name, tab->value_alloc));
     }
 
     detail_prop_fill_value_direct(tool, tab, prop, depth);
@@ -1921,7 +1921,7 @@ details_refresh_values(search_tool_t *tool, detail_tab_t *tab)
 {
   ASSERT(tab != NULL);
 
-  arena_reset(tab->value_arena);
+  allocator_reset(tab->value_alloc);
   details_fill_owner_values(tool, tab);
 }
 
@@ -1935,19 +1935,18 @@ details_refresh_all_values(search_tool_t *tool, detail_tab_t *tab)
 }
 
 static void
-detail_dump_push_line(arena_t *arena, str_list_t *lines, int depth, str_t text)
+detail_dump_push_line(allocator_t alloc, str_list_t *lines, int depth, str_t text)
 {
-  ASSERT(arena != NULL);
   ASSERT(lines != NULL);
 
   if (str_is_empty(text)) {
-    str_list_push(arena, lines, STR_NULL);
+    str_list_push_str(alloc, lines, STR_NULL);
     return;
   }
 
   uint64_t indent_len = (uint64_t)MAX_VAL(depth, 0) * 2;
   uint64_t size       = indent_len + text.len;
-  uint8_t *buf        = ARENA_PUSH_ARRAY_ZERO(arena, uint8_t, size + 1);
+  uint8_t *buf        = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, uint8_t, size + 1);
   if (buf) {
     if (indent_len > 0) {
       mem_set(&buf[0], ' ', indent_len);
@@ -1955,12 +1954,12 @@ detail_dump_push_line(arena_t *arena, str_list_t *lines, int depth, str_t text)
     mem_copy(&buf[indent_len], text.data, text.len);
     buf[size] = '\0';
 
-    str_list_push(arena, lines, str_make(buf, size));
+    str_list_push_str(alloc, lines, str_make(buf, size));
   }
 }
 
 static void
-detail_dump_push_vfmt(arena_t *arena, str_list_t *lines, int depth, const char *fmt, va_list args)
+detail_dump_push_vfmt(allocator_t alloc, str_list_t *lines, int depth, const char *fmt, va_list args)
 {
   va_list args2;
   va_copy(args2, args);
@@ -1971,7 +1970,7 @@ detail_dump_push_vfmt(arena_t *arena, str_list_t *lines, int depth, const char *
   if (needed > 0) {
     uint64_t indent_len = (uint64_t)MAX_VAL(depth, 0) * 2;
     uint64_t cap        = indent_len + (uint64_t)needed + 1; // vsnprintf expects a room for nul-terminator
-    uint8_t *data       = ARENA_PUSH_ARRAY(arena, uint8_t, cap);
+    uint8_t *data       = ALLOCATOR_ALLOC_ARRAY(alloc, uint8_t, cap);
     if (data) {
       stbsp_vsnprintf((char *)&data[indent_len], needed + 1, fmt, args);
 
@@ -1983,30 +1982,28 @@ detail_dump_push_vfmt(arena_t *arena, str_list_t *lines, int depth, const char *
     }
   }
 
-  str_list_push(arena, lines, line);
+  str_list_push_str(alloc, lines, line);
 }
 
 static void
-detail_dump_push_fmt(arena_t *arena, str_list_t *lines, int depth, const char *fmt, ...)
+detail_dump_push_fmt(allocator_t alloc, str_list_t *lines, int depth, const char *fmt, ...)
 {
-  ASSERT(arena != NULL);
   ASSERT(lines != NULL);
-  ASSERT(fmt != NULL);
+  ASSERT(fmt   != NULL);
 
   va_list args;
   va_start(args, fmt);
-  detail_dump_push_vfmt(arena, lines, depth, fmt, args);
+  detail_dump_push_vfmt(alloc, lines, depth, fmt, args);
   va_end(args);
 }
 
 static void
-detail_dump_prop_list(arena_t *arena, str_list_t *lines, detail_prop_t *first, int depth)
+detail_dump_prop_list(allocator_t alloc, str_list_t *lines, detail_prop_t *first, int depth)
 {
-  ASSERT(arena != NULL);
   ASSERT(lines != NULL);
 
   for (detail_prop_t *prop = first; prop; prop = prop->next) {
-    detail_dump_push_fmt(arena,
+    detail_dump_push_fmt(alloc,
                          lines,
                          depth,
                          "%.*s  %.*s  %.*s  %.*s  %.*s",
@@ -2017,23 +2014,22 @@ detail_dump_prop_list(arena_t *arena, str_list_t *lines, detail_prop_t *first, i
                          STR_ARG(prop->summary.str));
 
     if (prop->first_child) {
-      detail_dump_prop_list(arena, lines, prop->first_child, depth + 1);
+      detail_dump_prop_list(alloc, lines, prop->first_child, depth + 1);
     }
   }
 }
 
 static str_t
-detail_props_push_dump(search_tool_t *tool, detail_tab_t *tab, arena_t *arena)
+detail_props_push_dump(search_tool_t *tool, detail_tab_t *tab, allocator_t alloc)
 {
   ASSERT(tool != NULL);
   ASSERT(tab != NULL);
-  ASSERT(arena != NULL);
 
   details_refresh_all_values(tool, tab);
 
   str_list_t lines = {0};
 
-  detail_dump_push_fmt(arena,
+  detail_dump_push_fmt(alloc,
                        &lines,
                        0,
                        "%.*s  %.*s  %.*s  %.*s  %.*s",
@@ -2049,28 +2045,27 @@ detail_props_push_dump(search_tool_t *tool, detail_tab_t *tab, arena_t *arena)
       prop_count += 1;
     }
 
-    detail_dump_push_fmt(arena, &lines, 0, "%.*s (%d):", STR_ARG(owner->record->name.str), prop_count);
+    detail_dump_push_fmt(alloc, &lines, 0, "%.*s (%d):", STR_ARG(owner->record->name.str), prop_count);
 
     if (owner->first_prop) {
-      detail_dump_prop_list(arena, &lines, owner->first_prop, 1);
+      detail_dump_prop_list(alloc, &lines, owner->first_prop, 1);
     } else {
-      detail_dump_push_line(arena, &lines, 1, tab->no_props.str);
+      detail_dump_push_line(alloc, &lines, 1, tab->no_props.str);
     }
   }
 
-  return str_list_join(arena, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
+  return str_list_join(alloc, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
 }
 
 static str_t
-detail_push_single_func_dump(search_tool_t *tool, detail_tab_t *tab, arena_t *arena)
+detail_push_single_func_dump(search_tool_t *tool, detail_tab_t *tab, allocator_t alloc)
 {
   ASSERT(tool != NULL);
   ASSERT(tab != NULL);
   ASSERT(tab->function != NULL);
-  ASSERT(arena != NULL);
 
   str_list_t lines = {0};
-  detail_dump_push_fmt(arena,
+  detail_dump_push_fmt(alloc,
                        &lines,
                        0,
                        "%.*s  %.*s  %.*s  %.*s  %.*s",
@@ -2081,23 +2076,22 @@ detail_push_single_func_dump(search_tool_t *tool, detail_tab_t *tab, arena_t *ar
                        STR_ARG(tab->flags_col.str));
 
   if (tab->function->first_param) {
-    detail_dump_prop_list(arena, &lines, tab->function->first_param, 1);
+    detail_dump_prop_list(alloc, &lines, tab->function->first_param, 1);
   } else {
-    detail_dump_push_line(arena, &lines, 1, tab->no_params.str);
+    detail_dump_push_line(alloc, &lines, 1, tab->no_params.str);
   }
 
-  return str_list_join(arena, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
+  return str_list_join(alloc, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
 }
 
 static str_t
-detail_push_funcs_dump(arena_t *arena, detail_tab_t *tab)
+detail_push_funcs_dump(allocator_t alloc, detail_tab_t *tab)
 {
-  ASSERT(arena != NULL);
   ASSERT(tab != NULL);
 
   str_list_t lines = {0};
 
-  detail_dump_push_fmt(arena,
+  detail_dump_push_fmt(alloc,
                        &lines,
                        0,
                        "%.*s  %.*s  %.*s  %.*s  %.*s",
@@ -2108,17 +2102,17 @@ detail_push_funcs_dump(arena_t *arena, detail_tab_t *tab)
                        STR_ARG(tab->flags_col.str));
 
   for (detail_owner_t *owner = tab->first_owner; owner; owner = owner->next) {
-    detail_dump_push_fmt(arena, &lines, 0, "%.*s  %.*s  %.*s", STR_ARG(tab->owner_hbar.str), STR_ARG(owner->record->name.str), STR_ARG(tab->owner_hbar.str));
+    detail_dump_push_fmt(alloc, &lines, 0, "%.*s  %.*s  %.*s", STR_ARG(tab->owner_hbar.str), STR_ARG(owner->record->name.str), STR_ARG(tab->owner_hbar.str));
 
     if (!owner->first_func) {
-      detail_dump_push_line(arena, &lines, 1, tab->no_funcs.str);
+      detail_dump_push_line(alloc, &lines, 1, tab->no_funcs.str);
       continue;
     }
 
     for (detail_func_t *func = owner->first_func; func; func = func->next) {
-      detail_dump_push_line(arena, &lines, 1, func->record->name.str);
+      detail_dump_push_line(alloc, &lines, 1, func->record->name.str);
 
-      detail_dump_push_fmt(arena,
+      detail_dump_push_fmt(alloc,
                            &lines,
                            2,
                            "%.*s  %.*s  %.*s  %.*s  %.*s",
@@ -2129,27 +2123,26 @@ detail_push_funcs_dump(arena_t *arena, detail_tab_t *tab)
                            STR_ARG(tab->flags_col.str));
 
       if (func->first_param) {
-        detail_dump_prop_list(arena, &lines, func->first_param, 2);
+        detail_dump_prop_list(alloc, &lines, func->first_param, 2);
       } else {
-        detail_dump_push_line(arena, &lines, 2, tab->no_params.str);
+        detail_dump_push_line(alloc, &lines, 2, tab->no_params.str);
       }
     }
   }
 
-  return str_list_join(arena, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
+  return str_list_join(alloc, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
 }
 
 static str_t
-detail_push_instances_dump(arena_t *arena, search_tool_t *tool, detail_tab_t *tab)
+detail_push_instances_dump(allocator_t alloc, search_tool_t *tool, detail_tab_t *tab)
 {
-  ASSERT(arena != NULL);
   ASSERT(tool != NULL);
   ASSERT(tab != NULL);
   ASSERT(tab->record != NULL);
 
   str_list_t lines = {0};
 
-  detail_dump_push_fmt(arena, &lines, 0, "%.*s  %.*s", STR_ARG(tab->type_col.str), STR_ARG(tab->name_col.str));
+  detail_dump_push_fmt(alloc, &lines, 0, "%.*s  %.*s", STR_ARG(tab->type_col.str), STR_ARG(tab->name_col.str));
 
   bool any = false;
   for (record_t *instance = record_from_slot(tool, tab->record->first_instance_slot); instance; instance = record_from_slot(tool, instance->next_instance_slot)) {
@@ -2170,21 +2163,20 @@ detail_push_instances_dump(arena_t *arena, search_tool_t *tool, detail_tab_t *ta
       continue;
     }
 
-    detail_dump_push_fmt(arena, &lines, 0, "%.*s  %.*s", STR_ARG(type_record->name.str), STR_ARG(instance->name.str));
+    detail_dump_push_fmt(alloc, &lines, 0, "%.*s  %.*s", STR_ARG(type_record->name.str), STR_ARG(instance->name.str));
     any = true;
   }
 
   if (!any) {
-    detail_dump_push_line(arena, &lines, 0, tab->no_instances.str);
+    detail_dump_push_line(alloc, &lines, 0, tab->no_instances.str);
   }
 
-  return str_list_join(arena, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
+  return str_list_join(alloc, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
 }
 
 static void
-detail_push_package_children_dump(arena_t *arena, search_tool_t *tool, str_list_t *lines, record_t *record, int depth)
+detail_push_package_children_dump(allocator_t alloc, search_tool_t *tool, str_list_t *lines, record_t *record, int depth)
 {
-  ASSERT(arena != NULL);
   ASSERT(tool != NULL);
   ASSERT(lines != NULL);
   ASSERT(record != NULL);
@@ -2208,39 +2200,37 @@ detail_push_package_children_dump(arena_t *arena, search_tool_t *tool, str_list_
       continue;
     }
 
-    detail_dump_push_fmt(arena, lines, depth, "%.*s  %.*s", STR_ARG(type_record->name.str), STR_ARG(child->name.str));
+    detail_dump_push_fmt(alloc, lines, depth, "%.*s  %.*s", STR_ARG(type_record->name.str), STR_ARG(child->name.str));
 
     if (child->first_child_slot != RECORD_SLOT_INVALID) {
-      detail_push_package_children_dump(arena, tool, lines, child, depth + 1);
+      detail_push_package_children_dump(alloc, tool, lines, child, depth + 1);
     }
   }
 }
 
 static str_t
-detail_push_package_dump(arena_t *arena, search_tool_t *tool, detail_tab_t *tab)
+detail_push_package_dump(allocator_t alloc, search_tool_t *tool, detail_tab_t *tab)
 {
-  ASSERT(arena != NULL);
   ASSERT(tool != NULL);
   ASSERT(tab != NULL);
   ASSERT(tab->record != NULL);
 
   str_list_t lines = {0};
 
-  detail_dump_push_fmt(arena, &lines, 0, "%.*s  %.*s", STR_ARG(tab->type_col.str), STR_ARG(tab->name_col.str));
+  detail_dump_push_fmt(alloc, &lines, 0, "%.*s  %.*s", STR_ARG(tab->type_col.str), STR_ARG(tab->name_col.str));
 
   if (tab->record->first_child_slot != RECORD_SLOT_INVALID) {
-    detail_push_package_children_dump(arena, tool, &lines, tab->record, 0);
+    detail_push_package_children_dump(alloc, tool, &lines, tab->record, 0);
   } else {
-    detail_dump_push_line(arena, &lines, 0, STR_LIT("No children"));
+    detail_dump_push_line(alloc, &lines, 0, STR_LIT("No children"));
   }
 
-  return str_list_join(arena, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
+  return str_list_join(alloc, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
 }
 
 static str_t
-detail_push_enum_dump(arena_t *arena, search_tool_t *tool, detail_tab_t *tab)
+detail_push_enum_dump(allocator_t alloc, search_tool_t *tool, detail_tab_t *tab)
 {
-  ASSERT(arena != NULL);
   ASSERT(tool != NULL);
   ASSERT(tab != NULL);
   ASSERT(tab->enumeration != NULL);
@@ -2248,16 +2238,16 @@ detail_push_enum_dump(arena_t *arena, search_tool_t *tool, detail_tab_t *tab)
   detail_enum_t *e     = tab->enumeration;
   str_list_t     lines = {0};
 
-  detail_dump_push_fmt(arena, &lines, 0, "%.*s  %.*s", STR_ARG(e->enum_name_col.str), STR_ARG(e->enum_value_col.str));
+  detail_dump_push_fmt(alloc, &lines, 0, "%.*s  %.*s", STR_ARG(e->enum_name_col.str), STR_ARG(e->enum_value_col.str));
   if (!e->first_entry) {
-    detail_dump_push_fmt(arena, &lines, 0, "%.*s", STR_ARG(tab->no_entries.str));
+    detail_dump_push_fmt(alloc, &lines, 0, "%.*s", STR_ARG(tab->no_entries.str));
   } else {
     for (detail_enum_entry_t *entry = e->first_entry; entry; entry = entry->next) {
-      detail_dump_push_fmt(arena, &lines, 0, "%.*s  %.*s", STR_ARG(entry->name.str), STR_ARG(entry->value_text.str));
+      detail_dump_push_fmt(alloc, &lines, 0, "%.*s  %.*s", STR_ARG(entry->name.str), STR_ARG(entry->value_text.str));
     }
   }
 
-  return str_list_join(arena, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
+  return str_list_join(alloc, lines, STR_NULL, STR_LIT("\r\n"), STR_NULL);
 }
 
 static void
@@ -2319,12 +2309,12 @@ draw_details_header_line(search_tool_t *tool, struct nk_grid_state *grid_state,
 
     nk_layout_row_dynamic(ctx, 20.0f, 1);
     if (nk_contextual_item_label(ctx, "Copy row", NK_TEXT_LEFT)) {
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        str_t line = str_push_fmt(tmp.arena, "%.*s %.*s", STR_ARG(key.text.str), STR_ARG(val.text.str));
+        str_t line = str_fmt(tmp.alloc, "%.*s %.*s", STR_ARG(key.text.str), STR_ARG(val.text.str));
         detail_copy_text(ctx, line);
       }
-      scratch_end(tmp);
+      temp_end(tmp);
     }
 
     if (record_to_open && record_has_flag(record_to_open, RECORD_FLAG_LIVE)) {
@@ -2348,7 +2338,7 @@ draw_details_header(search_tool_t *tool, detail_tab_t *tab)
   ASSERT(record_has_flag(tab->record, RECORD_FLAG_LIVE));
   ASSERT(tab->record->obj != NULL);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     ui_text_span_t name_key                         = ui_text_span_make(tool->ctx, STR_LIT("Name:"));
     ui_text_span_t full_name_key                    = ui_text_span_make(tool->ctx, STR_LIT("Full Name:"));
@@ -2443,7 +2433,7 @@ draw_details_header(search_tool_t *tool, detail_tab_t *tab)
       draw_details_header_line(tool, &tab->header_grid, UI_TEXT_CELL(cpp_type_key, UI_C_TEXT), UI_TEXT_CELL(cpp_type_val, UI_C_TEXT), NULL);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 typedef enum detail_tree_row_view_e {
@@ -2463,17 +2453,15 @@ struct ui_detail_row_s {
 };
 
 static str_t
-detail_row_push_line(arena_t *arena, ui_detail_row_t row)
+detail_row_push_line(allocator_t alloc, ui_detail_row_t row)
 {
-  ASSERT(arena != NULL);
-
   str_list_t list = {0};
   for (int i = 0; i < row.count; ++i) {
     if (!str_is_empty(row.parts[i].text.str)) {
-      str_list_push(arena, &list, row.parts[i].text.str);
+      str_list_push_str(alloc, &list, row.parts[i].text.str);
     }
   }
-  return str_list_join(arena, list, STR_NULL, STR_LIT("  "), STR_NULL);
+  return str_list_join(alloc, list, STR_NULL, STR_LIT("  "), STR_NULL);
 }
 
 static bool
@@ -2619,12 +2607,12 @@ ui_detail_row(search_tool_t *tool, struct nk_grid_state *grid_state, ui_detail_r
 
     nk_layout_row_dynamic(ctx, 20.0f, 1);
     if (nk_contextual_item_label(ctx, "Copy row", NK_TEXT_LEFT)) {
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        str_t line = detail_row_push_line(tmp.arena, row);
+        str_t line = detail_row_push_line(tmp.alloc, row);
         detail_copy_text(ctx, line);
       }
-      scratch_end(tmp);
+      temp_end(tmp);
     }
 
     if (row.record_to_open && record_has_flag(row.record_to_open, RECORD_FLAG_LIVE)) {
@@ -2830,12 +2818,12 @@ draw_package_section(search_tool_t *tool, detail_tab_t *tab)
   ASSERT(tool != NULL);
   ASSERT(tool->ctx != NULL);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     if (ui_tree_push(tool->ctx, NK_TREE_TAB, STR_LIT("Package Content"), true)) {
       nk_layout_row_dynamic(tool->ctx, 22.0f, 2);
       if (ui_button_str(tool->ctx, STR_LIT("Copy"))) {
-        str_t dump = detail_push_package_dump(tmp.arena, tool, tab);
+        str_t dump = detail_push_package_dump(tmp.alloc, tool, tab);
         detail_copy_text(tool->ctx, dump);
       }
 
@@ -2855,7 +2843,7 @@ draw_package_section(search_tool_t *tool, detail_tab_t *tab)
       nk_tree_pop(tool->ctx);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -2889,7 +2877,7 @@ draw_detail_enum_section(search_tool_t *tool, detail_tab_t *tab)
 
   detail_enum_t *e = tab->enumeration;
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     if (ui_tree_push(tool->ctx, NK_TREE_TAB, STR_LIT("Entries"), NK_MAXIMIZED)) {
       nk_style_push_vec2(tool->ctx, &tool->ctx->style.tab.padding, nk_vec2(2.0f, 2.0f));
@@ -2897,7 +2885,7 @@ draw_detail_enum_section(search_tool_t *tool, detail_tab_t *tab)
 
       nk_layout_row_dynamic(tool->ctx, 22.0f, 1);
       if (ui_button_str(tool->ctx, STR_LIT("Copy"))) {
-        str_t dump = detail_push_enum_dump(tmp.arena, tool, tab);
+        str_t dump = detail_push_enum_dump(tmp.alloc, tool, tab);
         detail_copy_text(tool->ctx, dump);
       }
 
@@ -2940,7 +2928,7 @@ draw_detail_enum_section(search_tool_t *tool, detail_tab_t *tab)
       nk_tree_pop(tool->ctx);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -3007,12 +2995,12 @@ draw_detail_disasm_section(search_tool_t *tool, detail_tab_t *tab)
   if (ui_tree_state_push(ctx, NK_TREE_TAB, STR_LIT("Disassembly"), &tab->disasm_maximized)) {
     if (!tab->disasm_built) {
       tab->disasm_built = true;
-      tab->disasm_lines = unreal_disassemble_structure(ustruct, tab->info_arena);
+      tab->disasm_lines = unreal_disassemble_structure(ustruct, tab->info_alloc);
     }
 
     nk_layout_row_dynamic(ctx, 22.0f, 1);
     if (ui_button_str(ctx, STR_LIT("Copy"))) {
-      str_t text = str_list_join(tab->info_arena, tab->disasm_lines, STR_NULL, STR_LIT("\n"), STR_NULL);
+      str_t text = str_list_join(tab->info_alloc, tab->disasm_lines, STR_NULL, STR_LIT("\n"), STR_NULL);
       if (!str_is_empty(text)) {
         detail_copy_text(ctx, text);
       }
@@ -3058,7 +3046,7 @@ draw_detail_func_section(search_tool_t *tool, detail_tab_t *tab)
     ufunc_call_open(tool, tab->function->record, NULL);
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     detail_func_t *f = tab->function;
 
@@ -3067,14 +3055,14 @@ draw_detail_func_section(search_tool_t *tool, detail_tab_t *tab)
       param_count += 1;
     }
 
-    str_t title = str_push_fmt(tmp.arena, "Parameters (%u)", param_count);
+    str_t title = str_fmt(tmp.alloc, "Parameters (%u)", param_count);
     if (ui_tree_state_push(tool->ctx, NK_TREE_TAB, title, &tab->layout_func_maximized)) {
       nk_style_push_vec2(tool->ctx, &tool->ctx->style.tab.padding, nk_vec2(2.0f, 2.0f));
       nk_style_push_style_item(tool->ctx, &tool->ctx->style.window.fixed_background, UI_ITEM(UI_C_TRANSPARENT));
 
       nk_layout_row_dynamic(tool->ctx, 22.0f, 2);
       if (ui_button_str(tool->ctx, STR_LIT("Copy"))) {
-        str_t dump = detail_push_single_func_dump(tool, tab, tmp.arena);
+        str_t dump = detail_push_single_func_dump(tool, tab, tmp.alloc);
         detail_copy_text(tool->ctx, dump);
       }
 
@@ -3127,7 +3115,7 @@ draw_detail_func_section(search_tool_t *tool, detail_tab_t *tab)
       nk_tree_pop(tool->ctx);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -3138,16 +3126,16 @@ draw_detail_layout_section_instances(search_tool_t *tool, detail_tab_t *tab)
   ASSERT(tab != NULL);
   ASSERT(tab->record != NULL);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t title = str_push_fmt(tmp.arena, "Instances (%u)", tab->record->instance_count);
+    str_t title = str_fmt(tmp.alloc, "Instances (%u)", tab->record->instance_count);
     if (ui_tree_state_push(tool->ctx, NK_TREE_TAB, title, &tab->layout_instances_maximized)) {
       nk_style_push_vec2(tool->ctx, &tool->ctx->style.tab.padding, nk_vec2(2.0f, 2.0f));
       nk_style_push_style_item(tool->ctx, &tool->ctx->style.window.fixed_background, UI_ITEM(UI_C_TRANSPARENT));
 
       nk_layout_row_dynamic(tool->ctx, 22.0f, 1);
       if (ui_button_str(tool->ctx, STR_LIT("Copy"))) {
-        str_t dump = detail_push_instances_dump(tmp.arena, tool, tab);
+        str_t dump = detail_push_instances_dump(tmp.alloc, tool, tab);
         detail_copy_text(tool->ctx, dump);
       }
 
@@ -3213,7 +3201,7 @@ draw_detail_layout_section_instances(search_tool_t *tool, detail_tab_t *tab)
       nk_tree_pop(tool->ctx);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static int
@@ -3256,7 +3244,7 @@ draw_detail_layout_section_props(search_tool_t *tool, detail_tab_t *tab)
   ASSERT(tool->ctx != NULL);
   ASSERT(tab != NULL);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     uint32_t prop_count = 0;
     for (detail_owner_t *owner = tab->first_owner; owner; owner = owner->next) {
@@ -3265,7 +3253,7 @@ draw_detail_layout_section_props(search_tool_t *tool, detail_tab_t *tab)
       }
     }
 
-    str_t prop_tab_title = str_push_fmt(tmp.arena, "Properties (%u)", prop_count);
+    str_t prop_tab_title = str_fmt(tmp.alloc, "Properties (%u)", prop_count);
     if (ui_tree_state_push(tool->ctx, NK_TREE_TAB, prop_tab_title, &tab->layout_prop_maximized)) {
       nk_style_push_vec2(tool->ctx, &tool->ctx->style.tab.padding, nk_vec2(2.0f, 2.0f));
       nk_style_push_style_item(tool->ctx, &tool->ctx->style.window.fixed_background, UI_ITEM(UI_C_TRANSPARENT));
@@ -3274,7 +3262,7 @@ draw_detail_layout_section_props(search_tool_t *tool, detail_tab_t *tab)
 
       nk_layout_row_dynamic(tool->ctx, 22.0f, 2);
       if (ui_button_str(tool->ctx, STR_LIT("Copy"))) {
-        str_t dump = detail_props_push_dump(tool, tab, tmp.arena);
+        str_t dump = detail_props_push_dump(tool, tab, tmp.alloc);
         detail_copy_text(tool->ctx, dump);
       }
 
@@ -3325,7 +3313,7 @@ draw_detail_layout_section_props(search_tool_t *tool, detail_tab_t *tab)
             prop_count += 1;
           }
 
-          str_t          owner_header  = str_push_fmt(tmp.arena, "%.*s (%d): ", STR_ARG(owner->record->name.str), prop_count);
+          str_t          owner_header  = str_fmt(tmp.alloc, "%.*s (%d): ", STR_ARG(owner->record->name.str), prop_count);
           ui_text_cell_t owner_parts[] = {
             UI_TEXT_CELL(ui_text_span_make(tool->ctx, owner_header), uobject_kind_color(owner->record->kind)),
           };
@@ -3368,13 +3356,13 @@ draw_detail_layout_section_props(search_tool_t *tool, detail_tab_t *tab)
       nk_tree_pop(tool->ctx);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
 draw_detail_layout_section_funcs(search_tool_t *tool, detail_tab_t *tab)
 {
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     uint32_t func_count = 0;
     for (detail_owner_t *owner = tab->first_owner; owner; owner = owner->next) {
@@ -3383,14 +3371,14 @@ draw_detail_layout_section_funcs(search_tool_t *tool, detail_tab_t *tab)
       }
     }
 
-    str_t func_tab_title = str_push_fmt(tmp.arena, "Functions (%u)", func_count);
+    str_t func_tab_title = str_fmt(tmp.alloc, "Functions (%u)", func_count);
     if (ui_tree_state_push(tool->ctx, NK_TREE_TAB, func_tab_title, &tab->layout_func_maximized)) {
       nk_style_push_vec2(tool->ctx, &tool->ctx->style.tab.padding, nk_vec2(2.0f, 2.0f));
       nk_style_push_style_item(tool->ctx, &tool->ctx->style.window.fixed_background, UI_ITEM(UI_C_TRANSPARENT));
 
       nk_layout_row_dynamic(tool->ctx, 22.0f, 2);
       if (ui_button_str(tool->ctx, STR_LIT("Copy"))) {
-        str_t dump = detail_push_funcs_dump(tmp.arena, tab);
+        str_t dump = detail_push_funcs_dump(tmp.alloc, tab);
         detail_copy_text(tool->ctx, dump);
       }
 
@@ -3494,7 +3482,7 @@ draw_detail_layout_section_funcs(search_tool_t *tool, detail_tab_t *tab)
       nk_tree_pop(tool->ctx);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -3558,7 +3546,7 @@ draw_details_panel(search_tool_t *tool, float panel_h)
   struct nk_context *ctx     = tool->ctx;
   float              total_h = 0.0f;
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     struct nk_input *in = NULL;
     if (!(ctx->current->layout->flags & NK_WINDOW_ROM) && !(ctx->current->layout->flags & NK_WINDOW_NO_INPUT) && ui_nk_current_panel_accepts_input(ctx)) {
@@ -3716,5 +3704,5 @@ draw_details_panel(search_tool_t *tool, float panel_h)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }

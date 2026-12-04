@@ -690,13 +690,13 @@ luaopen_overdub_task(lua_State *state)
 }
 
 lua_overdub_task_context_t *
-lua_overdub_task_context_create(arena_t *arena, lua_runtime_t *runtime, lua_overdub_worker_context_t *worker, str_t mod_id)
+lua_overdub_task_context_create(allocator_t perm, lua_runtime_t *runtime, lua_overdub_worker_context_t *worker, str_t mod_id)
 {
-  if (!arena || !arena->backing || !runtime || !runtime->state || !worker) {
+  if (!perm.data || !runtime || !runtime->state || !worker) {
     return NULL;
   }
 
-  lua_overdub_task_context_t *context = ARENA_PUSH_ZERO(arena, lua_overdub_task_context_t);
+  lua_overdub_task_context_t *context = ALLOCATOR_ALLOC_ZERO(perm, lua_overdub_task_context_t);
   if (!context) {
     return NULL;
   }

@@ -2,6 +2,7 @@
 #define ARENA_H
 
 #include "types.h"
+#include "allocator.h"
 
 MOD_EXTERN_C_BEGIN
 
@@ -27,6 +28,9 @@ struct arena_s {
   uint64_t      reserve_size;
 };
 
+MOD_API allocator_t
+arena_allocator(arena_t *arena);
+
 MOD_API arena_t
 arena_new_static(void *buf, uint64_t size);
 MOD_API arena_t
@@ -47,36 +51,38 @@ MOD_API void
 arena_destroy(arena_t *arena);
 
 MOD_API void *
-arena_push_aligned(arena_t *a, uint64_t size, uint64_t alignment);
+arena_push_aligned(arena_t *arena, uint64_t size, uint64_t alignment);
 MOD_API void *
-arena_push_zero_aligned(arena_t *a, uint64_t size, uint64_t alignment);
+arena_push_zero_aligned(arena_t *arena, uint64_t size, uint64_t alignment);
 
 MOD_API void
-arena_pop_to(arena_t *a, uint64_t new_used);
+arena_pop_to(arena_t *arena, uint64_t new_used);
 MOD_API void
-arena_pop(arena_t *a, uint64_t size);
+arena_pop(arena_t *arena, uint64_t size);
 
-typedef struct tmp_arena_s tmp_arena_t;
-struct tmp_arena_s {
-  arena_t *arena;
+
+typedef struct temp_s temp_t;
+struct temp_s {
+  allocator_t alloc;
+  // arena_t *arena;
   uint64_t pos;
 };
 
-static inline tmp_arena_t
-tmp_arena_begin(arena_t *a)
-{
-  tmp_arena_t tmp = {0};
-  tmp.arena       = a;
-  tmp.pos         = arena_get_used(a);
-  return tmp;
-}
+MOD_API temp_t
+temp_begin(void);
+MOD_API temp_t
+temp_begin_conflict(allocator_t conflict);
+MOD_API void
+temp_end(temp_t temp);
+MOD_API void
+temp_rewind(temp_t temp);
 
-static inline void
-tmp_arena_end(tmp_arena_t tmp)
-{
-  arena_set_used(tmp.arena, tmp.pos);
-}
+void
+temp_reset(void);
+void
+temp_destroy(void);
 
 MOD_EXTERN_C_END
 
 #endif /* ARENA_H */
+

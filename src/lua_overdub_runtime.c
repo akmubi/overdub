@@ -1,9 +1,11 @@
 #include "lua_overdub_runtime.h"
 
+#include "overdub/file.h"
+
 #include "config.h"
-#include "file.h"
 #include "globals.h"
 #include "log.h"
+
 #include "lua_overdub.h"
 #include "lua_overdub_input.h"
 #include "lua_overdub_task.h"
@@ -331,7 +333,7 @@ lua_overdub_runtime_start(mod_t *mod)
   runtime->draw_config_ref = LUA_NOREF;
   runtime->shutdown_ref    = LUA_NOREF;
   runtime->api = (lua_overdub_context_t){
-    .arena           = &mod->lua.perm,
+    .alloc           = arena_allocator(&mod->lua.perm),
     .mod_id          = mod->manifest.info.id,
     .mod_name        = mod->manifest.info.name,
     .game_dir        = mod->lua.game_dir,
@@ -355,10 +357,10 @@ lua_overdub_runtime_start(mod_t *mod)
   str_t    mod_dir         = mod->manifest.mod_dir;
   uint32_t owner_thread_id = globals.game_thread_id;
 
-  runtime->worker = lua_overdub_worker_context_create(&mod->lua.perm, mod_id, entry_path, mod_dir, owner_thread_id);
-  runtime->tasks  = lua_overdub_task_context_create(&mod->lua.perm, &runtime->lua, runtime->worker, mod_id);
-  runtime->ui     = lua_overdub_ui_context_create(&mod->lua.perm, &runtime->lua, mod_id, owner_thread_id);
-  runtime->unreal = lua_overdub_unreal_context_create(&mod->lua.perm, &runtime->lua, &runtime->in_callback, mod_id, owner_thread_id);
+  runtime->worker = lua_overdub_worker_context_create(arena_allocator(&mod->lua.perm), mod_id, entry_path, mod_dir, owner_thread_id);
+  runtime->tasks  = lua_overdub_task_context_create(arena_allocator(&mod->lua.perm), &runtime->lua, runtime->worker, mod_id);
+  runtime->ui     = lua_overdub_ui_context_create(arena_allocator(&mod->lua.perm), &runtime->lua, mod_id, owner_thread_id);
+  runtime->unreal = lua_overdub_unreal_context_create(arena_allocator(&mod->lua.perm), &runtime->lua, &runtime->in_callback, mod_id, owner_thread_id);
 
   bool contexts_ready = runtime->worker && runtime->tasks && runtime->ui && runtime->unreal;
   bool packages_ready = contexts_ready && lua_overdub_register(runtime->lua.state, &runtime->api);

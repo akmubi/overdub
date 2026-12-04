@@ -82,14 +82,13 @@ record_set_flag(record_t *record, record_flags_t flag, bool enabled)
 }
 
 bool
-slot_list_init(arena_t *arena, slot_list_t *list, uint32_t cap)
+slot_list_init(allocator_t alloc, slot_list_t *list, uint32_t cap)
 {
-  ASSERT(arena != NULL);
   ASSERT(list != NULL);
 
   list->cap   = cap;
   list->count = 0;
-  list->slots = ARENA_PUSH_ARRAY_ZERO(arena, uint32_t, cap);
+  list->slots = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, uint32_t, cap);
 
   return (list->slots != NULL);
 }
@@ -387,17 +386,16 @@ rebuild_visible(search_tool_t *tool)
 }
 
 bool
-pending_queue_init(arena_t *arena, pending_queue_t *list, uint32_t cap)
+pending_queue_init(allocator_t alloc, pending_queue_t *list, uint32_t cap)
 {
-  ASSERT(arena != NULL);
   ASSERT(list != NULL);
 
   list->cap   = cap;
   list->count = 0;
   list->head  = 0;
   list->tail  = 0;
-  list->set   = ARENA_PUSH_ARRAY_ZERO(arena, uint8_t, cap);
-  list->slots = ARENA_PUSH_ARRAY_ZERO(arena, uint32_t, cap);
+  list->set   = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, uint8_t, cap);
+  list->slots = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, uint32_t, cap);
 
   return (list->set != NULL && list->slots != NULL);
 }
@@ -415,8 +413,7 @@ cache_name(search_tool_t *tool, record_t *record)
   }
 
   if (str_is_empty(record->full_name.str)) {
-    uint64_t full_name_len = unreal_uobject_get_full_name_len(record->obj);
-    record->full_name.str  = string_pool_realloc(&tool->cache.strings, record->full_name.str, (uint32_t)full_name_len);
+    record->full_name.str = str_alloc(pool_allocator(&tool->cache.strings), unreal_uobject_get_full_name_len(record->obj));
     if (str_is_empty(record->full_name.str)) {
       return false;
     }
@@ -444,8 +441,7 @@ cache_outer_name(search_tool_t *tool, record_t *record)
   }
 
   if (str_is_empty(record->full_name.str)) {
-    uint64_t full_name_len = unreal_uobject_get_full_name_len(record->obj);
-    record->full_name.str  = string_pool_realloc(&tool->cache.strings, record->full_name.str, (uint32_t)full_name_len);
+    record->full_name.str = str_alloc(pool_allocator(&tool->cache.strings), unreal_uobject_get_full_name_len(record->obj));
     if (str_is_empty(record->full_name.str)) {
       return false;
     }
@@ -517,7 +513,7 @@ release_names(search_tool_t *tool, record_t *record)
   ASSERT(tool != NULL);
   ASSERT(record != NULL);
 
-  string_pool_release(&tool->cache.strings, record->full_name.str);
+  str_free(pool_allocator(&tool->cache.strings), record->full_name.str);
 
   record->full_name  = (ui_text_span_t){0};
   record->outer_name = (ui_text_span_t){0};
@@ -955,3 +951,4 @@ process_pending_slots_tick(search_tool_t *tool, uint64_t start_us)
 
   return true;
 }
+

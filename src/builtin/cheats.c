@@ -1,14 +1,13 @@
 #include "builtin.h"
 
-#include "debug.h"
-#include "file.h"
+#include "overdub/file.h"
+#include "overdub/mod.h"
+#include "overdub/path.h"
+#include "overdub/unreal.h"
+
 #include "globals.h"
 #include "log.h"
-#include "mod.h"
-#include "path.h"
-#include "scratch.h"
 #include "ui_nuklear.h"
-#include "unreal_prop.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -251,7 +250,7 @@ typedef struct cheats_s cheats_t;
 struct cheats_s {
   cheats_cfg_t  cfg;
   cheats_jbox_t jbox;
-  arena_t      *perm;
+  allocator_t   perm;
   bool          inited;
   int           tutorial_close_ticks;
 
@@ -370,21 +369,21 @@ cheats_save_jbox_state(jbox_state_t *state, str_t state_path)
     return;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     str_list_t lines = {0};
     {
-      str_t product_id = unreal_fname_to_str(state->product_id, tmp.arena);
+      str_t product_id = unreal_fname_to_str(state->product_id, tmp.alloc);
 
-      str_list_push(tmp.arena, &lines, STR_LIT("[state]"));
-      str_list_push_fmt(tmp.arena, &lines, "product_id      = %.*s", STR_ARG(product_id));
-      str_list_push_fmt(tmp.arena, &lines, "playback_state  = %d", state->playback_state);
-      str_list_push_fmt(tmp.arena, &lines, "repeat_mode     = %d", state->repeat_mode);
-      str_list_push_fmt(tmp.arena, &lines, "shuffle_enabled = %s", BOOL_AS_STR(state->shuffle_enabled));
+      str_list_push_str    (tmp.alloc, &lines, STR_LIT("[state]"));
+      str_list_push_str_fmt(tmp.alloc, &lines, "product_id      = %.*s", STR_ARG(product_id));
+      str_list_push_str_fmt(tmp.alloc, &lines, "playback_state  = %d", state->playback_state);
+      str_list_push_str_fmt(tmp.alloc, &lines, "repeat_mode     = %d", state->repeat_mode);
+      str_list_push_str_fmt(tmp.alloc, &lines, "shuffle_enabled = %s", BOOL_AS_STR(state->shuffle_enabled));
     }
     file_write_lines(lines, state_path);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -396,12 +395,12 @@ cheats_load_jbox_state(jbox_state_t *state, str_t state_path)
 
   mem_set(state, 0, sizeof(*state));
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t text = file_read_all(state_path, tmp.arena);
+    str_t text = file_read_all(state_path, tmp.alloc);
     if (!str_is_empty(text)) {
-      str_array_t        lines    = ini_split_lines(tmp.arena, text);
-      ini_section_list_t sections = ini_parse_sections(tmp.arena, lines);
+      str_array_t        lines    = ini_split_lines(tmp.alloc, text);
+      ini_section_list_t sections = ini_parse_sections(tmp.alloc, lines);
       for (ini_section_t *section = sections.first; section; section = section->next) {
         if (str_equal_icase(section->name, STR_LIT("state"))) {
           for (str_node_t *node = section->lines.first; node; node = node->next) {
@@ -427,7 +426,7 @@ cheats_load_jbox_state(jbox_state_t *state, str_t state_path)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -472,8 +471,8 @@ cheats_init(mod_handle_t h)
   cheats_t *cheats = &g_cheats;
   mem_zero(cheats, sizeof(*cheats));
 
-  cheats->perm = mod_get_perm(h);
-  ASSERT(cheats->perm != NULL);
+  cheats->perm = arena_allocator(mod_get_perm(h));
+  ASSERT(cheats->perm.data != NULL);
 
   cheats->cfg.disable_tutorials_h     = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_DISABLE_TUTORIALS));
   cheats->cfg.restore_jbox_h          = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_RESTORE_JUKEBOX));
@@ -493,20 +492,20 @@ cheats_init(mod_handle_t h)
   sigscan_entry_t dash_chain_sig    = SIG_ENTRY_DIRECT(dash_chain, "FF 83 ? ? ? ? 48 8B CB E8 ? ? ? ? 48 8B 16 48 8B C8 E8 ? ? ? ? 84 C0 74 ? 8B 83 ? ? ? ? 83 F8 04",
                                                        0x0214297A, 0x020C625A);
 
-  if (mod_sigscan(&air_dash_sig) == SIG_ERR_OK && air_dash_sig.addr) {
-    cheats->air_dash_offset = *(int32_t *)((uint8_t *)air_dash_sig.addr + 9);
+  if (mod_sigscan(&air_dash_sig) == SIG_ERR_OK && air_dash_sig.result_addr) {
+    cheats->air_dash_offset = *(int32_t *)((uint8_t *)air_dash_sig.result_addr + 9);
   }
 
-  if (mod_sigscan(&dash_cooldown_sig) == SIG_ERR_OK && dash_cooldown_sig.addr) {
-    cheats->dash_cooldown_offset = *(int32_t *)((uint8_t *)dash_cooldown_sig.addr + 6);
+  if (mod_sigscan(&dash_cooldown_sig) == SIG_ERR_OK && dash_cooldown_sig.result_addr) {
+    cheats->dash_cooldown_offset = *(int32_t *)((uint8_t *)dash_cooldown_sig.result_addr + 6);
   }
 
   mod_register_cmd(h, STR_LIT("cheats.gears"), STR_LIT("[<amount> | +<amount>]: show or change the gears"), cheats_cmd_gears, NULL);
   mod_register_cmd(h, STR_LIT("cheats.give"), STR_LIT("<item tag> [count]: give an item, e.g. Variable.LifeTank"), cheats_cmd_give, NULL);
   mod_register_cmd(h, STR_LIT("cheats.teleport"), STR_LIT("<checkpoint>: load the save at a checkpoint, e.g. ST02_CP0010"), cheats_cmd_teleport, NULL);
 
-  if (mod_sigscan(&dash_chain_sig) == SIG_ERR_OK && dash_chain_sig.addr) {
-    cheats->dash_chain_offset = *(int32_t *)((uint8_t *)dash_chain_sig.addr + 2);
+  if (mod_sigscan(&dash_chain_sig) == SIG_ERR_OK && dash_chain_sig.result_addr) {
+    cheats->dash_chain_offset = *(int32_t *)((uint8_t *)dash_chain_sig.result_addr + 2);
   }
 
   if (!cheats->air_dash_offset || !cheats->dash_cooldown_offset || !cheats->dash_chain_offset) {
@@ -516,8 +515,8 @@ cheats_init(mod_handle_t h)
   void           *set_flag     = NULL;
   sigscan_entry_t set_flag_sig = SIG_ENTRY_DIRECT(set_flag, "4C 8B DC 4D 89 43 18 53 41 57 48 83 EC 68 0F B6 C2 49 8B D9 45 0F B7 D0 4C 8B F9 49 89 6B 08", 0x020495B0);
 
-  if (mod_sigscan(&set_flag_sig) == SIG_ERR_OK && set_flag_sig.addr) {
-    cheats->set_flag = (cheats_set_flag_fn_t)set_flag_sig.addr;
+  if (mod_sigscan(&set_flag_sig) == SIG_ERR_OK && set_flag_sig.result_addr) {
+    cheats->set_flag = (cheats_set_flag_fn_t)set_flag_sig.result_addr;
   } else {
     LOG_WARN("cheats: the game flag setter was not found, some unlocks are off");
   }
@@ -906,7 +905,7 @@ cheats_infinite_dash(cheats_t *cheats)
 }
 
 static str_t
-cheats_text(ftext_t *text, arena_t *arena)
+cheats_text(ftext_t *text, allocator_t alloc)
 {
   if (!text || !text->text_data.obj) {
     return STR_NULL;
@@ -918,7 +917,7 @@ cheats_text(ftext_t *text, arena_t *arena)
   }
 
   fstring_t *display = data->vtable->get_display_string(data);
-  return display ? unreal_fstring_to_str(*display, arena) : STR_NULL;
+  return display ? unreal_fstring_to_str(*display, alloc) : STR_NULL;
 }
 
 static int
@@ -959,7 +958,7 @@ cheats_load_items(cheats_t *cheats)
     return;
   }
 
-  cheats->items      = ARENA_PUSH_ARRAY_ZERO(cheats->perm, cheats_item_t, count);
+  cheats->items      = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, cheats_item_t, count);
   cheats->item_count = 0;
 
   for (int32_t i = 0; i < max && cheats->item_count < count; ++i) {
@@ -969,7 +968,11 @@ cheats_load_items(cheats_t *cheats)
       continue;
     }
 
-    cheats_item_t item = {.id = *key, .tag = unreal_fname_to_str(key->tag_name, cheats->perm), .category = -1};
+    cheats_item_t item = {
+      .id       = *key,
+      .tag      = unreal_fname_to_str(key->tag_name, cheats->perm),
+      .category = -1,
+    };
 
     for (int c = 0; c < COUNTOF(g_item_categories); ++c) {
       if (str_has_prefix(item.tag, str_from_cstr(g_item_categories[c].prefix), 0)) {
@@ -1002,10 +1005,10 @@ cheats_load_items(cheats_t *cheats)
     cheats->item_slot_count *= 2;
   }
 
-  cheats->item_slots = ARENA_PUSH_ARRAY_ZERO(cheats->perm, int32_t, cheats->item_slot_count);
-  cheats->owned      = ARENA_PUSH_ARRAY_ZERO(cheats->perm, int32_t, cheats->item_count);
-  cheats->owned_at   = ARENA_PUSH_ARRAY_ZERO(cheats->perm, cheats_owned_t, cheats->item_count);
-  cheats->not_kept   = ARENA_PUSH_ARRAY_ZERO(cheats->perm, bool, cheats->item_count);
+  cheats->item_slots = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, int32_t, cheats->item_slot_count);
+  cheats->owned      = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, int32_t, cheats->item_count);
+  cheats->owned_at   = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, cheats_owned_t, cheats->item_count);
+  cheats->not_kept   = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, bool, cheats->item_count);
 
   uint32_t mask = (uint32_t)cheats->item_slot_count - 1;
   for (int i = 0; i < cheats->item_count; ++i) {
@@ -1552,8 +1555,8 @@ cheats_load_checkpoints(cheats_t *cheats)
     total += rows ? TMAP_NUM(rows) : 0;
   }
 
-  cheats->checkpoints      = ARENA_PUSH_ARRAY_ZERO(cheats->perm, cheats_checkpoint_t, total + 1);
-  cheats->stages           = ARENA_PUSH_ARRAY_ZERO(cheats->perm, cheats_stage_t, tables->num + 1);
+  cheats->checkpoints      = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, cheats_checkpoint_t, total + 1);
+  cheats->stages           = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, cheats_stage_t, tables->num + 1);
   cheats->checkpoint_count = 0;
   cheats->stage_count      = 0;
 
@@ -1589,7 +1592,7 @@ cheats_load_checkpoints(cheats_t *cheats)
     }
 
     cheats_stage_t *stage = &cheats->stages[cheats->stage_count++];
-    stage->label          = str_push_cstr(cheats->perm, str_has_suffix(name, STR_LIT("_DT"), 0) ? str_make(name.data, name.len - 3) : name);
+    stage->label          = str_to_cstr(cheats->perm, str_has_suffix(name, STR_LIT("_DT"), 0) ? str_make(name.data, name.len - 3) : name);
     stage->first          = cheats->checkpoint_count;
 
     TMAP_FOR_EACH_INDEX(rows, idx) {
@@ -1615,7 +1618,7 @@ cheats_load_checkpoints(cheats_t *cheats)
         label = unreal_fname_to_str(checkpoint->spawn, cheats->perm);
       }
 
-      checkpoint->label = str_push_cstr(cheats->perm, label);
+      checkpoint->label = str_to_cstr(cheats->perm, label);
 
       stage->count += 1;
     }
@@ -1720,22 +1723,22 @@ cheats_teleport(cheats_t *cheats, cheats_checkpoint_t *checkpoint)
     return;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t spawn_name = checkpoint->spawn.cmp_idx ? unreal_fname_to_str(checkpoint->spawn, tmp.arena) : STR_NULL;
+    str_t spawn_name = checkpoint->spawn.cmp_idx ? unreal_fname_to_str(checkpoint->spawn, tmp.alloc) : STR_NULL;
 
     /* an empty spawn point is the stage's default start */
     *context = player;
-    *level   = unreal_fstring_from_str(checkpoint->level, tmp.arena);
+    *level   = unreal_fstring_from_str(checkpoint->level, tmp.alloc);
     if (!str_is_empty(spawn_name)) {
-      *spawn = unreal_fstring_from_str(spawn_name, tmp.arena);
+      *spawn = unreal_fstring_from_str(spawn_name, tmp.alloc);
     }
 
     LOG_INFO("cheats: teleporting to %s (%.*s, %.*s)", checkpoint->label, STR_ARG(checkpoint->level), STR_ARG(spawn_name));
 
     cheats_call(&call);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (!*action || !cheats_call_begin(&call, *action, STR_LIT("Activate"))) {
     LOG_ERROR("cheats: the game did not start its stage save");
@@ -2472,9 +2475,9 @@ cheats_gather_product(fname_t name, fname_entry_t *entry, void *user)
     return true;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t text  = unreal_fname_to_str(name, tmp.arena);
+    str_t text  = unreal_fname_to_str(name, tmp.alloc);
     int   parts = 1;
 
     for (uint64_t i = 0; i < text.len; ++i) {
@@ -2485,7 +2488,7 @@ cheats_gather_product(fname_t name, fname_entry_t *entry, void *user)
       products->names[products->count++] = name;
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return true;
 }
@@ -2669,7 +2672,7 @@ cheats_cmd_teleport(mod_handle_t h, str_t name, str_t args, void *user)
   for (int i = 0; i < cheats->checkpoint_count && !str_is_empty(wanted); ++i) {
     cheats_checkpoint_t *checkpoint = &cheats->checkpoints[i];
 
-    if (str_equal(str_from_cstr(checkpoint->label), wanted, STR_CMP_FLAG_IGNORE_CASE) ||
+    if (str_equal(str_from_cstr(checkpoint->label), wanted, STR_CMP_IGNORE_CASE) ||
         (checkpoint->spawn.cmp_idx && unreal_fname_match_text(checkpoint->spawn, wanted, true, true))) {
       cheats->teleport_request = i + 1;
       return;
@@ -2732,8 +2735,8 @@ cheats_cmd_give(mod_handle_t h, str_t name, str_t args, void *user)
   }
 
   for (int i = 0; i < cheats->item_count; ++i) {
-    if (str_equal(cheats->items[i].tag, tag, STR_CMP_FLAG_IGNORE_CASE) ||
-        str_equal(str_make(cheats->items[i].tag.data + 10, cheats->items[i].tag.len - 10), tag, STR_CMP_FLAG_IGNORE_CASE)) {
+    if (str_equal(cheats->items[i].tag, tag, STR_CMP_IGNORE_CASE) ||
+        str_equal(str_make(cheats->items[i].tag.data + 10, cheats->items[i].tag.len - 10), tag, STR_CMP_IGNORE_CASE)) {
       if (!cheats_give_item(cheats, &cheats->items[i], (int)CLAMP(count, 1, 99))) {
         LOG_ERROR("cheats: could not give %.*s (load a save first)", STR_ARG(tag));
       }
@@ -2822,7 +2825,7 @@ cheats_tick(mod_handle_t h, float delta)
       /* save valid state changes made outside arcade mode */
       if (memcmp(&cheats->jbox.saved_state, &state, sizeof(state)) != 0 && state.product_id.cmp_idx != 0 && !cheats->jbox.in_arcade_mode) {
 #if 0
-        tmp_arena_t tmp = scratch_begin(NULL);
+        temp_t tmp = temp_begin();
         {
           LOG_DEBUG("%llu: %s: jukebox state changed: repeat mode: %d -> %d, shuffle: %d -> %d, playback state: %d (%s) -> %d (%s), product id: %.*s -> %.*s",
                     globals.frame_counter,
@@ -2835,10 +2838,10 @@ cheats_tick(mod_handle_t h, float delta)
                     jbox_playback_state_to_str(cheats->jbox.saved_state.playback_state),
                     state.playback_state,
                     jbox_playback_state_to_str(state.playback_state),
-                    STR_ARG(unreal_fname_to_str(cheats->jbox.saved_state.product_id, tmp.arena)),
-                    STR_ARG(unreal_fname_to_str(state.product_id, tmp.arena)));
+                    STR_ARG(unreal_fname_to_str(cheats->jbox.saved_state.product_id, tmp.alloc)),
+                    STR_ARG(unreal_fname_to_str(state.product_id, tmp.alloc)));
         }
-        scratch_end(tmp);
+        temp_end(tmp);
 #endif
 
         cheats->jbox.saved_state = state;
@@ -2887,25 +2890,25 @@ cheats_tick(mod_handle_t h, float delta)
 static void
 cheats_move_old_settings(mod_manager_t *manager)
 {
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     str_t root = mod_cfg_string_as_str(&manager->cfg.root_mod_dir);
     if (!path_is_abs(root)) {
-      root = path_join(tmp.arena, manager->game_dir, root);
+      root = path_join(tmp.alloc, manager->game_dir, root);
     }
 
-    str_t old_dir = path_join(tmp.arena, root, STR_LIT("builtin.tweaks"));
-    str_t new_dir = path_join(tmp.arena, root, STR_LIT("builtin.cheats"));
+    str_t old_dir = path_join(tmp.alloc, root, STR_LIT("builtin.tweaks"));
+    str_t new_dir = path_join(tmp.alloc, root, STR_LIT("builtin.cheats"));
 
     if (dir_exists(old_dir) && !dir_exists(new_dir)) {
-      if (MoveFileW(str16_from_str(tmp.arena, old_dir).data, str16_from_str(tmp.arena, new_dir).data)) {
+      if (MoveFileW(str16_from_str(tmp.alloc, old_dir).data, str16_from_str(tmp.alloc, new_dir).data)) {
         LOG_INFO("cheats: settings moved from builtin.tweaks");
       } else {
         LOG_WARN("cheats: could not move builtin.tweaks to builtin.cheats (%lu)", GetLastError());
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 void
@@ -3009,7 +3012,7 @@ register_builtin_cheats(mod_manager_t *manager)
       .author      = STR_CLIT("akmubi"),
       .description = STR_CLIT("Cheats and quality-of-life changes"),
       .kind        = MOD_KIND_MOD,
-      .version     = MAKE_VERSION(0, 1, 0),
+      .version     = MAKE_MOD_VERSION(0, 1, 0),
     },
     .options      = options,
     .option_count = COUNTOF(options),

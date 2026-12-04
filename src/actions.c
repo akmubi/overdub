@@ -1,10 +1,11 @@
 #include "actions.h"
 
-#include "arena.h"
+#include "overdub/arena.h"
+#include "overdub/pool.h"
+
 #include "config.h"
 #include "globals.h"
 #include "log.h"
-#include "string_pool.h"
 
 static void actions_send_on_held(actions_t *registry, bool replay);
 static void actions_fire(actions_t *registry, uint64_t pressed_frame);
@@ -13,7 +14,7 @@ void
 actions_init(actions_t *registry, actions_replay_fn_t replay, actions_dispatch_fn_t dispatch, actions_can_hold_fn_t can_hold)
 {
   *registry = (actions_t){
-    .items        = ARENA_PUSH_ARRAY_ZERO(&globals.perm, action_t, CONFIG_ACTIONS_MAX),
+    .items        = ALLOCATOR_ALLOC_ARRAY_ZERO(globals.perm, action_t, CONFIG_ACTIONS_MAX),
     .replay       = replay,
     .dispatch     = dispatch,
     .can_hold     = can_hold,
@@ -52,9 +53,11 @@ actions_index_of(actions_t *registry, keybind_t *bind)
 static void
 actions_release_strings(action_t *a)
 {
-  string_pool_release(&globals.strings, a->id);
-  string_pool_release(&globals.strings, a->label);
-  string_pool_release(&globals.strings, a->source);
+  allocator_t alloc = pool_allocator(&globals.string_pool);
+
+  str_free(alloc, a->id);
+  str_free(alloc, a->label);
+  str_free(alloc, a->source);
 }
 
 static void
@@ -100,10 +103,12 @@ actions_register(actions_t *registry, str_t id, str_t label, str_t source, mod_h
 
   action_t *a = &registry->items[idx];
 
+  allocator_t alloc = pool_allocator(&globals.string_pool);
+
   *a = (action_t){
-    .id      = string_pool_push(&globals.strings, id),
-    .label   = string_pool_push(&globals.strings, label),
-    .source  = string_pool_push(&globals.strings, source),
+    .id      = str_copy(alloc, id),
+    .label   = str_copy(alloc, label),
+    .source  = str_copy(alloc, source),
     .owner   = owner,
     .bind    = bind,
     .on_fire = on_fire,

@@ -1,7 +1,8 @@
 #ifndef NK_FONT_RUNTIME_H
 #define NK_FONT_RUNTIME_H
 
-#include "arena.h"
+#include "overdub/allocator.h"
+
 #include "vendor_nuklear.h"
 
 #define NK_RUNTIME_FONT_CAPACITY 16
@@ -35,7 +36,7 @@ struct nk_runtime_fonts {
 
 bool
 nk_runtime_font_source_system(struct nk_runtime_font_source *source,
-                              arena_t                       *arena,
+                              allocator_t                    alloc,
                               const char                    *name,
                               enum nk_runtime_font_style     style);
 
@@ -48,7 +49,7 @@ nk_runtime_font_source_system_mapped(struct nk_runtime_font_source *source,
 /* sources[0] is required, the others are optional */
 bool
 nk_runtime_fonts_init(struct nk_runtime_fonts             *fonts,
-                      arena_t                             *permanent,
+                      allocator_t                          alloc,
                       const struct nk_runtime_font_source *sources,
                       int                                  source_count,
                       float                                size,

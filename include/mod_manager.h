@@ -1,16 +1,18 @@
 #ifndef MOD_MANAGER_H
 #define MOD_MANAGER_H
 
+#include "overdub/arena.h"
+#include "overdub/input.h"
+#include "overdub/mod.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
+#include "overdub/unreal.h"
+#include "overdub/ini.h"
+
+#include "config.h"
 #include "actions.h"
-#include "arena.h"
 #include "hook_chain.h"
-#include "ini.h"
-#include "input.h"
-#include "mod.h"
-#include "str.h"
-#include "types.h"
 #include "unreal.h"
-#include "version.h"
 
 #include "vendor_nuklear.h"
 
@@ -85,12 +87,12 @@ mod_spawn_context_kind_to_str(mod_spawn_context_kind_t kind)
 
 typedef struct mod_info_s mod_info_t;
 struct mod_info_s {
-  str_t      id;
-  str_t      name;
-  str_t      author;
-  str_t      description;
-  mod_kind_t kind;
-  version_t  version;
+  str_t         id;
+  str_t         name;
+  str_t         author;
+  str_t         description;
+  mod_kind_t    kind;
+  mod_version_t version;
 };
 
 typedef struct mod_dll_info_s mod_dll_info_t;
@@ -430,7 +432,8 @@ struct mod_pending_action_s {
 };
 
 struct mod_manager_s {
-  arena_t                 perm;
+  arena_t                 perm_arena;
+  allocator_t             perm;
   str_t                   game_dir;
   str_t                   config_path;
   mod_manager_mod_order_t mod_order;
@@ -594,7 +597,7 @@ mod_manager_cfg_get_string_len(mod_manager_t *manager, mod_cfg_handle_t h);
 uint64_t
 mod_manager_cfg_get_string_data(mod_manager_t *manager, mod_cfg_handle_t h, void *buf, uint64_t cap);
 str_t
-mod_cfg_get_string(mod_manager_t *manager, mod_cfg_handle_t h, arena_t *arena);
+mod_cfg_get_string(mod_manager_t *manager, mod_cfg_handle_t h, allocator_t alloc);
 keybind_t
 mod_manager_cfg_get_keybind(mod_manager_t *manager, mod_cfg_handle_t h);
 mod_color_t
@@ -644,7 +647,7 @@ mod_has_any_errors(mod_t *m);
 action_t *
 mod_keybind_find_conflict(mod_manager_t *manager, actions_t *registry, keybind_t candidate, keybind_t *exclude);
 str_list_t
-mod_keybind_issues(mod_manager_t *manager, actions_t *registry, mod_handle_t h, arena_t *arena);
+mod_keybind_issues(mod_manager_t *manager, actions_t *registry, mod_handle_t h, allocator_t alloc);
 bool
 mod_has_keybind_issues(mod_manager_t *manager, actions_t *registry, mod_handle_t h);
 

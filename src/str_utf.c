@@ -1,4 +1,4 @@
-#include "str.h"
+#include "overdub/str.h"
 
 #define BITMASK1  0x01
 #define BITMASK2  0x03
@@ -196,47 +196,77 @@ utf16_from_codepoint(uint16_t *out, uint32_t codepoint)
 }
 
 str_t
-str_from_str16(arena_t *arena, str16_t in)
+str_from_str16(allocator_t alloc, str16_t in)
 {
-  uint64_t  cap  = in.len * 3; // worst case UTF-8
-  uint8_t  *buf  = ARENA_PUSH_ARRAY(arena, uint8_t, cap+1);
+  if (!in.len || !in.data) {
+    return STR_NULL;
+  }
+
   uint16_t *ptr  = in.data;
   uint16_t *opl  = ptr + in.len;
   uint64_t  size = 0;
 
-  if (buf) {
+  while (ptr < opl) {
+    decoded_codepoint_t c = codepoint_from_utf16(ptr, (uint64_t)(opl - ptr));
+
+    uint8_t tmp[4];
+
+    size += utf8_from_codepoint(tmp, c.codepoint);
+    ptr  += c.advance;
+  }
+
+  str_t result = str_alloc(alloc, size);
+  if (result.data) {
+    ptr = in.data;
+
+    uint8_t *dst = result.data;
     while (ptr < opl) {
       decoded_codepoint_t c = codepoint_from_utf16(ptr, (uint64_t)(opl - ptr));
 
-      ptr  += c.advance;
-      size += utf8_from_codepoint(buf + size, c.codepoint);
+      dst += utf8_from_codepoint(dst, c.codepoint);
+      ptr += c.advance;
     }
-    buf[size] = 0;
-    arena_pop(arena, cap - size);
   }
 
-  return str_make(buf, size);
+  return result;
 }
 
 str16_t
-str16_from_str(arena_t *arena, str_t in)
+str16_from_str(allocator_t alloc, str_t in)
 {
-  uint64_t  cap  = in.len * 2; // worst case UTF-16
-  uint16_t *buf  = ARENA_PUSH_ARRAY(arena, uint16_t, cap + 1);
-  uint8_t  *ptr  = in.data;
-  uint8_t  *opl  = ptr + in.len;
-  uint64_t  size = 0;
-
-  if (buf) {
-    while (ptr < opl) {
-      decoded_codepoint_t c = codepoint_from_utf8(ptr, (uint64_t)(opl - ptr));
-
-      ptr  += c.advance;
-      size += utf16_from_codepoint(buf + size, c.codepoint);
-    }
-    buf[size] = 0;
-    arena_pop(arena, (cap - size) * sizeof(uint16_t));
+  if (!in.len || !in.data) {
+    return (str16_t){0};
   }
+
+  uint8_t *ptr  = in.data;
+  uint8_t *opl  = ptr + in.len;
+  uint64_t size = 0;
+
+  while (ptr < opl) {
+    decoded_codepoint_t c = codepoint_from_utf8(ptr, (uint64_t)(opl - ptr));
+
+    uint16_t tmp[2];
+
+    size += utf16_from_codepoint(tmp, c.codepoint);
+    ptr  += c.advance;
+  }
+
+  uint16_t *buf = ALLOCATOR_ALLOC_ARRAY(alloc, uint16_t, size + 1);
+  if (!buf) {
+    return (str16_t){0};
+  }
+
+  ptr = in.data;
+
+  uint16_t *dst = buf;
+  while (ptr < opl) {
+    decoded_codepoint_t c = codepoint_from_utf8(ptr, (uint64_t)(opl - ptr));
+
+    dst += utf16_from_codepoint(dst, c.codepoint);
+    ptr += c.advance;
+  }
+
+  buf[size] = 0;
 
   return str16_make(buf, size);
 }
@@ -279,3 +309,4 @@ str16_write_utf8(uint8_t *buf, uint64_t max_len, str16_t in)
 
   return len;
 }
+

@@ -1,8 +1,9 @@
 #ifndef UI_MANAGER_H
 #define UI_MANAGER_H
 
+#include "overdub/input.h"
+
 #include "actions.h"
-#include "input.h"
 #include "mod_manager.h"
 #include "ui_console.h"
 #include "ui_keybind_capture.h"
@@ -44,7 +45,7 @@ struct ui_manager_s {
 };
 
 void
-ui_manager_preinit(ui_manager_t *manager, mod_manager_t *mod_manager, arena_t *arena);
+ui_manager_preinit(ui_manager_t *manager, mod_manager_t *mod_manager, allocator_t alloc);
 void
 ui_manager_register_actions(ui_manager_t *manager, actions_t *registry);
 void
@@ -91,3 +92,4 @@ bool
 ui_manager_should_show_cursor(ui_manager_t *manager);
 
 #endif /* UI_MANAGER_H */
+

@@ -1,8 +1,8 @@
 #ifndef LUA_RUNTIME_H
 #define LUA_RUNTIME_H
 
-#include "str.h"
-#include "types.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
 
 typedef struct lua_State lua_State;
 

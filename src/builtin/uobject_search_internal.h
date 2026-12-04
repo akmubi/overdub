@@ -1,8 +1,9 @@
 #ifndef BUILTIN_UOBJECT_SEARCH_INTERNAL_H
 #define BUILTIN_UOBJECT_SEARCH_INTERNAL_H
 
+#include "overdub/pool.h"
+
 #include "mod_manager.h"
-#include "string_pool.h"
 #include "ui_nuklear.h"
 
 #include "common.h"
@@ -16,14 +17,14 @@ typedef struct disassember_ctx_s disassember_ctx_t;
 struct disassember_ctx_s {
   ustruct_script_t script;
   uint32_t         pos;
-  arena_t         *arena;
+  allocator_t      alloc;
   str_list_t       list;
   int32_t          depth;
   bool             failed;
   char             error_msg[1024];
 };
 str_list_t
-unreal_disassemble_structure(ustruct_t *s, arena_t *arena);
+unreal_disassemble_structure(ustruct_t *s, allocator_t alloc);
 
 typedef struct slot_list_s slot_list_t;
 struct slot_list_s {
@@ -195,8 +196,8 @@ struct detail_tab_s {
   detail_tab_t *next;
   detail_tab_t *prev;
 
-  arena_t *info_arena;
-  arena_t *value_arena;
+  allocator_t info_alloc;
+  allocator_t value_alloc;
 
   record_t *record;
   bool      pinned;
@@ -274,8 +275,8 @@ struct tool_cache_s {
   uint32_t build_total;
   uint64_t generation;
 
-  string_pool_t strings;
-  uworld_t     *world;
+  pool_t    strings;
+  uworld_t *world;
 
   slot_list_t     live_slots;
   pending_queue_t pending_slots;
@@ -298,12 +299,12 @@ bool
 build_in_progress(search_tool_t *tool);
 
 bool
-slot_list_init(arena_t *arena, slot_list_t *list, uint32_t cap);
+slot_list_init(allocator_t alloc, slot_list_t *list, uint32_t cap);
 void
 slot_list_reset(slot_list_t *list);
 
 bool
-pending_queue_init(arena_t *arena, pending_queue_t *list, uint32_t cap);
+pending_queue_init(allocator_t alloc, pending_queue_t *list, uint32_t cap);
 bool
 push_back_pending(pending_queue_t *queue, uint32_t slot);
 bool
@@ -443,7 +444,7 @@ struct tool_cfg_s {
 };
 
 struct search_tool_s {
-  arena_t             *perm;
+  allocator_t          perm;
   tool_cache_t         cache;
   tool_search_t        search;
   tool_ui_t            ui;

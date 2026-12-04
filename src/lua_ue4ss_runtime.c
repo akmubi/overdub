@@ -1,15 +1,15 @@
 #include "lua_ue4ss_runtime.h"
 
+#include "overdub/file.h"
+#include "overdub/types.h"
+
 #include "config.h"
-#include "file.h"
 #include "globals.h"
 #include "log.h"
 #include "lua_runtime.h"
 #include "lua_ue4ss.h"
 #include "lua_unreal_prop.h"
 #include "mod_manager.h"
-#include "scratch.h"
-#include "types.h"
 
 #include <windows.h>
 
@@ -217,7 +217,7 @@ lua_ue4ss_worker_init_runtime(lua_ue4ss_worker_t *worker)
   };
 
   runtime->perm = arena_new_dynamic(CONFIG_LUA_UE4SS_ARENA_RESERVE_SIZE, CONFIG_LUA_UE4SS_ARENA_COMMIT_SIZE);
-  if (!lua_ue4ss_context_init(&runtime->api, &runtime->perm, &runtime->lua)) {
+  if (!lua_ue4ss_context_init(&runtime->api, arena_allocator(&runtime->perm), &runtime->lua)) {
     lua_ue4ss_worker_set_error(worker, STR_LIT("failed to allocate UE4SS runtime structures"));
     return false;
   }
@@ -258,7 +258,7 @@ lua_ue4ss_worker_main(void *user)
   if (!initialized) {
     InterlockedExchange(&worker->status, LUA_UE4SS_WORKER_FAILED);
     SetEvent(worker->ready_event);
-    scratch_destroy();
+    temp_destroy();
     return 0;
   }
 
@@ -282,7 +282,7 @@ lua_ue4ss_worker_main(void *user)
   }
 
   InterlockedExchange(&worker->status, LUA_UE4SS_WORKER_STOPPED);
-  scratch_destroy();
+  temp_destroy();
   return 0;
 }
 
@@ -617,3 +617,4 @@ lua_ue4ss_runtime_snapshot_commands(mod_t *mod, str_t *names, int capacity)
   lua_ue4ss_state_leave(mod);
   return count;
 }
+

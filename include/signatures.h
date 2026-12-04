@@ -1,8 +1,8 @@
 #ifndef SIGNATURES_H
 #define SIGNATURES_H
 
-#include "types.h"
-#include "unreal.h"
+#include "overdub/types.h"
+#include "overdub/unreal.h"
 
 /* decleare normal and hooked unreal function signatures */
 
@@ -27,3 +27,4 @@ void
 enable_input_hooks(void);
 
 #endif /* SIGNATURES_H */
+

@@ -1,8 +1,8 @@
 #ifndef LOG_H
 #define LOG_H
 
-#include "str.h"
-#include "types.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
 
 #define LOG_ERROR(...) log_emit(LOG_LEVEL_ERROR, LOG_SINK_DEFAULT, __VA_ARGS__)
 #define LOG_WARN(...)  log_emit(LOG_LEVEL_WARN, LOG_SINK_DEFAULT, __VA_ARGS__)
@@ -63,6 +63,8 @@ void
 log_emit(log_level_t level, log_sink_flags_t sinks, const char *fmt, ...) ATTR_FORMAT(3, 4);
 void
 log_emitv(log_level_t level, log_sink_flags_t sinks, const char *fmt, va_list ap);
+void
+log_emits(log_level_t level, log_sink_flags_t sinks, str_t msg);
 
 typedef struct log_message_s log_message_t;
 struct log_message_s {
@@ -96,3 +98,4 @@ void
 log_deinit(void);
 
 #endif /* LOG_H */
+

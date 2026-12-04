@@ -318,3 +318,4 @@ hook_chain_remove(hook_chain_handle_t *handle)
   LeaveCriticalSection(&g_hook_chain_lock);
   return result;
 }
+

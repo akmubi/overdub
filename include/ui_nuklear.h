@@ -1,7 +1,8 @@
 #ifndef UI_NUKLEAR_H
 #define UI_NUKLEAR_H
 
-#include "str.h"
+#include "overdub/str.h"
+
 #include "ui_keybind_capture.h"
 #include "vendor_nuklear.h"
 

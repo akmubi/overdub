@@ -1,4 +1,5 @@
-#include "path.h"
+#include "overdub/types.h"
+#include "overdub/path.h"
 
 #include <windows.h>
 
@@ -6,7 +7,7 @@ str_t
 path_base(str_t path)
 {
   uint64_t last_slash_idx = 0;
-  if (str_rfind(path, STR_LIT("/"), STR_CMP_FLAG_IGNORE_SLASHES, &last_slash_idx)) {
+  if (str_rfind(path, STR_LIT("/"), STR_CMP_IGNORE_SLASHES, &last_slash_idx)) {
     path = str_slice(path, last_slash_idx + 1, path.len);
   }
   return path;
@@ -16,7 +17,7 @@ str_t
 path_dir(str_t path)
 {
   uint64_t last_slash_idx = 0;
-  str_rfind(path, STR_LIT("/"), STR_CMP_FLAG_IGNORE_SLASHES, &last_slash_idx);
+  str_rfind(path, STR_LIT("/"), STR_CMP_IGNORE_SLASHES, &last_slash_idx);
   return str_slice(path, 0, last_slash_idx);
 }
 
@@ -38,7 +39,7 @@ str_t
 path_trim_ext(str_t path)
 {
   uint64_t idx = 0;
-  if (str_rfind_any(path, STR_LIT("./"), STR_CMP_FLAG_IGNORE_SLASHES, &idx) && path.data[idx] == '.') {
+  if (str_rfind_any(path, STR_LIT("./"), STR_CMP_IGNORE_SLASHES, &idx) && path.data[idx] == '.') {
     path = str_slice(path, 0, idx);
   }
   return path;
@@ -94,7 +95,7 @@ path_equal(str_t a, str_t b)
 {
   a = path_trim_trailing_seps(a);
   b = path_trim_trailing_seps(b);
-  return str_equal(a, b, STR_CMP_FLAG_IGNORE_CASE|STR_CMP_FLAG_IGNORE_SLASHES);
+  return str_equal(a, b, STR_CMP_IGNORE_CASE|STR_CMP_IGNORE_SLASHES);
 }
 
 bool
@@ -111,7 +112,7 @@ path_has_prefix(str_t path, str_t prefix)
     return false;
   }
 
-  if (!str_has_prefix(path, prefix, STR_CMP_FLAG_IGNORE_CASE|STR_CMP_FLAG_IGNORE_SLASHES)) {
+  if (!str_has_prefix(path, prefix, STR_CMP_IGNORE_CASE|STR_CMP_IGNORE_SLASHES)) {
     return false;
   }
 
@@ -157,14 +158,14 @@ path_make_relative(str_t path, str_t base, str_t *out)
 }
 
 str_t
-path_push_relative(arena_t *arena, str_t path, str_t base)
+path_push_relative(allocator_t a, str_t path, str_t base)
 {
   str_t rel = STR_NULL;
   if (!path_make_relative(path, base, &rel)) {
     return STR_NULL;
   }
 
-  rel = str_push_copy(arena, rel);
+  rel = str_copy(a, rel);
   return path_replace_slashes_inplace(rel, '/');
 }
 
@@ -172,7 +173,7 @@ bool
 path_is_abs(str_t path)
 {
   // /mnt/c/Users/user/AppData
-  if (str_has_prefix(path, STR_LIT("/"), STR_CMP_FLAG_IGNORE_SLASHES)) {
+  if (str_has_prefix(path, STR_LIT("/"), STR_CMP_IGNORE_SLASHES)) {
     return true;
   }
 
@@ -185,18 +186,18 @@ path_is_abs(str_t path)
 }
 
 str_list_t
-path_push_parts(arena_t *arena, str_t path)
+path_push_parts(allocator_t a, str_t path)
 {
   str_t splits[] = {
     STR_LIT("/"),
     STR_LIT("\\"),
   };
 
-  return str_split(arena, path, COUNTOF(splits), splits);
+  return str_split(a, path, COUNTOF(splits), splits);
 }
 
 str_t
-path_module_dir(arena_t *perm)
+path_module_dir(allocator_t a)
 {
   wchar_t buf[MAX_PATH + 1] = {0};
   HMODULE h_mod              = NULL;
@@ -212,35 +213,35 @@ path_module_dir(arena_t *perm)
   }
 
   str16_t full_path16 = str16_make((uint16_t *)buf, (uint64_t)len);
-  str_t   full_path   = str_from_str16(perm, full_path16);
+  str_t   full_path   = str_from_str16(a, full_path16);
   return path_dir(full_path);
 }
 
 str_t
-path_join(arena_t *arena, str_t a, str_t b)
+path_join(allocator_t a, str_t head, str_t tail)
 {
   str_t result = {0};
-  if (str_is_empty(a)) {
-    result = str_push_copy(arena, b);
-  } else if (str_is_empty(b)) {
-    result = str_push_copy(arena, a);
+  if (str_is_empty(head)) {
+    result = str_copy(a, tail);
+  } else if (str_is_empty(tail)) {
+    result = str_copy(a, head);
   } else {
     str_t sep = STR_LIT("/");
 
-    if (str_has_suffix(a, sep, STR_CMP_FLAG_IGNORE_SLASHES)) {
-      a = str_slice(a, 0, a.len - 1);
+    if (str_has_suffix(head, sep, STR_CMP_IGNORE_SLASHES)) {
+      head = str_slice(head, 0, head.len - 1);
     }
 
-    if (str_has_prefix(b, sep, STR_CMP_FLAG_IGNORE_SLASHES)) {
-      b = str_slice(b, 1, b.len);
+    if (str_has_prefix(tail, sep, STR_CMP_IGNORE_SLASHES)) {
+      tail = str_slice(tail, 1, tail.len);
     }
 
-    uint64_t len = a.len + sep.len + b.len;
-    uint8_t *buf = ARENA_PUSH_ARRAY(arena, uint8_t, len);
+    uint64_t len = head.len + sep.len + tail.len;
+    uint8_t *buf = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, len);
     if (buf) {
-      mem_copy(buf + 0,               a.data,   a.len);
-      mem_copy(buf + a.len,           sep.data, sep.len);
-      mem_copy(buf + a.len + sep.len, b.data,   b.len);
+      mem_copy(buf + 0,                  head.data, head.len);
+      mem_copy(buf + head.len,           sep.data,  sep.len);
+      mem_copy(buf + head.len + sep.len, tail.data, tail.len);
       result = str_make(buf, len);
     }
   }
@@ -248,3 +249,4 @@ path_join(arena_t *arena, str_t a, str_t b)
   // normalize
   return path_replace_slashes_inplace(result, '/');
 }
+

@@ -1,10 +1,10 @@
 #include "game_input.h"
 
+#include "overdub/str.h"
+#include "overdub/unreal.h"
+#include "overdub/arena.h"
+
 #include "log.h"
-#include "scratch.h"
-#include "str.h"
-#include "unreal.h"
-#include "unreal_prop.h"
 
 static const str_t g_waiting_actions[] = {
   STR_CLIT("GameOption"),
@@ -70,18 +70,18 @@ game_input_resolve(void)
 static void
 game_input_log_waiting(void)
 {
-  tmp_arena_t tmp     = scratch_begin(NULL);
-  str_list_t  waiting = {0};
+  temp_t     tmp     = temp_begin();
+  str_list_t waiting = {0};
 
   for (input_key_kind_t key = INPUT_KEY_GAMEPAD_FACE_BOTTOM; key <= INPUT_KEY_GAMEPAD_DPAD_RIGHT; ++key) {
     if (game_input_key_can_wait(key)) {
-      str_list_push(tmp.arena, &waiting, input_key_to_str(key));
+      str_list_push_str(tmp.alloc, &waiting, input_key_to_str(key));
     }
   }
 
-  str_t list = str_list_join(tmp.arena, waiting, STR_LIT(""), STR_LIT(", "), STR_LIT(""));
+  str_t list = str_list_join(tmp.alloc, waiting, STR_LIT(""), STR_LIT(", "), STR_LIT(""));
   LOG_INFO("game input: these buttons may wait for a combo, the others reach the game at once: %.*s", STR_ARG(list));
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static bool
@@ -113,7 +113,7 @@ game_input_key_can_wait(input_key_kind_t key)
   int32_t count   = unreal_array_num(array, g_game_input.mappings);
   bool    waiting = true;
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     for (int32_t i = 0; i < count && waiting; ++i) {
       uint8_t *mapping = unreal_array_get(array, g_game_input.mappings, i);
@@ -122,10 +122,10 @@ game_input_key_can_wait(input_key_kind_t key)
         continue;
       }
 
-      waiting = game_input_action_can_wait(unreal_fname_to_str(*(fname_t *)(mapping + g_game_input.action_offset), tmp.arena));
+      waiting = game_input_action_can_wait(unreal_fname_to_str(*(fname_t *)(mapping + g_game_input.action_offset), tmp.alloc));
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return waiting;
 }
@@ -137,3 +137,4 @@ game_input_init(void)
     game_input_log_waiting();
   }
 }
+

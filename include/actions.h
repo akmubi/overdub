@@ -1,10 +1,10 @@
 #ifndef ACTIONS_H
 #define ACTIONS_H
 
-#include "input.h"
-#include "mod.h"
-#include "str.h"
-#include "types.h"
+#include "overdub/types.h"
+#include "overdub/input.h"
+#include "overdub/mod.h"
+#include "overdub/str.h"
 
 MOD_EXTERN_C_BEGIN
 

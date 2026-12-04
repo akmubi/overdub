@@ -1,6 +1,6 @@
 #include "nk_font_runtime.h"
 
-#include "file.h"
+#include "overdub/file.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -8,7 +8,7 @@
 
 bool
 nk_runtime_font_source_system(struct nk_runtime_font_source *source,
-                              arena_t                       *arena,
+                              allocator_t                    alloc,
                               const char                    *name,
                               enum nk_runtime_font_style     style)
 {
@@ -19,7 +19,7 @@ nk_runtime_font_source_system(struct nk_runtime_font_source *source,
   }
 
   len += snprintf(path + len, COUNTOF(path) - len, "\\Fonts\\%s", name);
-  str_t ttf = file_read_all(str_make(path, len), arena);
+  str_t ttf = file_read_all(str_make(path, len), alloc);
   if (!ttf.len) {
     return false;
   }
@@ -70,7 +70,7 @@ nk_runtime_font_source_system_mapped(struct nk_runtime_font_source *source,
 
 bool
 nk_runtime_fonts_init(struct nk_runtime_fonts             *fonts,
-                      arena_t                             *perm,
+                      allocator_t                          alloc,
                       const struct nk_runtime_font_source *sources,
                       int                                  source_count,
                       float                                size,
@@ -82,7 +82,7 @@ nk_runtime_fonts_init(struct nk_runtime_fonts             *fonts,
   NK_ASSERT(sources[0].style == NK_RUNTIME_FONT_REGULAR);
 
   nk_size bytes  = nk_glyph_atlas_memory_size(width, height, max_glyphs);
-  void   *memory = arena_push_aligned(perm, bytes, 16);
+  void   *memory = allocator_alloc(alloc, bytes, 16);
 
   if (!memory || !nk_glyph_atlas_init(&fonts->atlas, memory, bytes, width, height, max_glyphs)) {
     return false;
@@ -116,3 +116,4 @@ nk_runtime_font(struct nk_runtime_fonts *fonts, enum nk_runtime_font_style style
   }
   return NULL;
 }
+

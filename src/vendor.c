@@ -1,4 +1,4 @@
-#include "types.h"
+#include "overdub/types.h"
 
 #if COMPILER_MSVC
 #  pragma warning(push, 0)
@@ -20,6 +20,8 @@
 #define NK_PROFILE_SCOPE_BEGIN(NAME, SCOPE) PROF_SCOPE_BEGIN(NAME, SCOPE)
 #define NK_PROFILE_SCOPE_END(SCOPE)         PROF_SCOPE_END(SCOPE)
 #define NK_API                              extern MOD_API
+#define NK_ASSERT                           ASSERT
+#define NK_MASSERT                          MASSERT
 #include "nuklear/src/nuklear.c"
 
 #if COMPILER_MSVC

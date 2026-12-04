@@ -1,15 +1,15 @@
 #ifndef LUA_OVERDUB_H
 #define LUA_OVERDUB_H
 
-#include "str.h"
-#include "types.h"
+#include "overdub/types.h"
+#include "overdub/str.h"
 
 typedef struct lua_State lua_State;
 
 typedef struct lua_overdub_command_context_s lua_overdub_command_context_t;
 typedef struct lua_overdub_context_s lua_overdub_context_t;
 struct lua_overdub_context_s {
-  arena_t                       *arena;
+  allocator_t                    alloc;
   str_t                          mod_id;
   str_t                          mod_name;
   str_t                          game_dir;

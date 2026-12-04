@@ -1,9 +1,9 @@
 #ifndef LUA_OVERDUB_RUNTIME_H
 #define LUA_OVERDUB_RUNTIME_H
 
-#include "input.h"
-#include "str.h"
-#include "unreal.h"
+#include "overdub/input.h"
+#include "overdub/str.h"
+#include "overdub/unreal.h"
 
 typedef struct mod_s         mod_t;
 typedef struct mod_manager_s mod_manager_t;
@@ -46,3 +46,4 @@ bool
 lua_overdub_runtime_has_draw_config(mod_t *mod);
 
 #endif /* LUA_OVERDUB_RUNTIME_H */
+

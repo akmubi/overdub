@@ -1,10 +1,11 @@
-#include "str.h"
-#include "arena.h"
+#include "overdub/str.h"
+#include "overdub/allocator.h"
+#include "overdub/arena.h"
 
 #include "vendor_stb.h"
 
 uint64_t
-calc_cstr_len(const char *s)
+str_calc_cstr_len(const char *s)
 {
   if (!s) {
     return 0;
@@ -19,7 +20,7 @@ calc_cstr_len(const char *s)
 }
 
 uint64_t
-calc_cstr_len_with_cap(const char *s, uint64_t cap)
+str_calc_cstr_len_with_cap(const char *s, uint64_t cap)
 {
   if (!s || cap == 0) {
     return 0;
@@ -35,7 +36,7 @@ calc_cstr_len_with_cap(const char *s, uint64_t cap)
 }
 
 uint64_t
-calc_wstr_len(const wchar_t *s)
+str_calc_wstr_len(const wchar_t *s)
 {
   if (!s) {
     return 0;
@@ -50,7 +51,7 @@ calc_wstr_len(const wchar_t *s)
 }
 
 uint64_t
-calc_wstr_len_with_cap(const wchar_t *s, uint64_t cap)
+str_calc_wstr_len_with_cap(const wchar_t *s, uint64_t cap)
 {
   if (!s || cap == 0) {
     return 0;
@@ -83,7 +84,7 @@ str_t
 str_from_cstr(const char *cstr)
 {
   str_t    result = {0};
-  uint64_t len    = calc_cstr_len(cstr);
+  uint64_t len    = str_calc_cstr_len(cstr);
   if (len > 0) {
     result = (str_t){
       .data = (uint8_t *)cstr,
@@ -97,7 +98,7 @@ str_t
 str_from_cstr_with_cap(const char *cstr, uint64_t cap)
 {
   str_t    result = {0};
-  uint64_t len    = calc_cstr_len_with_cap(cstr, cap);
+  uint64_t len    = str_calc_cstr_len_with_cap(cstr, cap);
   if (len > 0) {
     result = (str_t){
       .data = (uint8_t *)cstr,
@@ -124,7 +125,7 @@ str16_t
 str16_from_wstr(const wchar_t *wstr)
 {
   str16_t  result = {0};
-  uint64_t len    = calc_wstr_len(wstr);
+  uint64_t len    = str_calc_wstr_len(wstr);
   if (len > 0) {
     result = (str16_t){
       .data = (uint16_t *)wstr,
@@ -138,7 +139,7 @@ str16_t
 str16_from_wstr_with_cap(const wchar_t *wstr, uint64_t cap)
 {
   str16_t  result = {0};
-  uint64_t len    = calc_wstr_len_with_cap(wstr, cap);
+  uint64_t len    = str_calc_wstr_len_with_cap(wstr, cap);
   if (len > 0) {
     result = (str16_t){
       .data = (uint16_t *)wstr,
@@ -173,22 +174,6 @@ str_slice(str_t str, uint64_t start_idx, uint64_t end_idx)
   return str;
 }
 
-static int
-ascii_compare(uint8_t a, uint8_t b, str_cmp_flags_t flags)
-{
-  if (flags & STR_CMP_FLAG_IGNORE_SLASHES) {
-    a = ascii_to_forward_slash(a);
-    b = ascii_to_forward_slash(b);
-  }
-
-  if (flags & STR_CMP_FLAG_IGNORE_CASE) {
-    a = ascii_to_lower(a);
-    b = ascii_to_lower(b);
-  }
-
-  return (int)a - (int)b;
-}
-
 bool
 str_has_prefix(str_t s, str_t prefix, str_cmp_flags_t flags)
 {
@@ -200,7 +185,7 @@ str_has_prefix(str_t s, str_t prefix, str_cmp_flags_t flags)
     uint8_t ca = s.data[i];
     uint8_t cb = prefix.data[i];
 
-    if (!ascii_equal(ca, cb, flags)) {
+    if (ascii_compare(ca, cb, flags) != 0) {
       return false;
     }
   }
@@ -220,7 +205,7 @@ str_has_suffix(str_t s, str_t suffix, str_cmp_flags_t flags)
     uint8_t ca = s.data[offset + i];
     uint8_t cb = suffix.data[i];
 
-    if (!ascii_equal(ca, cb, flags)) {
+    if (ascii_compare(ca, cb, flags) != 0) {
       return false;
     }
   }
@@ -263,7 +248,7 @@ str_equal(str_t a, str_t b, str_cmp_flags_t flags)
     uint8_t ca = a.data[i];
     uint8_t cb = b.data[i];
 
-    if (!ascii_equal(ca, cb, flags)) {
+    if (ascii_compare(ca, cb, flags) != 0) {
       return false;
     }
   }
@@ -274,7 +259,7 @@ str_equal(str_t a, str_t b, str_cmp_flags_t flags)
 bool
 str_equal_icase(str_t a, str_t b)
 {
-  return str_equal(a, b, STR_CMP_FLAG_IGNORE_CASE);
+  return str_equal(a, b, STR_CMP_IGNORE_CASE);
 }
 
 bool
@@ -345,7 +330,7 @@ str_find_any(str_t s, str_t charset, str_cmp_flags_t flags, uint64_t *idx)
 
   for (uint64_t i = 0; i < s.len; ++i) {
     for (uint64_t j = 0; j < charset.len; ++j) {
-      if (ascii_equal(s.data[i], charset.data[j], flags)) {
+      if (ascii_compare(s.data[i], charset.data[j], flags) == 0) {
         if (idx) {
           *idx = i;
         }
@@ -368,7 +353,7 @@ str_rfind_any(str_t s, str_t charset, str_cmp_flags_t flags, uint64_t *idx)
 
   for (uint64_t i = 0; i < s.len; ++i) {
     for (uint64_t j = 0; j < charset.len; ++j) {
-      if (ascii_equal(s.data[s.len - i - 1], charset.data[j], flags)) {
+      if (ascii_compare(s.data[s.len - i - 1], charset.data[j], flags) == 0) {
         if (idx) {
           *idx = s.len - i - 1;
         }
@@ -383,7 +368,7 @@ bool
 str_has_char(str_t s, char c, str_cmp_flags_t flags)
 {
   for (uint64_t i = 0; i < s.len; ++i) {
-    if (ascii_equal(s.data[i], c, flags)) {
+    if (ascii_compare(s.data[i], c, flags) == 0) {
       return true;
     }
   }
@@ -391,18 +376,11 @@ str_has_char(str_t s, char c, str_cmp_flags_t flags)
 }
 
 str_t
-str_push_copy(arena_t *arena, str_t str)
+str_copy(allocator_t a, str_t src)
 {
-  str_t result = {
-    .len  = str.len,
-    .data = ARENA_PUSH_ARRAY(arena, uint8_t, str.len + 1),
-  };
-
-  if (result.data) {
-    if (result.len > 0) {
-      mem_copy(result.data, str.data, str.len);
-    }
-    result.data[result.len] = '\0';
+  str_t result = str_alloc(a, src.len);
+  if (result.data && src.len > 0) {
+    mem_copy(result.data, src.data, src.len);
   }
   return result;
 }
@@ -436,7 +414,7 @@ str_write_fmt(void *buf, uint64_t cap, const char *fmt, ...)
 }
 
 str_t
-str_push_vfmt(arena_t *arena, const char *fmt, va_list args)
+str_vfmt(allocator_t a, const char *fmt, va_list args)
 {
   va_list args2;
   va_copy(args2, args);
@@ -449,7 +427,7 @@ str_push_vfmt(arena_t *arena, const char *fmt, va_list args)
 
   str_t result = {
     .len  = (uint64_t)needed,
-    .data = ARENA_PUSH_ARRAY(arena, uint8_t, needed + 1),
+    .data = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, needed + 1),
   };
 
   if (result.data) {
@@ -462,20 +440,20 @@ str_push_vfmt(arena_t *arena, const char *fmt, va_list args)
 }
 
 str_t
-str_push_fmt(arena_t *arena, const char *fmt, ...)
+str_fmt(allocator_t a, const char *fmt, ...)
 {
   va_list args;
   va_start(args, fmt);
-  str_t result = str_push_vfmt(arena, fmt, args);
+  str_t result = str_vfmt(a, fmt, args);
   va_end(args);
   return result;
 }
 
 str_t
-str_push_fill_byte(arena_t *arena, uint64_t size, uint8_t byte)
+str_fill_byte(allocator_t a, uint64_t size, uint8_t byte)
 {
   str_t result = {
-    .data = ARENA_PUSH_ARRAY(arena, uint8_t, size + 1),
+    .data = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, size + 1),
     .len  = size,
   };
 
@@ -489,23 +467,48 @@ str_push_fill_byte(arena_t *arena, uint64_t size, uint8_t byte)
 }
 
 str_t
-str_push_hex(arena_t *arena, void *data, uint64_t size)
+str_concat(allocator_t a, str_t head, str_t tail)
 {
-  uint64_t hex_size = size * 2;
+  uint64_t len    = head.len + tail.len;
+  str_t    result = {
+    .data = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, len + 1),
+    .len  = len,
+  };
+
+  if (result.data) {
+    if (result.len > 0) {
+      mem_copy(result.data + 0,        head.data, head.len);
+      mem_copy(result.data + head.len, tail.data, tail.len);
+    }
+    result.data[result.len] = '\0';
+  }
+
+  return result;
+}
+
+str_t
+str_hex(allocator_t a, void *data, uint64_t size, str_t delim)
+{
+  uint64_t hex_size = (size >= 2) ? (size * 2 + (size - 1) * delim.len): (size * 2);
   str_t    result   = {
-    .data = ARENA_PUSH_ARRAY(arena, uint8_t, hex_size + 1),
+    .data = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, hex_size + 1),
     .len  = hex_size,
   };
 
   if (result.data) {
     if (result.len > 0) {
       uint8_t *buf = (uint8_t *)data;
-      for (uint64_t i = 0; i < size; ++i) {
+      for (uint64_t i = 0, offset = 0; i < size; ++i) {
         uint8_t lo = (buf[i] >> 0) & 0x0F;
         uint8_t hi = (buf[i] >> 4) & 0x0F;
 
-        result.data[2 * i + 0] = nibble_to_hex(hi);
-        result.data[2 * i + 1] = nibble_to_hex(lo);
+        result.data[offset++] = nibble_to_hex(hi);
+        result.data[offset++] = nibble_to_hex(lo);
+
+        if (i > 0 && delim.len > 0) {
+          mem_copy(&result.data[offset], delim.data, delim.len);
+          offset += delim.len;
+        }
       }
     }
 
@@ -515,31 +518,81 @@ str_push_hex(arena_t *arena, void *data, uint64_t size)
 }
 
 str_t
-str_push_concat(arena_t *arena, str_t a, str_t b)
+str_alloc(allocator_t a, uint64_t len)
 {
-  uint64_t len    = a.len + b.len;
-  str_t    result = {
-    .data = ARENA_PUSH_ARRAY(arena, uint8_t, len + 1),
-    .len  = len,
-  };
-
-  if (result.data) {
-    if (result.len > 0) {
-      mem_copy(result.data + 0, a.data, a.len);
-      mem_copy(result.data + a.len, b.data, b.len);
-    }
-    result.data[result.len] = '\0';
+  if (len == UINT64_MAX) {
+    return STR_NULL;
   }
 
-  return result;
+  uint8_t *data = allocator_alloc(a, len + 1, 1);
+  if (!data) {
+    return STR_NULL;
+  }
+
+  data[len] = '\0';
+  return str_make(data, len);
+}
+
+str_t
+str_resize(allocator_t a, str_t str, uint64_t new_len)
+{
+  if (new_len == UINT64_MAX) {
+    return STR_NULL;
+  }
+
+  if (!str.data) {
+    return str_alloc(a, new_len);
+  }
+
+  if (str.len == UINT64_MAX) {
+    return STR_NULL;
+  }
+
+  uint8_t *data = allocator_resize(a, str.data, str.len + 1, new_len + 1, 1);
+  if (!data) {
+    return STR_NULL;
+  }
+
+  data[new_len] = '\0';
+  return str_make(data, new_len);
+}
+
+void
+str_free(allocator_t a, str_t str)
+{
+  if (str.data && str.len != UINT64_MAX) {
+    allocator_free(a, str.data, str.len + 1, 1);
+  }
+}
+
+bool
+str_replace(allocator_t a, str_t *dst, str_t src)
+{
+  if (!dst) {
+    return false;
+  }
+
+  str_t result = str_alloc(a, src.len);
+  if (!result.data) {
+    return false;
+  }
+
+  if (src.len > 0) {
+    mem_copy(result.data, src.data, src.len);
+  }
+
+  str_free(a, *dst);
+  *dst = result;
+
+  return true;
 }
 
 str_list_t
-str_list_copy(arena_t *arena, str_list_t src)
+str_list_copy(allocator_t a, str_list_t src)
 {
   str_list_t dst = {0};
   for (str_node_t *node = src.first; node; node = node->next) {
-    str_list_push_copy(arena, &dst, node->str);
+    str_list_push_str_copy(a, &dst, node->str);
   }
   return dst;
 }
@@ -561,9 +614,9 @@ str_list_push_node_front(str_list_t *list, str_node_t *node)
 }
 
 void
-str_list_push(arena_t *arena, str_list_t *list, str_t str)
+str_list_push_str(allocator_t a, str_list_t *list, str_t str)
 {
-  str_node_t *node = ARENA_PUSH_ARRAY_ZERO(arena, str_node_t, 1);
+  str_node_t *node = ALLOCATOR_ALLOC_ARRAY_ZERO(a, str_node_t, 1);
   if (node) {
     node->str = str;
     str_list_push_node(list, node);
@@ -571,25 +624,25 @@ str_list_push(arena_t *arena, str_list_t *list, str_t str)
 }
 
 void
-str_list_push_copy(arena_t *arena, str_list_t *list, str_t str)
+str_list_push_str_copy(allocator_t a, str_list_t *list, str_t str)
 {
-  str_list_push(arena, list, str_push_copy(arena, str));
+  str_list_push_str(a, list, str_copy(a, str));
 }
 
 void
-str_list_push_fmt(arena_t *arena, str_list_t *list, const char *fmt, ...)
+str_list_push_str_fmt(allocator_t a, str_list_t *list, const char *fmt, ...)
 {
   va_list args;
   va_start(args, fmt);
-  str_t s = str_push_vfmt(arena, fmt, args);
+  str_t s = str_vfmt(a, fmt, args);
   va_end(args);
-  str_list_push(arena, list, s);
+  str_list_push_str(a, list, s);
 }
 
 void
-str_list_push_front(arena_t *arena, str_list_t *list, str_t str)
+str_list_push_str_front(allocator_t a, str_list_t *list, str_t str)
 {
-  str_node_t *node = ARENA_PUSH_ARRAY_ZERO(arena, str_node_t, 1);
+  str_node_t *node = ALLOCATOR_ALLOC_ARRAY_ZERO(a, str_node_t, 1);
   if (node) {
     node->str = str;
     str_list_push_node_front(list, node);
@@ -597,13 +650,13 @@ str_list_push_front(arena_t *arena, str_list_t *list, str_t str)
 }
 
 void
-str_list_push_front_fmt(arena_t *arena, str_list_t *list, const char *fmt, ...)
+str_list_push_str_fmt_front(allocator_t a, str_list_t *list, const char *fmt, ...)
 {
   va_list args;
   va_start(args, fmt);
-  str_t s = str_push_vfmt(arena, fmt, args);
+  str_t s = str_vfmt(a, fmt, args);
   va_end(args);
-  str_list_push_front(arena, list, s);
+  str_list_push_str_front(a, list, s);
 }
 
 void
@@ -625,7 +678,7 @@ str_list_concat_inplace(str_list_t *dst, str_list_t *src)
 }
 
 str_list_t
-str_split(arena_t *arena, str_t str, uint64_t split_count, str_t *splits)
+str_split(allocator_t a, str_t str, uint64_t split_count, str_t *splits)
 {
   str_list_t list = {0};
 
@@ -646,7 +699,7 @@ str_split(arena_t *arena, str_t str, uint64_t split_count, str_t *splits)
 
       if (match) {
         str_t split_string = str_make(str.data + split_start, i - split_start);
-        str_list_push(arena, &list, split_string);
+        str_list_push_str(a, &list, split_string);
         split_start  = i + splits[split_idx].len;
         i           += splits[split_idx].len - 1;
         was_split    = true;
@@ -656,7 +709,7 @@ str_split(arena_t *arena, str_t str, uint64_t split_count, str_t *splits)
 
     if (was_split == 0 && i == str.len - 1) {
       str_t split_string = str_make(str.data + split_start, i + 1 - split_start);
-      str_list_push(arena, &list, split_string);
+      str_list_push_str(a, &list, split_string);
       break;
     }
   }
@@ -665,7 +718,7 @@ str_split(arena_t *arena, str_t str, uint64_t split_count, str_t *splits)
 }
 
 str_list_t
-str_split_lines(arena_t *arena, str_t str)
+str_split_lines(allocator_t a, str_t str)
 {
   str_list_t list = {0};
 
@@ -682,7 +735,7 @@ str_split_lines(arena_t *arena, str_t str)
 
       str_t line = str_slice(str, start_idx, end_idx);
       line       = str_trim_trailing_space(line);
-      str_list_push(arena, &list, line);
+      str_list_push_str(a, &list, line);
 
       // skip \r\n or \n\r pairs
       if (is_newline && (i + 1) < str.len) {
@@ -700,13 +753,13 @@ str_split_lines(arena_t *arena, str_t str)
 }
 
 str_t
-str_list_join(arena_t *arena, str_list_t list, str_t pre, str_t sep, str_t post)
+str_list_join(allocator_t a, str_list_t list, str_t pre, str_t sep, str_t post)
 {
   uint64_t seps  = (list.count > 1) ? (list.count - 1) : 0;
   uint64_t total = (list.total_bytes + pre.len + seps * sep.len + post.len);
 
   str_t result = {
-    .data = ARENA_PUSH_ARRAY(arena, uint8_t, total + 1),
+    .data = ALLOCATOR_ALLOC_ARRAY(a, uint8_t, total + 1),
     .len  = total,
   };
 
@@ -736,9 +789,9 @@ str_list_join(arena_t *arena, str_list_t list, str_t pre, str_t sep, str_t post)
 }
 
 str_t
-str_list_join_lines(arena_t *arena, str_list_t list)
+str_list_join_lines(allocator_t a, str_list_t list)
 {
-  return str_list_join(arena, list, STR_NULL, STR_LIT("\n"), STR_NULL);
+  return str_list_join(a, list, STR_NULL, STR_LIT("\n"), STR_NULL);
 }
 
 str_array_t
@@ -751,35 +804,35 @@ str_array_make(str_t *items, int count)
 }
 
 str_array_t
-str_array_copy(arena_t *arena, str_array_t src)
+str_array_copy(allocator_t a, str_array_t src)
 {
   ASSERT((!src.items && src.count == 0) || (src.items && src.count > 0));
 
   str_array_t dst = {
     .count = src.count,
-    .items = ARENA_PUSH_ARRAY(arena, str_t, src.count),
+    .items = ALLOCATOR_ALLOC_ARRAY(a, str_t, src.count),
   };
 
   if (dst.items) {
     for (uint64_t i = 0; i < src.count; ++i) {
-      dst.items[i] = str_push_copy(arena, src.items[i]);
+      dst.items[i] = str_copy(a, src.items[i]);
     }
   }
   return dst;
 }
 
 str_array_t
-str_array_copy_from_list(arena_t *arena, str_list_t list)
+str_array_copy_from_list(allocator_t a, str_list_t list)
 {
-  return str_array_from_list(arena, str_list_copy(arena, list));
+  return str_array_from_list(a, str_list_copy(a, list));
 }
 
 str_array_t
-str_array_from_list(arena_t *arena, str_list_t list)
+str_array_from_list(allocator_t a, str_list_t list)
 {
   str_array_t array = {
     .count = list.count,
-    .items = ARENA_PUSH_ARRAY(arena, str_t, list.count),
+    .items = ALLOCATOR_ALLOC_ARRAY(a, str_t, list.count),
   };
 
   if (array.items) {
@@ -828,9 +881,9 @@ str_list_contains(str_list_t list, str_t s, str_cmp_flags_t flags)
 }
 
 char *
-str_push_cstr(arena_t *arena, str_t s)
+str_to_cstr(allocator_t a, str_t s)
 {
-  char *cstr = ARENA_PUSH_ARRAY(arena, char, s.len + 1);
+  char *cstr = ALLOCATOR_ALLOC_ARRAY(a, char, s.len + 1);
   if (cstr) {
     if (s.len > 0) {
       mem_copy(cstr, s.data, s.len * sizeof(char));
@@ -841,9 +894,9 @@ str_push_cstr(arena_t *arena, str_t s)
 }
 
 wchar_t *
-str16_push_wstr(arena_t *arena, str16_t s)
+str16_to_wstr(allocator_t a, str16_t s)
 {
-  wchar_t *wstr = ARENA_PUSH_ARRAY(arena, wchar_t, s.len + 1);
+  wchar_t *wstr = ALLOCATOR_ALLOC_ARRAY(a, wchar_t, s.len + 1);
   if (wstr) {
     if (s.len > 0) {
       mem_copy(wstr, s.data, s.len * sizeof(wchar_t));
@@ -879,9 +932,9 @@ str_write_data(str_t s, char *buf, uint64_t cap)
 }
 
 str_t
-str_to_upper(arena_t *arena, str_t str)
+str_to_upper(allocator_t a, str_t str)
 {
-  str_t result = str_push_copy(arena, str);
+  str_t result = str_copy(a, str);
   if (!str_is_empty(result)) {
     for (uint64_t i = 0; i < str.len; ++i) {
       result.data[i] = ascii_to_upper(str.data[i]);
@@ -891,9 +944,9 @@ str_to_upper(arena_t *arena, str_t str)
 }
 
 str_t
-str_to_lower(arena_t *arena, str_t str)
+str_to_lower(allocator_t a, str_t str)
 {
-  str_t result = str_push_copy(arena, str);
+  str_t result = str_copy(a, str);
   if (!str_is_empty(result)) {
     for (uint64_t i = 0; i < str.len; ++i) {
       result.data[i] = ascii_to_lower(str.data[i]);
@@ -975,9 +1028,8 @@ str_trim_suffix(str_t str, str_t suffix, str_cmp_flags_t flags)
   return result;
 }
 
-/* str_trim_comment(STR_LIT("example # this is a comment"), STR_LIT("#"), 0) --> STR_LIT("example ") */
 str_t
-str_trim_comment(str_t str, str_t charset, str_cmp_flags_t flags)
+str_trim_everything_after(str_t str, str_t charset, str_cmp_flags_t flags)
 {
   uint64_t end_idx = str.len;
   for (uint64_t i = 0; i < str.len; ++i) {
@@ -988,6 +1040,21 @@ str_trim_comment(str_t str, str_t charset, str_cmp_flags_t flags)
   }
 
   return str_slice(str, 0, end_idx);
+}
+
+str_t
+str_trim_everything_before(str_t str, str_t charset, str_cmp_flags_t flags)
+{
+  uint64_t start_idx = 0;
+  for (uint64_t i = 0; i < str.len; ++i) {
+    uint64_t j = str.len - 1 - i;
+    if (str_has_char(charset, str.data[j], flags)) {
+      start_idx = j;
+      break;
+    }
+  }
+
+  return str_slice(str, start_idx, str.len);
 }
 
 bool
@@ -1208,3 +1275,4 @@ str_parse_bool(str_t s, bool default_val)
 
   return default_val;
 }
+

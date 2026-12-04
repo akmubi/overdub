@@ -1,7 +1,7 @@
 #ifndef HOOK_CHAIN_H
 #define HOOK_CHAIN_H
 
-#include "types.h"
+#include "overdub/types.h"
 
 typedef struct hook_chain_s        hook_chain_t;
 typedef struct hook_chain_handle_s hook_chain_handle_t;
@@ -32,3 +32,4 @@ bool
 hook_chain_remove(hook_chain_handle_t *handle);
 
 #endif /* HOOK_CHAIN_H */
+

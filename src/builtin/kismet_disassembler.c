@@ -1,10 +1,11 @@
+#include "overdub/allocator.h"
 #include "uobject_search_internal.h"
 
-#include "arena.h"
+#include "overdub/arena.h"
+#include "overdub/str.h"
+#include "overdub/unreal.h"
+
 #include "log.h"
-#include "scratch.h"
-#include "str.h"
-#include "unreal.h"
 
 #include "vendor_stb.h"
 
@@ -181,7 +182,7 @@ read_skip_count(disassember_ctx_t *ctx)
 }
 
 static str_t
-read_name(disassember_ctx_t *ctx, arena_t *arena)
+read_name(disassember_ctx_t *ctx, allocator_t alloc)
 {
   fscript_name_t val = {0};
 
@@ -194,7 +195,7 @@ read_name(disassember_ctx_t *ctx, arena_t *arena)
     .num     = val.num,
   };
 
-  str_t result = unreal_fname_to_str(name, arena);
+  str_t result = unreal_fname_to_str(name, alloc);
   if (str_is_empty(result)) {
     result = STR_LIT("<bad-name>");
   }
@@ -203,7 +204,7 @@ read_name(disassember_ctx_t *ctx, arena_t *arena)
 }
 
 static bool
-read_string8(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
+read_string8(disassember_ctx_t *ctx, str_t *out, allocator_t alloc)
 {
   ASSERT(out != NULL);
   *out = STR_NULL;
@@ -227,7 +228,7 @@ read_string8(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
   }
 
   uint32_t len  = end - start;
-  uint8_t *data = ARENA_PUSH_ARRAY_ZERO(arena, uint8_t, (uint64_t)len + 1);
+  uint8_t *data = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, uint8_t, (uint64_t)len + 1);
   if (data) {
     if (len > 0) {
       mem_copy(data, ctx->script.data + start, len);
@@ -240,7 +241,7 @@ read_string8(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
 }
 
 static bool
-read_string16(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
+read_string16(disassember_ctx_t *ctx, str_t *out, allocator_t alloc)
 {
   ASSERT(out != NULL);
   *out = STR_NULL;
@@ -273,10 +274,10 @@ read_string16(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
   uint32_t byte_len = (end - start) - 2; // exclude terminator
   uint32_t len16    = byte_len / 2;
 
-  str_t       result = STR_NULL;
-  tmp_arena_t tmp    = scratch_begin(arena);
+  str_t  result = STR_NULL;
+  temp_t tmp    = temp_begin_conflict(alloc);
   {
-    uint16_t *data = ARENA_PUSH_ARRAY(tmp.arena, uint16_t, len16 + 1);
+    uint16_t *data = ALLOCATOR_ALLOC_ARRAY(tmp.alloc, uint16_t, len16 + 1);
     if (data) {
       for (uint32_t i = 0; i < len16; ++i) {
         uint32_t p = start + i * 2;
@@ -284,10 +285,10 @@ read_string16(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
       }
       data[len16] = 0;
 
-      result = str_from_str16(arena, str16_make(data, len16));
+      result = str_from_str16(alloc, str16_make(data, len16));
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   ctx->pos = end;
   *out     = result;
@@ -295,7 +296,7 @@ read_string16(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
 }
 
 static bool
-read_string(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
+read_string(disassember_ctx_t *ctx, str_t *out, allocator_t alloc)
 {
   ASSERT(out != NULL);
   *out = STR_NULL;
@@ -307,11 +308,11 @@ read_string(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
   expr_token_t opcode = (expr_token_t)read_byte(ctx);
   switch (opcode) {
   case EX_STRING_CONST: {
-    return read_string8(ctx, out, arena);
+    return read_string8(ctx, out, alloc);
   }
 
   case EX_UNICODE_STRING_CONST: {
-    return read_string16(ctx, out, arena);
+    return read_string16(ctx, out, alloc);
   }
 
   default: {
@@ -322,10 +323,10 @@ read_string(disassember_ctx_t *ctx, str_t *out, arena_t *arena)
 }
 
 static str_t
-get_name_safe(ffield_t *field, arena_t *arena)
+get_name_safe(ffield_t *field, allocator_t alloc)
 {
   if (field) {
-    return unreal_fname_to_str(field->name, arena);
+    return unreal_fname_to_str(field->name, alloc);
   }
   return STR_LIT("none");
 }
@@ -346,7 +347,7 @@ push_line_vargs(disassember_ctx_t *ctx, const char *fmt, va_list va)
   uint64_t indent_len = indent_str.len * ctx->depth;
 
   uint64_t len  = indent_len + (uint64_t)needed;
-  uint8_t *data = ARENA_PUSH_ARRAY(ctx->arena, uint8_t, len + 1);
+  uint8_t *data = ALLOCATOR_ALLOC_ARRAY(ctx->alloc, uint8_t, len + 1);
   if (!data) {
     return;
   }
@@ -357,7 +358,7 @@ push_line_vargs(disassember_ctx_t *ctx, const char *fmt, va_list va)
 
   stbsp_vsnprintf((char *)(data + indent_len), (int)(needed + 1), fmt, va);
 
-  str_list_push(ctx->arena, &ctx->list, str_make(data, len));
+  str_list_push_str(ctx->alloc, &ctx->list, str_make(data, len));
 }
 
 static void ATTR_FORMAT(2, 3)
@@ -379,7 +380,7 @@ static void
 process_common(disassember_ctx_t *ctx, expr_token_t opcode);
 
 str_list_t
-unreal_disassemble_structure(ustruct_t *s, arena_t *arena)
+unreal_disassemble_structure(ustruct_t *s, allocator_t alloc)
 {
   ASSERT(s != NULL);
   if (!s || !s->script.data || s->script.num <= 0) {
@@ -389,13 +390,13 @@ unreal_disassemble_structure(ustruct_t *s, arena_t *arena)
   disassember_ctx_t ctx = {
     .script = s->script,
     .pos    = 0,
-    .arena  = arena,
+    .alloc  = alloc,
     .list   = {0},
     .depth  = 0,
     .failed = false,
   };
 
-  tmp_arena_t tmp = scratch_begin(arena);
+  temp_t tmp = temp_begin_conflict(alloc);
   {
     uint32_t num = (uint32_t)s->script.num;
     while (!ctx.failed && ctx.pos < num) {
@@ -410,7 +411,7 @@ unreal_disassemble_structure(ustruct_t *s, arena_t *arena)
       push_line(&ctx, "ERROR: %s", ctx.error_msg);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return ctx.list;
 }
@@ -491,12 +492,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
     fprop_t *inner_prop = (fprop_t *)read_pointer(ctx);
     int32_t  num        = read_int(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t name = get_name_safe((ffield_t *)inner_prop, tmp.arena);
+      str_t name = get_name_safe((ffield_t *)inner_prop, tmp.alloc);
       push_line(ctx, "$%02X: set set const - elements number: %d, inner property: %.*s", opcode, num, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_until(ctx, EX_END_SET_CONST);
     break;
@@ -525,13 +526,13 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
     fprop_t *val_prop = read_pointer(ctx);
     int32_t  num      = read_int(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t key_name = get_name_safe((ffield_t *)key_prop, tmp.arena);
-      str_t val_name = get_name_safe((ffield_t *)val_prop, tmp.arena);
+      str_t key_name = get_name_safe((ffield_t *)key_prop, tmp.alloc);
+      str_t val_name = get_name_safe((ffield_t *)val_prop, tmp.alloc);
       push_line(ctx, "$%02X: set map const - elements number: %d, key property: %.*s, val property: %.*s", opcode, num, STR_ARG(key_name), STR_ARG(val_name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_until(ctx, EX_END_MAP_CONST);
     break;
@@ -545,12 +546,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_OBJ_TO_INTERFACE_CAST: {
     uclass_t *interface_class = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t cls_name = unreal_uobject_push_name((uobject_t *)interface_class, tmp.arena);
+      str_t cls_name = unreal_uobject_push_name((uobject_t *)interface_class, tmp.alloc);
       push_line(ctx, "$%02X: ObjToInterfaceCast to %.*s", opcode, STR_ARG(cls_name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_expr(ctx);
     break;
@@ -559,12 +560,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_CROSS_INTERFACE_CAST: {
     uclass_t *interface_class = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t cls_name = unreal_uobject_push_name((uobject_t *)interface_class, tmp.arena);
+      str_t cls_name = unreal_uobject_push_name((uobject_t *)interface_class, tmp.alloc);
       push_line(ctx, "$%02X: InterfaceToInterfaceCast to %.*s", opcode, STR_ARG(cls_name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_expr(ctx);
     break;
@@ -573,12 +574,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_INTERFACE_TO_OBJ_CAST: {
     uclass_t *obj_class = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t cls_name = unreal_uobject_push_name((uobject_t *)obj_class, tmp.arena);
+      str_t cls_name = unreal_uobject_push_name((uobject_t *)obj_class, tmp.alloc);
       push_line(ctx, "$%02X: InterfaceToObjCast to %.*s", opcode, STR_ARG(cls_name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_expr(ctx);
     break;
@@ -639,12 +640,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
 
     fprop_t *prop = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t prop_name = get_name_safe((ffield_t *)prop, tmp.arena);
+      str_t prop_name = get_name_safe((ffield_t *)prop, tmp.alloc);
       push_line(ctx, "Destination variable: %.*s, offset: %d", STR_ARG(prop_name), (prop) ? prop->offset_internal : 0);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     push_line(ctx, "Expression:");
     serialize_expr(ctx);
@@ -659,12 +660,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
 
     fprop_t *prop = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t name = get_name_safe((ffield_t *)prop, tmp.arena);
+      str_t name = get_name_safe((ffield_t *)prop, tmp.alloc);
       push_line(ctx, "Member named %.*s @ offset %d", STR_ARG(name), (prop) ? prop->offset_internal : 0);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     push_line(ctx, "Expression to struct:");
     serialize_expr(ctx);
@@ -688,12 +689,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   }
 
   case EX_LOCAL_VIRTUAL_FUNCTION: {
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t func_name = read_name(ctx, tmp.arena);
+      str_t func_name = read_name(ctx, tmp.alloc);
       push_line(ctx, "$%02X: Local Virtual Script Function named %.*s", opcode, STR_ARG(func_name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_until(ctx, EX_END_FUNCTION_PARMS);
     break;
@@ -702,19 +703,19 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_LOCAL_FINAL_FUNCTION: {
     ustruct_t *stack_node = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t outer_name = STR_LIT("(null)");
       str_t name       = STR_LIT("(null)");
       if (stack_node) {
         if (stack_node->outer) {
-          outer_name = unreal_fname_to_str(stack_node->outer->name, tmp.arena);
+          outer_name = unreal_fname_to_str(stack_node->outer->name, tmp.alloc);
         }
-        name = unreal_fname_to_str(stack_node->name, tmp.arena);
+        name = unreal_fname_to_str(stack_node->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: Local Final Script Function (stack node named %.*s::%.*s)", opcode, STR_ARG(outer_name), STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_until(ctx, EX_END_FUNCTION_PARMS);
     break;
@@ -752,75 +753,75 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_LOCAL_VARIABLE: {
     fprop_t *prop = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("(null)");
       if (prop) {
-        name = unreal_fname_to_str(prop->name, tmp.arena);
+        name = unreal_fname_to_str(prop->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: Local variable named %.*s", opcode, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
   case EX_DEFAULT_VARIABLE: {
     fprop_t *prop = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("(null)");
       if (prop) {
-        name = unreal_fname_to_str(prop->name, tmp.arena);
+        name = unreal_fname_to_str(prop->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: Default variable named %.*s", opcode, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
   case EX_INSTANCE_VARIABLE: {
     fprop_t *prop = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("(null)");
       if (prop) {
-        name = unreal_fname_to_str(prop->name, tmp.arena);
+        name = unreal_fname_to_str(prop->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: Instance variable named %.*s", opcode, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
   case EX_LOCAL_OUT_VARIABLE: {
     fprop_t *prop = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("(null)");
       if (prop) {
-        name = unreal_fname_to_str(prop->name, tmp.arena);
+        name = unreal_fname_to_str(prop->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: Local out variable named %.*s", opcode, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
   case EX_CLASS_SPARSE_DATA_VARIABLE: {
     fprop_t *prop = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("(null)");
       if (prop) {
-        name = unreal_fname_to_str(prop->name, tmp.arena);
+        name = unreal_fname_to_str(prop->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: Class sparse data variable named %.*s", opcode, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
@@ -914,19 +915,19 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_CALL_MATH: {
     ustruct_t *stack_node = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t outer_name = STR_LIT("None");
       str_t name       = STR_LIT("None");
       if (stack_node) {
         if (stack_node->outer) {
-          outer_name = unreal_fname_to_str(stack_node->outer->name, tmp.arena);
+          outer_name = unreal_fname_to_str(stack_node->outer->name, tmp.alloc);
         }
-        name = unreal_fname_to_str(stack_node->name, tmp.arena);
+        name = unreal_fname_to_str(stack_node->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: Call Math (stack node %.*s::%.*s)", opcode, STR_ARG(outer_name), STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_until(ctx, EX_END_FUNCTION_PARMS);
     break;
@@ -935,19 +936,19 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_FINAL_FUNCTION: {
     ustruct_t *stack_node = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t outer_name = STR_LIT("(null)");
       str_t name       = STR_LIT("(null)");
       if (stack_node) {
         if (stack_node->outer) {
-          outer_name = unreal_fname_to_str(stack_node->outer->name, tmp.arena);
+          outer_name = unreal_fname_to_str(stack_node->outer->name, tmp.alloc);
         }
-        name = unreal_fname_to_str(stack_node->name, tmp.arena);
+        name = unreal_fname_to_str(stack_node->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: Final Function (stack node %.*s::%.*s)", opcode, STR_ARG(outer_name), STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_until(ctx, EX_END_FUNCTION_PARMS);
     break;
@@ -956,19 +957,19 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_CALL_MULTICAST_DELEGATE: {
     ustruct_t *stack_node = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t outer_name = STR_LIT("(null)");
       str_t name       = STR_LIT("(null)");
       if (stack_node) {
         if (stack_node->outer) {
-          outer_name = unreal_fname_to_str(stack_node->outer->name, tmp.arena);
+          outer_name = unreal_fname_to_str(stack_node->outer->name, tmp.alloc);
         }
-        name = unreal_fname_to_str(stack_node->name, tmp.arena);
+        name = unreal_fname_to_str(stack_node->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: Call Multicast Delegate (signature %.*s::%.*s) delegate:", opcode, STR_ARG(outer_name), STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_expr(ctx);
 
@@ -978,12 +979,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   }
 
   case EX_VIRTUAL_FUNCTION: {
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t func_name = read_name(ctx, tmp.arena);
+      str_t func_name = read_name(ctx, tmp.alloc);
       push_line(ctx, "$%02X: Virtual Function named %.*s", opcode, STR_ARG(func_name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_until(ctx, EX_END_FUNCTION_PARMS);
     break;
@@ -1008,15 +1009,15 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
 
     ffield_t *field = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("(null)");
       if (field) {
-        name = unreal_fname_to_str(field->name, tmp.arena);
+        name = unreal_fname_to_str(field->name, tmp.alloc);
       }
       push_line(ctx, "R-Value Property: %.*s", STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     push_line(ctx, "ContextExpression:");
     serialize_expr(ctx);
@@ -1056,26 +1057,26 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   }
 
   case EX_STRING_CONST: {
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t const_value = STR_NULL;
-      if (read_string8(ctx, &const_value, tmp.arena)) {
+      if (read_string8(ctx, &const_value, tmp.alloc)) {
         push_line(ctx, "$%02X: literal ansi string \"%.*s\"", opcode, STR_ARG(const_value));
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
   case EX_UNICODE_STRING_CONST: {
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t const_value = STR_NULL;
-      if (read_string16(ctx, &const_value, tmp.arena)) {
+      if (read_string16(ctx, &const_value, tmp.alloc)) {
         push_line(ctx, "$%02X: literal unicode string \"%.*s\"", opcode, STR_ARG(const_value));
       }
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
@@ -1088,60 +1089,60 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
     }
 
     case EBTL_LOCALIZED_TEXT: {
-      tmp_arena_t tmp = scratch_begin(ctx->arena);
+      temp_t tmp = temp_begin_conflict(ctx->alloc);
       {
         str_t source_str = STR_NULL;
         str_t key_str    = STR_NULL;
         str_t namespace  = STR_NULL;
 
-        if (read_string(ctx, &source_str, tmp.arena) && read_string(ctx, &key_str, tmp.arena) && read_string(ctx, &namespace, tmp.arena)) {
+        if (read_string(ctx, &source_str, tmp.alloc) && read_string(ctx, &key_str, tmp.alloc) && read_string(ctx, &namespace, tmp.alloc)) {
           push_line(
             ctx, "$%02X: literal text - localized text { namespace: \"%.*s\", key: \"%.*s\", source: \"%.*s\"}", opcode, STR_ARG(namespace), STR_ARG(key_str), STR_ARG(source_str));
         }
       }
-      scratch_end(tmp);
+      temp_end(tmp);
       break;
     }
 
     case EBTL_INVARIANT_TEXT: {
-      tmp_arena_t tmp = scratch_begin(ctx->arena);
+      temp_t tmp = temp_begin_conflict(ctx->alloc);
       {
         str_t source_str = STR_NULL;
 
-        if (read_string(ctx, &source_str, tmp.arena)) {
+        if (read_string(ctx, &source_str, tmp.alloc)) {
           push_line(ctx, "$%02X: literal text - invariant text: \"%.*s\"", opcode, STR_ARG(source_str));
         }
       }
-      scratch_end(tmp);
+      temp_end(tmp);
       break;
     }
 
     case EBTL_LITERAL_STRING: {
-      tmp_arena_t tmp = scratch_begin(ctx->arena);
+      temp_t tmp = temp_begin_conflict(ctx->alloc);
       {
         str_t source_str = STR_NULL;
 
-        if (read_string(ctx, &source_str, tmp.arena)) {
+        if (read_string(ctx, &source_str, tmp.alloc)) {
           push_line(ctx, "$%02X: literal text - literal string: \"%.*s\"", opcode, STR_ARG(source_str));
         }
       }
-      scratch_end(tmp);
+      temp_end(tmp);
       break;
     }
 
     case EBTL_STRING_TABLE_ENTRY: {
       read_pointer(ctx);
 
-      tmp_arena_t tmp = scratch_begin(ctx->arena);
+      temp_t tmp = temp_begin_conflict(ctx->alloc);
       {
         str_t table_id_str = STR_NULL;
         str_t key_str      = STR_NULL;
 
-        if (read_string(ctx, &table_id_str, tmp.arena) && read_string(ctx, &key_str, tmp.arena)) {
+        if (read_string(ctx, &table_id_str, tmp.alloc) && read_string(ctx, &key_str, tmp.alloc)) {
           push_line(ctx, "$%02X: literal text - string table entry: { tableid: \"%.*s\", key: \"%.*s\"}", opcode, STR_ARG(table_id_str), STR_ARG(key_str));
         }
       }
-      scratch_end(tmp);
+      temp_end(tmp);
 
       break;
     }
@@ -1156,34 +1157,34 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_PROPERTY_CONST: {
     fprop_t *ptr = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("(null)");
       if (ptr) {
-        name = unreal_fname_to_str(ptr->name, tmp.arena);
+        name = unreal_fname_to_str(ptr->name, tmp.alloc);
       }
       push_line(ctx, "$%02X: EX_PROPERTY_CONST (%p:%.*s)", opcode, ptr, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
   case EX_OBJECT_CONST: {
     uobject_t *ptr = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("(null)");
       if (ptr) {
         if (!ptr->cls || !unreal_uobject_is_valid(ptr)) {
           name = STR_LIT("(not a valid object)");
         } else {
-          name = unreal_uobject_push_full_name(ptr, tmp.arena);
+          name = unreal_uobject_push_full_name(ptr, tmp.alloc);
         }
       }
       push_line(ctx, "$%02X: EX_OBJECT_CONST (%p:%.*s)", opcode, ptr, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
@@ -1200,12 +1201,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   }
 
   case EX_NAME_CONST: {
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t const_value = read_name(ctx, tmp.arena);
+      str_t const_value = read_name(ctx, tmp.alloc);
       push_line(ctx, "$%02X: literal name %.*s", opcode, STR_ARG(const_value));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
@@ -1250,15 +1251,15 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
 
     int32_t serialized_size = read_int(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("None");
       if (sstruct) {
-        name = unreal_uobject_push_name((uobject_t *)sstruct, tmp.arena);
+        name = unreal_uobject_push_name((uobject_t *)sstruct, tmp.alloc);
       }
       push_line(ctx, "$%02X: literal struct %.*s (serialized size: %d)", opcode, STR_ARG(name), serialized_size);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_until(ctx, EX_END_STRUCT_CONST);
     break;
@@ -1276,12 +1277,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
 
     int32_t num = read_int(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t name = get_name_safe((ffield_t *)inner_prop, tmp.arena);
+      str_t name = get_name_safe((ffield_t *)inner_prop, tmp.alloc);
       push_line(ctx, "$%02X: set array const - elements number: %d, inner property: %.*s", opcode, num, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_until(ctx, EX_END_ARRAY_CONST);
     break;
@@ -1302,15 +1303,15 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_META_CAST: {
     uclass_t *cls = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("None");
       if (cls) {
-        name = unreal_uobject_push_name((uobject_t *)cls, tmp.arena);
+        name = unreal_uobject_push_name((uobject_t *)cls, tmp.alloc);
       }
       push_line(ctx, "$%02X: MetaCast to %.*s of expr:", opcode, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_expr(ctx);
     break;
@@ -1319,15 +1320,15 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   case EX_DYNAMIC_CAST: {
     uclass_t *cls = read_pointer(ctx);
 
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
       str_t name = STR_LIT("None");
       if (cls) {
-        name = unreal_uobject_push_name((uobject_t *)cls, tmp.arena);
+        name = unreal_uobject_push_name((uobject_t *)cls, tmp.alloc);
       }
       push_line(ctx, "$%02X: DynamicCast to %.*s of expr:", opcode, STR_ARG(name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     serialize_expr(ctx);
     break;
@@ -1361,12 +1362,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   }
 
   case EX_INSTANCE_DELEGATE: {
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t func_name = read_name(ctx, tmp.arena);
+      str_t func_name = read_name(ctx, tmp.alloc);
       push_line(ctx, "$%02X: instance delegate function named %.*s", opcode, STR_ARG(func_name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
     break;
   }
 
@@ -1391,12 +1392,12 @@ process_common(disassember_ctx_t *ctx, expr_token_t opcode)
   }
 
   case EX_BIND_DELEGATE: {
-    tmp_arena_t tmp = scratch_begin(ctx->arena);
+    temp_t tmp = temp_begin_conflict(ctx->alloc);
     {
-      str_t func_name = read_name(ctx, tmp.arena);
+      str_t func_name = read_name(ctx, tmp.alloc);
       push_line(ctx, "$%02X: Bind Delegate %.*s", opcode, STR_ARG(func_name));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     push_line(ctx, "Delegate:");
     serialize_expr(ctx);

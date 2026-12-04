@@ -1,12 +1,12 @@
 #include "lua_overdub.h"
 
+#include "overdub/file.h"
+#include "overdub/ini.h"
+#include "overdub/path.h"
+
 #include "config.h"
-#include "file.h"
 #include "globals.h"
-#include "ini.h"
 #include "log.h"
-#include "path.h"
-#include "scratch.h"
 
 #include "lua/src/lauxlib.h"
 #include "lua/src/lua.h"
@@ -101,7 +101,7 @@ lua_overdub_command_find_name(lua_overdub_context_t *context, str_t name)
     }
 
     str_t registered_name = str_make(command->name, command->name_len);
-    if (str_equal(registered_name, name, STR_CMP_FLAG_IGNORE_CASE)) {
+    if (str_equal(registered_name, name, STR_CMP_IGNORE_CASE)) {
       return command;
     }
   }
@@ -319,12 +319,12 @@ lua_overdub_list_directory(lua_State *state)
     return 2;
   }
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   dir_entry_list_t entries;
   if (str_is_empty(pattern)) {
-    entries = dir_list(path, tmp.arena);
+    entries = dir_list(path, tmp.alloc);
   } else {
-    entries = dir_list_filter(path, pattern, tmp.arena);
+    entries = dir_list_filter(path, pattern, tmp.alloc);
   }
 
   lua_createtable(state, entries.count, 0);
@@ -342,7 +342,7 @@ lua_overdub_list_directory(lua_State *state)
     lua_rawseti(state, -2, (lua_Integer)i + 1);
   }
 
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -357,14 +357,14 @@ lua_overdub_read_ini(lua_State *state)
     return 2;
   }
 
-  int         result = 1;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  int    result = 1;
+  temp_t tmp    = temp_begin();
   {
     uint64_t file_len = file_size(path);
-    str_t    text     = file_read_all(path, tmp.arena);
+    str_t    text     = file_read_all(path, tmp.alloc);
     if (file_len == 0 || !str_is_empty(text)) {
-      str_array_t        lines    = ini_split_lines(tmp.arena, text);
-      ini_section_list_t sections = ini_parse_sections(tmp.arena, lines);
+      str_array_t        lines    = ini_split_lines(tmp.alloc, text);
+      ini_section_list_t sections = ini_parse_sections(tmp.alloc, lines);
       lua_createtable(state, sections.count, 0);
 
       int section_index = 1;
@@ -413,7 +413,7 @@ lua_overdub_read_ini(lua_State *state)
       result = 2;
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -578,7 +578,7 @@ lua_overdub_configure_package_paths(lua_State *state, str_t entry_path, str_t mo
 bool
 lua_overdub_register(lua_State *state, lua_overdub_context_t *context)
 {
-  if (!state || !context || !context->arena || !context->arena->backing || context->owner_thread_id == 0 || context->owner_thread_id != thread_current_id()) {
+  if (!state || !context || !context->alloc.data || context->owner_thread_id == 0 || context->owner_thread_id != thread_current_id()) {
     return false;
   }
 
@@ -586,7 +586,7 @@ lua_overdub_register(lua_State *state, lua_overdub_context_t *context)
   lua_pushlightuserdata(state, context);
   lua_rawset(state, LUA_REGISTRYINDEX);
 
-  context->commands = ARENA_PUSH_ZERO(context->arena, lua_overdub_command_context_t);
+  context->commands = ALLOCATOR_ALLOC_ZERO(context->alloc, lua_overdub_command_context_t);
   if (!context->commands) {
     return false;
   }

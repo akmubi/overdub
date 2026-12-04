@@ -1,8 +1,8 @@
 #ifndef UI_KEYBIND_CAPTURE_H
 #define UI_KEYBIND_CAPTURE_H
 
-#include "input.h"
-#include "types.h"
+#include "overdub/input.h"
+#include "overdub/types.h"
 
 #include "vendor_nuklear.h"
 
@@ -38,3 +38,4 @@ ui_keybind_capture_draw(ui_keybind_capture_t *cap,
                         unsigned int          viewport_height);
 
 #endif /* UI_KEYBIND_CAPTURE_H */
+

@@ -1,10 +1,11 @@
 #include "lua_overdub_worker.h"
 
+#include "overdub/arena.h"
+
 #include "config.h"
 #include "log.h"
 #include "lua_overdub.h"
 #include "lua_runtime.h"
-#include "scratch.h"
 
 #include "lua/src/lauxlib.h"
 #include "lua/src/lua.h"
@@ -210,25 +211,25 @@ lua_overdub_worker_main(void *user)
   }
 
   lua_runtime_deinit(&runtime);
-  scratch_destroy();
+  temp_destroy();
   return 0;
 }
 
 lua_overdub_worker_context_t *
-lua_overdub_worker_context_create(arena_t *arena, str_t mod_id, str_t entry_path, str_t mod_dir, uint32_t owner_thread_id)
+lua_overdub_worker_context_create(allocator_t alloc, str_t mod_id, str_t entry_path, str_t mod_dir, uint32_t owner_thread_id)
 {
-  if (!arena || !arena->backing || str_is_empty(mod_id) || str_is_empty(entry_path) || str_is_empty(mod_dir) || owner_thread_id == 0) {
+  if (!alloc.data || str_is_empty(mod_id) || str_is_empty(entry_path) || str_is_empty(mod_dir) || owner_thread_id == 0) {
     return NULL;
   }
 
-  lua_overdub_worker_context_t *context = ARENA_PUSH_ZERO(arena, lua_overdub_worker_context_t);
+  lua_overdub_worker_context_t *context = ALLOCATOR_ALLOC_ZERO(alloc, lua_overdub_worker_context_t);
   if (!context) {
     return NULL;
   }
 
-  context->mod_id          = str_push_copy(arena, mod_id);
-  context->entry_path      = str_push_copy(arena, entry_path);
-  context->mod_dir         = str_push_copy(arena, mod_dir);
+  context->mod_id          = str_copy(alloc, mod_id);
+  context->entry_path      = str_copy(alloc, entry_path);
+  context->mod_dir         = str_copy(alloc, mod_dir);
   context->owner_thread_id = owner_thread_id;
   context->next_id         = 1;
 
@@ -413,3 +414,4 @@ lua_overdub_worker_outstanding_count(lua_overdub_worker_context_t *context)
   LeaveCriticalSection(&context->lock);
   return count;
 }
+

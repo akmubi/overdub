@@ -1,19 +1,19 @@
 #include "builtin.h"
 #include "common.h"
 
-#include "arena.h"
-#include "file.h"
+#include "overdub/arena.h"
+#include "overdub/file.h"
+#include "overdub/input.h"
+#include "overdub/path.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
+#include "overdub/unreal.h"
+
 #include "globals.h"
-#include "input.h"
 #include "log.h"
 #include "mod_manager.h"
-#include "path.h"
-#include "scratch.h"
-#include "str.h"
-#include "types.h"
 #include "ui_nuklear.h"
-#include "unreal.h"
-#include "unreal_prop.h"
+
 #include "vendor_nuklear.h"
 #include "vendor_stb.h"
 
@@ -187,6 +187,7 @@ struct trace_ui_s {
   struct nk_rect filter_dialog_bounds;
   uint32_t       page_idx;
   arena_t        page_arena;
+  allocator_t    page_alloc;
 
   ui_text_span_t         seq;
   ui_text_span_t         time;
@@ -214,8 +215,8 @@ struct trace_cfg_s {
 
 typedef struct trace_tool_s trace_tool_t;
 struct trace_tool_s {
-  arena_t *perm;
-  uint64_t perm_size;
+  allocator_t perm;
+  uint64_t    perm_size;
 
   trace_call_t *first_call;
   trace_call_t *last_call;
@@ -261,7 +262,7 @@ trace_frame_alloc(trace_tool_t *tool)
     return frame;
   }
 
-  return ARENA_PUSH_ZERO(tool->perm, trace_frame_t);
+  return ALLOCATOR_ALLOC_ZERO(tool->perm, trace_frame_t);
 }
 
 static void
@@ -319,7 +320,7 @@ trace_call_alloc(trace_tool_t *tool)
     return NULL;
   }
 
-  trace_call_t *call = ARENA_PUSH_ZERO(tool->perm, trace_call_t);
+  trace_call_t *call = ALLOCATOR_ALLOC_ZERO(tool->perm, trace_call_t);
   if (!call) {
     tool->capture_full = true;
     return NULL;
@@ -386,7 +387,7 @@ trace_rebuild_capture_rules(trace_tool_t *tool)
   set->preview_len    = 0;
   set->rule_input_len = (uint32_t)str_write_data(input, set->rule_input, TRACE_FILTER_TEXT_CAP);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     str_t splits[] = {
       STR_LIT(";"),
@@ -394,7 +395,7 @@ trace_rebuild_capture_rules(trace_tool_t *tool)
       STR_LIT("\r"),
     };
 
-    str_list_t tokens = str_split(tmp.arena, str_make(set->rule_input, set->rule_input_len), COUNTOF(splits), splits);
+    str_list_t tokens = str_split(tmp.alloc, str_make(set->rule_input, set->rule_input_len), COUNTOF(splits), splits);
     for (str_node_t *node = tokens.first; node && set->rule_count < TRACE_FILTER_RULE_MAX; node = node->next) {
       str_t raw   = str_trim_space(node->str);
       str_t token = raw;
@@ -417,7 +418,7 @@ trace_rebuild_capture_rules(trace_tool_t *tool)
       }
 
       str_t      split  = STR_LIT(":");
-      str_list_t fields = str_split(tmp.arena, token, 1, &split);
+      str_list_t fields = str_split(tmp.alloc, token, 1, &split);
 
       str_t target_str = STR_NULL;
       str_t filter_str = STR_NULL;
@@ -474,7 +475,7 @@ trace_rebuild_capture_rules(trace_tool_t *tool)
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static bool
@@ -578,15 +579,15 @@ trace_call_cache_names(trace_tool_t *tool, trace_call_t *call)
   ASSERT(call != NULL);
 
   if (str_is_empty(call->self_name.str)) {
-    call->self_name = ui_text_span_make(tool->ctx, unreal_fname_to_str(call->self_fname, &tool->ui.page_arena));
+    call->self_name = ui_text_span_make(tool->ctx, unreal_fname_to_str(call->self_fname, tool->ui.page_alloc));
   }
 
   if (str_is_empty(call->class_name.str)) {
-    call->class_name = ui_text_span_make(tool->ctx, unreal_fname_to_str(call->class_fname, &tool->ui.page_arena));
+    call->class_name = ui_text_span_make(tool->ctx, unreal_fname_to_str(call->class_fname, tool->ui.page_alloc));
   }
 
   if (str_is_empty(call->func_name.str)) {
-    call->func_name = ui_text_span_make(tool->ctx, unreal_fname_to_str(call->func_fname, &tool->ui.page_arena));
+    call->func_name = ui_text_span_make(tool->ctx, unreal_fname_to_str(call->func_fname, tool->ui.page_alloc));
   }
 }
 
@@ -657,7 +658,9 @@ trace_parameters_capture(trace_tool_t *tool, trace_call_t *call, const void *par
     builder.max_nodes = 0;
   }
 
-  uint64_t memory_before = arena_get_used(tool->perm);
+  arena_t *perm_arena = (arena_t *)tool->perm.data;
+
+  uint64_t memory_before = arena_get_used(perm_arena);
   for (ffield_t *field = call->func->child_props; field; field = field->next) {
     fprop_t *prop = (fprop_t *)field;
     if (!(prop->prop_flags & CPF_PARM)) {
@@ -675,13 +678,13 @@ trace_parameters_capture(trace_tool_t *tool, trace_call_t *call, const void *par
     }
 
     unreal_prop_snapshot_t *snapshot = NULL;
-    tmp_arena_t             tmp      = scratch_begin(tool->perm);
+    temp_t                  tmp      = temp_begin_conflict(tool->perm);
     {
-      str_t       name  = unreal_fname_to_str(prop->name, tmp.arena);
+      str_t       name  = unreal_fname_to_str(prop->name, tmp.alloc);
       const void *value = (const uint8_t *)params + prop->offset_internal;
       snapshot = unreal_fprop_snapshot_build(&builder, prop, name, value);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (!snapshot) {
       call->parameters_truncated = true;
@@ -693,7 +696,7 @@ trace_parameters_capture(trace_tool_t *tool, trace_call_t *call, const void *par
 
   call->parameter_node_count += builder.node_count;
   call->parameters_truncated  = call->parameters_truncated || builder.truncated;
-  tool->parameter_bytes      += arena_get_used(tool->perm) - memory_before;
+  tool->parameter_bytes      += arena_get_used(perm_arena) - memory_before;
 }
 
 static trace_call_t *
@@ -770,9 +773,11 @@ trace_clear_now(trace_tool_t *tool)
   tool->ui.selected_call = NULL;
 
   nk_grid_state_reset(&tool->ui.parameter_grid);
-  arena_reset(&tool->ui.page_arena);
 
-  arena_set_used(tool->perm, tool->perm_size);
+  allocator_reset(tool->ui.page_alloc);
+
+  arena_t *perm_arena = (arena_t *)tool->perm.data;
+  arena_set_used(perm_arena, tool->perm_size);
 }
 
 static void
@@ -804,17 +809,15 @@ struct ui_detail_row_s {
 };
 
 static str_t
-detail_row_push_line(arena_t *arena, ui_detail_row_t row)
+detail_row_push_line(allocator_t alloc, ui_detail_row_t row)
 {
-  ASSERT(arena != NULL);
-
   str_list_t list = {0};
   for (int i = 0; i < row.count; ++i) {
     if (!str_is_empty(row.parts[i].text.str)) {
-      str_list_push(arena, &list, row.parts[i].text.str);
+      str_list_push_str(alloc, &list, row.parts[i].text.str);
     }
   }
-  return str_list_join(arena, list, STR_NULL, STR_LIT("  "), STR_NULL);
+  return str_list_join(alloc, list, STR_NULL, STR_LIT("  "), STR_NULL);
 }
 
 static void
@@ -989,12 +992,12 @@ ui_detail_row(trace_tool_t *tool, struct nk_grid_state *grid_state, ui_detail_ro
 
     nk_layout_row_dynamic(ctx, 20.0f, 1);
     if (nk_contextual_item_label(ctx, "Copy row", NK_TEXT_LEFT)) {
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        str_t line = detail_row_push_line(tmp.arena, row);
+        str_t line = detail_row_push_line(tmp.alloc, row);
         detail_copy_text(ctx, line);
       }
-      scratch_end(tmp);
+      temp_end(tmp);
     }
 
     nk_contextual_end(ctx);
@@ -1032,7 +1035,7 @@ trace_call_hook_kind_text(trace_tool_t *tool, trace_call_t *call)
 }
 
 static str_t
-trace_timestamp_push(arena_t *arena, uint64_t time_us)
+trace_timestamp_push(allocator_t alloc, uint64_t time_us)
 {
   uint64_t total_ms = (time_us / 1000);
   uint64_t millis   = (total_ms % 1000);
@@ -1040,7 +1043,7 @@ trace_timestamp_push(arena_t *arena, uint64_t time_us)
   uint64_t minutes  = (total_ms / (60 * 1000)) % 60;
   uint64_t hours    = (total_ms / (60 * 60 * 1000));
 
-  return str_push_fmt(arena, "%02llu:%02llu:%02llu.%03llu", hours, minutes, seconds, millis);
+  return str_fmt(alloc, "%02llu:%02llu:%02llu.%03llu", hours, minutes, seconds, millis);
 }
 
 static void
@@ -1052,12 +1055,12 @@ draw_detail_call(trace_tool_t *tool, trace_call_t *call, int depth)
   uint64_t capture_start_us = (tool->first_call) ? tool->first_call->start_us : 0ULL;
 
   bool        maximized = false;
-  tmp_arena_t tmp       = scratch_begin(NULL);
+  temp_t tmp       = temp_begin();
   {
-    ui_text_span_t seq_text      = ui_text_span_make(tool->ctx, str_push_fmt(tmp.arena, "%u", call->seq));
-    ui_text_span_t duration_text = ui_text_span_make(tool->ctx, str_push_fmt(tmp.arena, "%llu", call->end_us - call->start_us));
-    ui_text_span_t time_text     = ui_text_span_make(tool->ctx, trace_timestamp_push(tmp.arena, call->start_us - capture_start_us));
-    ui_text_span_t depth_text    = ui_text_span_make(tool->ctx, str_push_fmt(tmp.arena, "%u", call->depth));
+    ui_text_span_t seq_text      = ui_text_span_make(tool->ctx, str_fmt(tmp.alloc, "%u", call->seq));
+    ui_text_span_t duration_text = ui_text_span_make(tool->ctx, str_fmt(tmp.alloc, "%llu", call->end_us - call->start_us));
+    ui_text_span_t time_text     = ui_text_span_make(tool->ctx, trace_timestamp_push(tmp.alloc, call->start_us - capture_start_us));
+    ui_text_span_t depth_text    = ui_text_span_make(tool->ctx, str_fmt(tmp.alloc, "%u", call->depth));
     ui_text_span_t kind_text     = trace_call_hook_kind_text(tool, call);
 
     trace_call_cache_names(tool, call);
@@ -1088,7 +1091,7 @@ draw_detail_call(trace_tool_t *tool, trace_call_t *call, int depth)
       tool->ui.selected_call = call;
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (maximized) {
     for (trace_call_t *child = call->first_child; child; child = child->next_sibling) {
@@ -1100,11 +1103,11 @@ draw_detail_call(trace_tool_t *tool, trace_call_t *call, int depth)
 static void
 trace_draw_parameter_snapshot(trace_tool_t *tool, unreal_prop_snapshot_t *snapshot, int depth)
 {
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     str_t value = snapshot->value;
     if (snapshot->truncated) {
-      value = str_push_fmt(tmp.arena, "%.*s%s", STR_ARG(value), str_is_empty(value) ? "truncated" : " [truncated]");
+      value = str_fmt(tmp.alloc, "%.*s%s", STR_ARG(value), str_is_empty(value) ? "truncated" : " [truncated]");
     }
 
     struct nk_color value_color = UI_C_PROP_VALUE_TEXT;
@@ -1135,7 +1138,7 @@ trace_draw_parameter_snapshot(trace_tool_t *tool, unreal_prop_snapshot_t *snapsh
       }
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -1364,12 +1367,12 @@ trace_save_parameters(FILE *file, trace_call_t *call)
 static void
 trace_save(trace_tool_t *tool)
 {
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     str_t save_path = str_make(tool->ui.save_path, tool->ui.save_path_len);
     dir_create_recursive(path_dir(save_path));
 
-    FILE *file = fopen(str_push_cstr(tmp.arena, save_path), "wb");
+    FILE *file = fopen(str_to_cstr(tmp.alloc, save_path), "wb");
     if (file) {
       int max_seq   = 0;
       int max_depth = 0;
@@ -1394,7 +1397,7 @@ trace_save(trace_tool_t *tool)
       int max_time_len        = MAX_VAL(12, (int)STR_LIT(TRACE_CALL_COL_TIME).len);
       int max_kind_len        = (int)STR_LIT(TRACE_CALL_COL_KIND).len;
 
-      str_t indent = str_push_fill_byte(tmp.arena, 2 * first_depth, ' ');
+      str_t indent = str_fill_byte(tmp.alloc, 2 * first_depth, ' ');
 
       fprintf(file, "%-*s  %-*s  %-*s  %-*s  %-*s  %.*s%-*s  %-*s  %s\n",
               max_seq_len,         TRACE_CALL_COL_SEQ,
@@ -1408,19 +1411,19 @@ trace_save(trace_tool_t *tool)
               TRACE_CALL_COL_FUNCTION);
 
       for (trace_call_t *call = tool->first_call; call; call = call->next) {
-        tmp_arena_t tmp2 = scratch_begin(tmp.arena);
+        temp_t tmp2 = temp_begin_conflict(tmp.alloc);
         {
           uint64_t duration_us = 0;
           if (call->end_us >= call->start_us) {
             duration_us = call->end_us - call->start_us;
           }
 
-          str_t indent = str_push_fill_byte(tmp.arena, 2 * call->depth, ' ');
+          str_t indent = str_fill_byte(tmp.alloc, 2 * call->depth, ' ');
 
-          str_t time_str   = trace_timestamp_push(tmp.arena, call->start_us - first_start_us);
-          str_t class_name = unreal_fname_to_str(call->class_fname, tmp.arena);
-          str_t self_name  = unreal_fname_to_str(call->self_fname, tmp.arena);
-          str_t func_name  = unreal_fname_to_str(call->func_fname, tmp.arena);
+          str_t time_str   = trace_timestamp_push(tmp.alloc, call->start_us - first_start_us);
+          str_t class_name = unreal_fname_to_str(call->class_fname, tmp.alloc);
+          str_t self_name  = unreal_fname_to_str(call->self_fname, tmp.alloc);
+          str_t func_name  = unreal_fname_to_str(call->func_fname, tmp.alloc);
 
           fprintf(file, "%*u  %-*.*s  %*llu  %*u  %-*.*s  %.*s%-*.*s  %-*.*s  %.*s\n",
                   max_seq_len,         call->seq,
@@ -1435,12 +1438,12 @@ trace_save(trace_tool_t *tool)
 
           trace_save_parameters(file, call);
         }
-        scratch_end(tmp2);
+        temp_end(tmp2);
       }
       fclose(file);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -1659,22 +1662,24 @@ trace_init(mod_handle_t h)
   trace_tool_t *tool = &g_trace_tool;
   mem_zero(tool, sizeof(*tool));
 
-  tool->perm              = mod_get_perm_arena(&globals.mod_manager, h);
+  arena_t *perm_arena = mod_get_perm_arena(&globals.mod_manager, h);
+
+  tool->perm              = arena_allocator(perm_arena);
   tool->cfg.max_calls_h   = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_MAX_CALLS_ID));
   tool->cfg.open_window_h = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_OPEN_WINDOW_ID));
   tool->cfg.page_size_h   = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_PAGE_SIZE_ID));
 
   tool->max_call_count = (uint32_t)MAX_VAL(1, mod_manager_cfg_get_int(&globals.mod_manager, tool->cfg.max_calls_h));
 
-  tool->ui.capture_filter_input     = ARENA_PUSH_ARRAY_ZERO(tool->perm, char, TRACE_FILTER_TEXT_CAP);
+  tool->ui.capture_filter_input     = ALLOCATOR_ALLOC_ARRAY_ZERO(tool->perm, char, TRACE_FILTER_TEXT_CAP);
   tool->ui.capture_filter_input_len = 0;
-  tool->ui.save_path                = ARENA_PUSH_ARRAY_ZERO(tool->perm, char, TRACE_SAVE_PATH_MAX);
+  tool->ui.save_path                = ALLOCATOR_ALLOC_ARRAY_ZERO(tool->perm, char, TRACE_SAVE_PATH_MAX);
   tool->ui.save_path_len            = 0;
 
-  tool->capture_filter.rules       = ARENA_PUSH_ARRAY_ZERO(tool->perm, trace_filter_rule_t, TRACE_FILTER_RULE_MAX);
+  tool->capture_filter.rules       = ALLOCATOR_ALLOC_ARRAY_ZERO(tool->perm, trace_filter_rule_t, TRACE_FILTER_RULE_MAX);
   tool->capture_filter.rule_count  = 0;
-  tool->capture_filter.rule_input  = ARENA_PUSH_ARRAY_ZERO(tool->perm, char, TRACE_FILTER_TEXT_CAP);
-  tool->capture_filter.preview     = ARENA_PUSH_ARRAY_ZERO(tool->perm, char, TRACE_FILTER_TEXT_CAP);
+  tool->capture_filter.rule_input  = ALLOCATOR_ALLOC_ARRAY_ZERO(tool->perm, char, TRACE_FILTER_TEXT_CAP);
+  tool->capture_filter.preview     = ALLOCATOR_ALLOC_ARRAY_ZERO(tool->perm, char, TRACE_FILTER_TEXT_CAP);
   tool->capture_filter.preview_len = 0;
 
   if (!tool->ui.capture_filter_input || !tool->ui.save_path || !tool->capture_filter.rules || !tool->capture_filter.rule_input || !tool->capture_filter.preview) {
@@ -1688,7 +1693,9 @@ trace_init(mod_handle_t h)
     return false;
   }
 
-  tool->perm_size = arena_get_used(tool->perm);
+  tool->ui.page_alloc = arena_allocator(&tool->ui.page_arena);
+
+  tool->perm_size = arena_get_used(perm_arena);
 
   tool->ui.closed               = true;
   tool->ui.ignore_case          = true;
@@ -1721,18 +1728,20 @@ trace_init(mod_handle_t h)
 static void MOD_CALL
 trace_deinit(mod_handle_t h)
 {
-  UNUSED_VAR(h);
+  (void)h;
 
-  trace_tool_t *tool = &g_trace_tool;
-  arena_destroy(&tool->ui.page_arena);
+  trace_tool_t *tool       = &g_trace_tool;
+  arena_t      *page_arena = (arena_t *)tool->ui.page_alloc.data;
+  arena_destroy(page_arena);
+
   mem_zero(tool, sizeof(*tool));
 }
 
 static void MOD_CALL
 trace_tick(mod_handle_t h, float delta)
 {
-  UNUSED_VAR(h);
-  UNUSED_VAR(delta);
+  (void)h;
+  (void)delta;
 
   trace_tool_t *tool = &g_trace_tool;
   if (!tool->inited) {
@@ -1748,7 +1757,7 @@ trace_tick(mod_handle_t h, float delta)
 static bool MOD_CALL
 trace_input(mod_handle_t h, input_event_t *ev)
 {
-  UNUSED_VAR(h);
+  (void)h;
 
   trace_tool_t *tool = &g_trace_tool;
   if (!tool->inited) {
@@ -1769,7 +1778,7 @@ trace_input(mod_handle_t h, input_event_t *ev)
 static bool MOD_CALL
 trace_process_event_pre(mod_handle_t h, uobject_t *self, ufunc_t *func, void *params)
 {
-  UNUSED_VAR(h);
+  (void)h;
 
   trace_tool_t *tool = &g_trace_tool;
   if (!tool->inited) {
@@ -1796,9 +1805,9 @@ trace_process_event_pre(mod_handle_t h, uobject_t *self, ufunc_t *func, void *pa
 static bool MOD_CALL
 trace_ufunction_invoke_pre(mod_handle_t h, ufunc_t *func, uobject_t *self, fframe_t *stack, void *result)
 {
-  UNUSED_VAR(h);
-  UNUSED_VAR(stack);
-  UNUSED_VAR(result);
+  (void)h;
+  (void)stack;
+  (void)result;
 
   trace_tool_t *tool = &g_trace_tool;
   if (!tool->inited) {
@@ -1875,7 +1884,7 @@ trace_hook_post(trace_tool_t *tool, trace_hook_kind_t kind, uobject_t *self, ufu
 static void MOD_CALL
 trace_process_event_post(mod_handle_t h, uobject_t *self, ufunc_t *func, void *params, bool consumed)
 {
-  UNUSED_VAR(h);
+  (void)h;
 
   trace_hook_post(&g_trace_tool, TRACE_HOOK_PROCESS_EVENT, self, func, params, FLAG(TRACE_HOOK_PROCESS_EVENT), consumed);
 }
@@ -1883,9 +1892,9 @@ trace_process_event_post(mod_handle_t h, uobject_t *self, ufunc_t *func, void *p
 static void MOD_CALL
 trace_ufunction_invoke_post(mod_handle_t h, ufunc_t *func, uobject_t *self, fframe_t *stack, void *result, bool consumed)
 {
-  UNUSED_VAR(h);
-  UNUSED_VAR(stack);
-  UNUSED_VAR(result);
+  (void)h;
+  (void)stack;
+  (void)result;
 
   trace_hook_post(&g_trace_tool, TRACE_HOOK_INVOKE, self, func, NULL, FLAG(TRACE_HOOK_INVOKE), consumed);
 }
@@ -1893,7 +1902,7 @@ trace_ufunction_invoke_post(mod_handle_t h, ufunc_t *func, uobject_t *self, ffra
 static void MOD_CALL
 trace_draw_panel(mod_handle_t h, struct nk_context *ctx)
 {
-  UNUSED_VAR(h);
+  (void)h;
 
   trace_tool_t *tool = &g_trace_tool;
   if (!tool->inited) {
@@ -1969,7 +1978,7 @@ register_builtin_ufunction_tracer(mod_manager_t *manager)
         .author      = STR_CLIT("akmubi"),
         .description = STR_CLIT("Records UFunction calls from UObject->ProcessEvent/UFunction->Invoke."),
         .kind        = MOD_KIND_TOOL,
-        .version     = MAKE_VERSION(0, 1, 0),
+        .version     = MAKE_MOD_VERSION(0, 1, 0),
       },
     .options      = options,
     .option_count = COUNTOF(options),
@@ -1992,3 +2001,4 @@ register_builtin_ufunction_tracer(mod_manager_t *manager)
     CONSOLE_ERROR("failed to register builtin UFunction Tracer tool");
   }
 }
+

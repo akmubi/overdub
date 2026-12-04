@@ -1,15 +1,13 @@
 #include "lua_overdub_unreal.h"
 
+#include "overdub/unreal.h"
+
 #include "config.h"
 #include "globals.h"
 #include "log.h"
 #include "lua_overdub.h"
 #include "lua_unreal_prop.h"
 #include "lua_runtime.h"
-#include "scratch.h"
-#include "unreal.h"
-#include "unreal_prop.h"
-#include "unreal_reflect.h"
 
 #include "lua/src/lauxlib.h"
 #include "lua/src/lua.h"
@@ -166,7 +164,7 @@ struct lua_overdub_notification_handle_s {
 };
 
 struct lua_overdub_unreal_context_s {
-  arena_t                       *arena;
+  allocator_t                    alloc;
   arena_t                        param_arena;
   lua_runtime_t                 *runtime;
   bool                          *in_callback;
@@ -968,7 +966,7 @@ lua_overdub_unreal_mod_claim_alloc(lua_overdub_unreal_context_t *context)
     context->root_claim_free = claim->next;
     *claim = (lua_overdub_root_claim_t){0};
   } else {
-    claim = ARENA_PUSH_ZERO(context->arena, lua_overdub_root_claim_t);
+    claim = ALLOCATOR_ALLOC_ZERO(context->alloc, lua_overdub_root_claim_t);
   }
 
   return claim;
@@ -992,7 +990,7 @@ lua_overdub_unreal_global_root_alloc(void)
     g_lua_overdub_global_root_free = root->next;
     *root = (lua_overdub_global_root_t){0};
   } else {
-    root = ARENA_PUSH_ZERO(&globals.perm, lua_overdub_global_root_t);
+    root = ALLOCATOR_ALLOC_ZERO(globals.perm, lua_overdub_global_root_t);
   }
 
   return root;
@@ -1502,7 +1500,7 @@ lua_overdub_unreal_prop_type_parse(lua_State *state, lua_overdub_unreal_context_
     type.enum_type = lua_overdub_unreal_enum_check(state, -1);
     lua_pop(state, 1);
 
-    unreal_prop_type_t *underlying = ARENA_PUSH_ZERO(context->arena, unreal_prop_type_t);
+    unreal_prop_type_t *underlying = ALLOCATOR_ALLOC_ZERO(context->alloc, unreal_prop_type_t);
     if (!underlying) {
       luaL_error(state, "could not allocate the enum underlying type");
     }
@@ -1523,7 +1521,7 @@ lua_overdub_unreal_prop_type_parse(lua_State *state, lua_overdub_unreal_context_
       luaL_error(state, "an Array or Set property requires a type table with Inner");
     }
 
-    unreal_prop_type_t *inner = ARENA_PUSH_ZERO(context->arena, unreal_prop_type_t);
+    unreal_prop_type_t *inner = ALLOCATOR_ALLOC_ZERO(context->alloc, unreal_prop_type_t);
     if (!inner) {
       luaL_error(state, "could not allocate the container element type");
     }
@@ -1539,8 +1537,8 @@ lua_overdub_unreal_prop_type_parse(lua_State *state, lua_overdub_unreal_context_
       luaL_error(state, "a Map property requires a type table with Key and Value");
     }
 
-    unreal_prop_type_t *key = ARENA_PUSH_ZERO(context->arena, unreal_prop_type_t);
-    unreal_prop_type_t *val = ARENA_PUSH_ZERO(context->arena, unreal_prop_type_t);
+    unreal_prop_type_t *key = ALLOCATOR_ALLOC_ZERO(context->alloc, unreal_prop_type_t);
+    unreal_prop_type_t *val = ALLOCATOR_ALLOC_ZERO(context->alloc, unreal_prop_type_t);
     if (!key || !val) {
       luaL_error(state, "could not allocate the map key/value types");
     }
@@ -1618,7 +1616,7 @@ lua_overdub_unreal_props_parse(lua_State *state, lua_overdub_unreal_context_t *c
 
   int      list_idx = lua_gettop(state);
   uint32_t count    = lua_overdub_unreal_list_count(state, list_idx, "Properties", UINT16_MAX);
-  unreal_prop_def_t *props = count > 0 ? ARENA_PUSH_ARRAY_ZERO(context->arena, unreal_prop_def_t, count) : NULL;
+  unreal_prop_def_t *props = count > 0 ? ALLOCATOR_ALLOC_ARRAY_ZERO(context->alloc, unreal_prop_def_t, count) : NULL;
   if (count > 0 && !props) {
     luaL_error(state, "could not allocate reflected property declarations");
   }
@@ -1651,7 +1649,7 @@ lua_overdub_unreal_func_params_parse(lua_State *state, lua_overdub_unreal_contex
 
   int      list_idx = lua_gettop(state);
   uint32_t count    = lua_overdub_unreal_list_count(state, list_idx, "Function Parameters", UINT8_MAX - 1);
-  unreal_prop_def_t *params = count > 0 ? ARENA_PUSH_ARRAY_ZERO(context->arena, unreal_prop_def_t, count) : NULL;
+  unreal_prop_def_t *params = count > 0 ? ALLOCATOR_ALLOC_ARRAY_ZERO(context->alloc, unreal_prop_def_t, count) : NULL;
   if (count > 0 && !params) {
     luaL_error(state, "could not allocate reflected function parameters");
   }
@@ -1687,8 +1685,8 @@ lua_overdub_unreal_funcs_parse(lua_State *state, lua_overdub_unreal_context_t *c
   int      list_idx = lua_gettop(state);
   uint32_t count    = lua_overdub_unreal_list_count(state, list_idx, "Functions", UINT16_MAX);
 
-  unreal_func_def_t            *funcs   = count > 0 ? ARENA_PUSH_ARRAY_ZERO(context->arena, unreal_func_def_t, count)            : NULL;
-  lua_overdub_reflected_func_t *records = count > 0 ? ARENA_PUSH_ARRAY_ZERO(context->arena, lua_overdub_reflected_func_t, count) : NULL;
+  unreal_func_def_t            *funcs   = count > 0 ? ALLOCATOR_ALLOC_ARRAY_ZERO(context->alloc, unreal_func_def_t, count)            : NULL;
+  lua_overdub_reflected_func_t *records = count > 0 ? ALLOCATOR_ALLOC_ARRAY_ZERO(context->alloc, lua_overdub_reflected_func_t, count) : NULL;
 
   if (count > 0 && (!funcs || !records)) {
     luaL_error(state, "could not allocate reflected function declarations");
@@ -1866,7 +1864,7 @@ lua_overdub_unreal_reflected_class_find(lua_overdub_unreal_context_t *context, s
 {
   lua_overdub_reflected_class_t *found = NULL;
   for (lua_overdub_reflected_class_t *entry = context->reflected_classes; entry && !found; entry = entry->next) {
-    if (str_equal(entry->name, name, STR_CMP_FLAG_IGNORE_CASE)) {
+    if (str_equal(entry->name, name, STR_CMP_IGNORE_CASE)) {
       found = entry;
     }
   }
@@ -1935,8 +1933,8 @@ lua_overdub_unreal_define_class_lua(lua_State *state)
     return luaL_error(state, "Unreal class '%.*s' was already defined by this Lua runtime", (int)name.len, name.data);
   }
 
-  lua_overdub_reflected_class_t *entry = ARENA_PUSH_ZERO(context->arena, lua_overdub_reflected_class_t);
-  str_t                           name_copy = str_push_copy(context->arena, name);
+  lua_overdub_reflected_class_t *entry = ALLOCATOR_ALLOC_ZERO(context->alloc, lua_overdub_reflected_class_t);
+  str_t                         name_copy = str_copy(context->alloc, name);
   if (!entry || !name_copy.data) {
     return luaL_error(state, "could not retain Unreal class '%.*s'", (int)name.len, name.data);
   }
@@ -2500,10 +2498,10 @@ static int
 lua_overdub_unreal_object_get_name_lua(lua_State *state)
 {
   uobject_t  *object = lua_overdub_unreal_object_check(state, 1);
-  tmp_arena_t tmp    = scratch_begin(NULL);
-  str_t       name   = unreal_uobject_push_name(object, tmp.arena);
+  temp_t      tmp    = temp_begin();
+  str_t       name   = unreal_uobject_push_name(object, tmp.alloc);
   lua_pushlstring(state, (const char *)name.data, (size_t)name.len);
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -2517,11 +2515,11 @@ lua_overdub_unreal_object_get_internal_index_lua(lua_State *state)
 static int
 lua_overdub_unreal_object_get_path_name_lua(lua_State *state)
 {
-  uobject_t  *object = lua_overdub_unreal_object_check(state, 1);
-  tmp_arena_t tmp    = scratch_begin(NULL);
-  str_t       path   = unreal_uobject_push_ue_path_name(object, tmp.arena);
+  uobject_t *object = lua_overdub_unreal_object_check(state, 1);
+  temp_t     tmp    = temp_begin();
+  str_t      path   = unreal_uobject_push_ue_path_name(object, tmp.alloc);
   lua_pushlstring(state, (const char *)path.data, (size_t)path.len);
-  scratch_end(tmp);
+  temp_end(tmp);
   return 1;
 }
 
@@ -3342,13 +3340,13 @@ luaopen_overdub_unreal(lua_State *state)
 }
 
 lua_overdub_unreal_context_t *
-lua_overdub_unreal_context_create(arena_t *arena, lua_runtime_t *runtime, bool *in_callback, str_t mod_id, uint32_t owner_thread_id)
+lua_overdub_unreal_context_create(allocator_t alloc, lua_runtime_t *runtime, bool *in_callback, str_t mod_id, uint32_t owner_thread_id)
 {
-  if (!arena || !arena->backing || !runtime || !in_callback || str_is_empty(mod_id) || owner_thread_id == 0) {
+  if (!alloc.data || !runtime || !in_callback || str_is_empty(mod_id) || owner_thread_id == 0) {
     return NULL;
   }
 
-  lua_overdub_unreal_context_t *context = ARENA_PUSH_ZERO(arena, lua_overdub_unreal_context_t);
+  lua_overdub_unreal_context_t *context = ALLOCATOR_ALLOC_ZERO(alloc, lua_overdub_unreal_context_t);
   if (!context) {
     return NULL;
   }
@@ -3358,7 +3356,7 @@ lua_overdub_unreal_context_create(arena_t *arena, lua_runtime_t *runtime, bool *
     return NULL;
   }
 
-  context->arena                = arena;
+  context->alloc                = alloc;
   context->runtime              = runtime;
   context->in_callback          = in_callback;
   context->mod_id               = mod_id;

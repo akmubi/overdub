@@ -1,8 +1,9 @@
-#ifndef FILE_H
-#define FILE_H
+#ifndef OVERDUB_FILE_H
+#define OVERDUB_FILE_H
 
-#include "types.h"
+#include "abi.h"
 #include "str.h"
+#include "allocator.h"
 
 MOD_EXTERN_C_BEGIN
 
@@ -32,7 +33,7 @@ MOD_API uint64_t
 file_size(str_t path);
 
 MOD_API str_t
-file_read_all(str_t path, arena_t *arena);
+file_read_all(str_t path, allocator_t a);
 MOD_API bool
 file_write(str_t s, str_t path);
 MOD_API bool
@@ -55,11 +56,11 @@ dir_create_recursive(str_t path);
 
 /* list the contents of a directory (excludes "." and "..") */
 MOD_API dir_entry_list_t
-dir_list(str_t path, arena_t *arena);
+dir_list(str_t path, allocator_t a);
 
 /* list contents matching a wildcard pattern (e.g. "*.dll") */
 MOD_API dir_entry_list_t
-dir_list_filter(str_t path, str_t pattern, arena_t *arena);
+dir_list_filter(str_t path, str_t pattern, allocator_t a);
 
 /* delete a directory (must be empty) */
 MOD_API bool
@@ -71,4 +72,5 @@ dir_delete_recursive(str_t path);
 
 MOD_EXTERN_C_END
 
-#endif /* FILE_H */
+#endif /* OVERDUB_FILE_H */
+

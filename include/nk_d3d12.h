@@ -1,7 +1,7 @@
 #ifndef NK_D3D12_H
 #define NK_D3D12_H
 
-#include "arena.h"
+#include "overdub/allocator.h"
 
 #include "vendor_nuklear.h"
 
@@ -38,7 +38,7 @@ struct nk_d3d12_snapshot_s {
 };
 
 void
-nk_d3d12_preinit(arena_t *perm);
+nk_d3d12_preinit(allocator_t backing);
 void
 nk_d3d12_shutdown(void);
 
@@ -61,3 +61,4 @@ bool
 nk_d3d12_install_hooks(void);
 
 #endif /* NK_D3D12_H */
+

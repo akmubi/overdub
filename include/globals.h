@@ -1,22 +1,27 @@
 #ifndef GLOBALS_H
 #define GLOBALS_H
 
-#include "actions.h"
-#include "arena.h"
+#include "overdub/types.h"
+#include "overdub/input.h"
+#include "overdub/unreal.h"
+#include "overdub/pool.h"
+
 #include "input.h"
+#include "unreal.h"
+
+#include "actions.h"
 #include "mod_manager.h"
 #include "sigscan.h"
-#include "string_pool.h"
 #include "ui_console.h"
 #include "ui_keybind_capture.h"
 #include "ui_manager.h"
 #include "ui_mod_manager.h"
-#include "unreal.h"
 
 typedef struct globals_s globals_t;
 struct globals_s {
-  arena_t       perm;
-  string_pool_t strings;
+  arena_t     perm_arena;
+  allocator_t perm;
+  pool_t      string_pool;
 
   void    *module;
   bool     engine_inited;
@@ -35,6 +40,7 @@ struct globals_s {
   uworld_t           **gworld_ptr; // points to current world
   fnative_func_ptr_t  *natives;
   uobject_vtable_t    *uobject_vtable;
+  fmalloc_t           *gmalloc;
 
   unreal_common_t     unreal;
   uobject_listener_t *listeners;

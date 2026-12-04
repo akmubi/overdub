@@ -1,7 +1,6 @@
 #include "ui_nuklear.h"
 
 #include "globals.h"
-#include "scratch.h"
 
 static inline float
 ui_nk_axis_pos(struct nk_vec2 p, ui_nk_axis_t axis)

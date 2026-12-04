@@ -1,12 +1,12 @@
 #include "log.h"
 
-#include "arena.h"
+#include "overdub/arena.h"
+#include "overdub/path.h"
+#include "overdub/str.h"
+#include "overdub/unreal.h"
+
 #include "globals.h"
-#include "path.h"
-#include "scratch.h"
-#include "str.h"
 #include "ui_console.h"
-#include "unreal.h"
 
 #include <process.h>
 #include <stdio.h>
@@ -52,7 +52,8 @@ struct log_reservation_s {
 
 typedef struct logger_s logger_t;
 struct logger_s {
-  arena_t           perm;
+  arena_t           perm_arena;
+  allocator_t       perm;
   str_t             file_path;
   log_queue_t       queues[LOG_QUEUE_COUNT];
   log_atomic_pair_t write_positions;
@@ -655,17 +656,17 @@ log_file_writer(void *user)
 {
   (void)user;
 
-  DWORD       open_error = ERROR_SUCCESS;
-  tmp_arena_t tmp        = scratch_begin(NULL);
+  DWORD  open_error = ERROR_SUCCESS;
+  temp_t tmp        = temp_begin();
   {
-    str16_t path = str16_from_str(tmp.arena, g_logger.file_path);
+    str16_t path = str16_from_str(tmp.alloc, g_logger.file_path);
     g_logger.file = CreateFileW(path.data, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 
     if (g_logger.file == INVALID_HANDLE_VALUE) {
       open_error = GetLastError();
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (g_logger.file == INVALID_HANDLE_VALUE) {
     log_file_error(open_error);
@@ -713,7 +714,7 @@ log_file_writer(void *user)
     g_logger.file = INVALID_HANDLE_VALUE;
   }
 
-  scratch_destroy();
+  temp_destroy();
   return 0;
 }
 
@@ -727,14 +728,15 @@ log_init(str_t file_path, log_level_t level, bool open_console)
 
   uint64_t queue_bytes = LOG_QUEUE_COUNT * CONFIG_LOG_QUEUE_CAP * (CONFIG_LOG_MAX_MESSAGE_LEN + sizeof(log_queue_slot_t));
 
-  g_logger.perm = arena_new_dynamic(queue_bytes + CONFIG_LOG_FILE_BUFFER_SIZE + 64 * KB, 64 * KB);
+  g_logger.perm_arena = arena_new_dynamic(queue_bytes + CONFIG_LOG_FILE_BUFFER_SIZE + 64 * KB, 64 * KB);
+  g_logger.perm       = arena_allocator(&g_logger.perm_arena);
 
-  bool allocated = g_logger.perm.backing != NULL;
+  bool allocated = g_logger.perm_arena.backing != NULL;
   for (int i = 0; i < LOG_QUEUE_COUNT && allocated; ++i) {
     log_queue_t *queue = &g_logger.queues[i];
 
-    queue->entries = arena_push_aligned(&g_logger.perm, CONFIG_LOG_QUEUE_CAP * CONFIG_LOG_MAX_MESSAGE_LEN, 64);
-    queue->slots   = ARENA_PUSH_ARRAY_ZERO(&g_logger.perm, log_queue_slot_t, CONFIG_LOG_QUEUE_CAP);
+    queue->entries = allocator_alloc(g_logger.perm, CONFIG_LOG_QUEUE_CAP * CONFIG_LOG_MAX_MESSAGE_LEN, 64);
+    queue->slots   = ALLOCATOR_ALLOC_ARRAY_ZERO(g_logger.perm, log_queue_slot_t, CONFIG_LOG_QUEUE_CAP);
 
     allocated = queue->entries && queue->slots;
 
@@ -748,12 +750,12 @@ log_init(str_t file_path, log_level_t level, bool open_console)
     InterlockedExchange64(&queue->dropped, 0);
   }
 
-  g_logger.file_buffer = ARENA_PUSH_ARRAY(&g_logger.perm, uint8_t, CONFIG_LOG_FILE_BUFFER_SIZE);
+  g_logger.file_buffer = ALLOCATOR_ALLOC_ARRAY(g_logger.perm, uint8_t, CONFIG_LOG_FILE_BUFFER_SIZE);
 
   if (path_is_abs(file_path)) {
-    g_logger.file_path = str_push_copy(&g_logger.perm, file_path);
+    g_logger.file_path = str_copy(g_logger.perm, file_path);
   } else {
-    g_logger.file_path = path_join(&g_logger.perm, globals.game_dir, file_path);
+    g_logger.file_path = path_join(g_logger.perm, globals.game_dir, file_path);
   }
 
   allocated = allocated && g_logger.file_buffer && !str_is_empty(g_logger.file_path);
@@ -765,7 +767,7 @@ log_init(str_t file_path, log_level_t level, bool open_console)
       g_logger.wake = NULL;
     }
 
-    arena_destroy(&g_logger.perm);
+    arena_destroy(&g_logger.perm_arena);
     OutputDebugStringA("Failed to initialize logger");
     return;
   }
@@ -793,7 +795,7 @@ log_init(str_t file_path, log_level_t level, bool open_console)
     InterlockedExchange(&g_logger.accepting, 0);
     CloseHandle(g_logger.wake);
     g_logger.wake = NULL;
-    arena_destroy(&g_logger.perm);
+    arena_destroy(&g_logger.perm_arena);
     OutputDebugStringA("Failed to start log writer");
 
     if (g_logger.console_opened) {
@@ -845,10 +847,34 @@ log_emitv(log_level_t level, log_sink_flags_t sinks, const char *fmt, va_list ap
     str_t message = STR_LIT("[log formatting failed]");
 
     if (len >= 0) {
-      message = (str_t){.data = (uint8_t *)text, .len = MIN_VAL((uint64_t)len, CONFIG_LOG_MAX_MESSAGE_LEN)};
+      message = (str_t){
+        .data = (uint8_t *)text,
+        .len  = MIN_VAL((uint64_t)len, CONFIG_LOG_MAX_MESSAGE_LEN),
+      };
     }
 
     log_submit(level, sinks, message);
+    log_end();
+  }
+}
+
+void
+log_emits(log_level_t level, log_sink_flags_t sinks, str_t msg)
+{
+  if (level < (log_level_t)InterlockedCompareExchange(&g_logger.level, 0, 0) || !str_is_empty(msg)) {
+    return;
+  }
+
+  if (sinks == LOG_SINK_NONE) {
+    sinks = (log_sink_flags_t)InterlockedCompareExchange(&g_logger.default_sinks, 0, 0);
+  }
+
+  if ((sinks & LOG_SINK_DEFAULT) == 0) {
+    return;
+  }
+
+  if (log_begin()) {
+    log_submit(level, sinks, msg);
     log_end();
   }
 }
@@ -911,10 +937,11 @@ log_deinit(void)
   g_logger.wake      = NULL;
   g_logger.writer_id = 0;
 
-  arena_destroy(&g_logger.perm);
+  arena_destroy(&g_logger.perm_arena);
 
   if (g_logger.console_opened) {
     FreeConsole();
     g_logger.console_opened = false;
   }
 }
+

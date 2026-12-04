@@ -1,10 +1,7 @@
 #include "common.h"
 
 #include "globals.h"
-#include "scratch.h"
-#include "str.h"
 #include "ui_nuklear.h"
-#include "unreal.h"
 
 #include <string.h> // memcmp
 
@@ -14,7 +11,7 @@ query_matches_fname_entry(fname_entry_t *entry, query_t *query, bool ignore_case
   ASSERT(entry != NULL);
   ASSERT(query != NULL);
 
-  if (entry->header.is_wide) {
+  if (unreal_fname_entry_header_is_wide(entry->header)) {
     return unreal_fname_entry_match_text16(entry, str16_make(query->wide_name, query->wide_len), ignore_case, exact_match);
   } else {
     return unreal_fname_entry_match_text(entry, str_make(query->ansi_name, query->ansi_len), ignore_case, exact_match);
@@ -30,7 +27,7 @@ query_matches_fname(fname_t name, query_t *query, bool ignore_case, bool exact_m
   }
 
   fname_entry_t *entry = unreal_fname_entry_get(name.cmp_idx);
-  if (!entry || entry->header.len == 0) {
+  if (!entry || unreal_fname_entry_header_len(entry->header) == 0) {
     return false;
   }
 
@@ -40,13 +37,13 @@ query_matches_fname(fname_t name, query_t *query, bool ignore_case, bool exact_m
 void
 query_set(query_t *query, str_t text)
 {
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     mem_zero(query, sizeof(*query));
 
     if (!str_is_empty(text)) {
       str_t   text_ansi = text;
-      str16_t text_wide = str16_from_str(tmp.arena, text);
+      str16_t text_wide = str16_from_str(tmp.alloc, text);
 
       query->ansi_len = (int)MIN_VAL(text_ansi.len, COUNTOF(query->ansi_name));
       query->wide_len = (int)MIN_VAL(text_wide.len, COUNTOF(query->wide_name));
@@ -55,7 +52,7 @@ query_set(query_t *query, str_t text)
       mem_copy(query->wide_name, text_wide.data, query->wide_len * sizeof(query->wide_name[0]));
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 uobject_kind_t
@@ -202,3 +199,4 @@ uobject_kind_checkbox(struct nk_context *ctx, uint32_t *enabled_kind_mask, uobje
 
   return before != after;
 }
+

@@ -1,9 +1,10 @@
 #include "lua_runtime.h"
 
+#include "overdub/file.h"
+#include "overdub/arena.h"
+
 #include "config.h"
-#include "file.h"
 #include "log.h"
-#include "scratch.h"
 
 #include "lua/src/lauxlib.h"
 #include "lua/src/lua.h"
@@ -389,11 +390,11 @@ lua_runtime_execute_file(lua_runtime_t *runtime, str_t path)
     return false;
   }
 
-  lua_State  *state  = runtime->state;
-  int         status = 0;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  lua_State *state  = runtime->state;
+  int        status = 0;
+  temp_t     tmp    = temp_begin();
   {
-    str_t source = file_read_all(path, tmp.arena);
+    str_t source = file_read_all(path, tmp.alloc);
     lua_settop(state, 0);
 
     lua_pushliteral(state, "@");
@@ -406,7 +407,7 @@ lua_runtime_execute_file(lua_runtime_t *runtime, str_t path)
     status = luaL_loadbufferx(state, source_data, (size_t)source.len, chunk_name, "t");
     lua_remove(state, -2); // chunk name
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (status != LUA_OK) {
     const char *error = lua_tostring(state, -1);
@@ -425,11 +426,11 @@ lua_runtime_execute_file_results(lua_runtime_t *runtime, str_t path, int result_
     return false;
   }
 
-  lua_State  *state  = runtime->state;
-  int         status = 0;
-  tmp_arena_t tmp    = scratch_begin(NULL);
+  lua_State *state  = runtime->state;
+  int        status = 0;
+  temp_t     tmp    = temp_begin();
   {
-    str_t source = file_read_all(path, tmp.arena);
+    str_t source = file_read_all(path, tmp.alloc);
     lua_settop(state, 0);
 
     lua_pushliteral(state, "@");
@@ -442,7 +443,7 @@ lua_runtime_execute_file_results(lua_runtime_t *runtime, str_t path, int result_
     status = luaL_loadbufferx(state, source_data, (size_t)source.len, chunk_name, "t");
     lua_remove(state, -2); // chunk name
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   if (status != LUA_OK) {
     const char *error = lua_tostring(state, -1);
@@ -615,3 +616,4 @@ lua_runtime_resume(lua_runtime_t *runtime, lua_State *thread, int arg_count, int
   }
   return status;
 }
+

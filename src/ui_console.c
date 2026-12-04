@@ -1,13 +1,14 @@
 #include "ui_console.h"
 
+#include "overdub/arena.h"
+#include "overdub/str.h"
+#include "overdub/unreal.h"
+
 #include "config.h"
 #include "globals.h"
 #include "log.h"
 #include "lua_mod_runtime.h"
-#include "scratch.h"
-#include "str.h"
 #include "ui_nuklear.h"
-#include "unreal.h"
 
 #include <stdio.h>
 #include <windows.h>
@@ -376,7 +377,7 @@ ui_console_store_line(ui_console_t *console, ui_console_log_level_t level, str_t
 }
 
 void
-ui_console_init(ui_console_t *console, arena_t *arena)
+ui_console_init(ui_console_t *console, allocator_t alloc)
 {
   if (console->inited) {
     return;
@@ -390,14 +391,14 @@ ui_console_init(ui_console_t *console, arena_t *arena)
 
   uint64_t line_stride = (uint64_t)console->max_line_len + UI_CONSOLE_PREFIX_CAP;
 
-  console->lines             = ARENA_PUSH_ARRAY_ZERO(arena, ui_console_line_t, console->max_lines);
-  console->line_text_storage = ARENA_PUSH_ARRAY_ZERO(arena, uint8_t, (uint64_t)console->max_lines * line_stride);
+  console->lines             = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, ui_console_line_t, console->max_lines);
+  console->line_text_storage = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, uint8_t, (uint64_t)console->max_lines * line_stride);
 
-  console->input_buf = ARENA_PUSH_ARRAY_ZERO(arena, uint8_t, console->input_max);
+  console->input_buf = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, uint8_t, console->input_max);
   console->input     = str_make(console->input_buf, 0);
 
-  console->history         = ARENA_PUSH_ARRAY_ZERO(arena, str_t, console->history_max);
-  console->history_storage = ARENA_PUSH_ARRAY_ZERO(arena, uint8_t, (uint64_t)console->history_max *(uint64_t)console->input_max);
+  console->history         = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, str_t, console->history_max);
+  console->history_storage = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, uint8_t, (uint64_t)console->history_max *(uint64_t)console->input_max);
 
   console->cfg.toggle_bind    = keybind_parse(CONFIG_NK_CONSOLE_DEFAULT_TOGGLE_KEY, KEYBIND_NULL);
   console->cfg.auto_scroll    = true;
@@ -465,20 +466,20 @@ ui_console_commit_cfg(ui_console_t *console)
 }
 
 void
-ui_console_save_cfg(ui_console_t *console, arena_t *arena, str_list_t *lines)
+ui_console_save_cfg(ui_console_t *console, allocator_t alloc, str_list_t *lines)
 {
   ASSERT(console != NULL);
   ASSERT(lines != NULL);
 
-  str_t toggle_bind_str = keybind_to_str(console->cfg.toggle_bind, arena);
+  str_t toggle_bind_str = keybind_to_str(console->cfg.toggle_bind, alloc);
 
-  str_list_push_fmt(arena, lines, "toggle_keybind = %.*s", STR_ARG(toggle_bind_str));
-  str_list_push_fmt(arena, lines, "auto_scroll    = %.*s", STR_ARG(STR_BOOL(console->cfg.auto_scroll)));
-  str_list_push_fmt(arena, lines, "wrap_lines     = %.*s", STR_ARG(STR_BOOL(console->cfg.wrap_lines)));
-  str_list_push_fmt(arena, lines, "show_timestamp = %.*s", STR_ARG(STR_BOOL(console->cfg.show_timestamp)));
-  str_list_push_fmt(arena, lines, "show_log_level = %.*s", STR_ARG(STR_BOOL(console->cfg.show_log_level)));
-  str_list_push_fmt(arena, lines, "position       = %.*s", STR_ARG(ui_console_position_to_str(console->cfg.position)));
-  str_list_push_fmt(arena, lines, "min_level      = %.*s", STR_ARG(ui_console_log_level_to_str(console->cfg.min_level)));
+  str_list_push_str_fmt(alloc, lines, "toggle_keybind = %.*s", STR_ARG(toggle_bind_str));
+  str_list_push_str_fmt(alloc, lines, "auto_scroll    = %.*s", STR_ARG(STR_BOOL(console->cfg.auto_scroll)));
+  str_list_push_str_fmt(alloc, lines, "wrap_lines     = %.*s", STR_ARG(STR_BOOL(console->cfg.wrap_lines)));
+  str_list_push_str_fmt(alloc, lines, "show_timestamp = %.*s", STR_ARG(STR_BOOL(console->cfg.show_timestamp)));
+  str_list_push_str_fmt(alloc, lines, "show_log_level = %.*s", STR_ARG(STR_BOOL(console->cfg.show_log_level)));
+  str_list_push_str_fmt(alloc, lines, "position       = %.*s", STR_ARG(ui_console_position_to_str(console->cfg.position)));
+  str_list_push_str_fmt(alloc, lines, "min_level      = %.*s", STR_ARG(ui_console_log_level_to_str(console->cfg.min_level)));
 }
 
 bool
@@ -525,15 +526,15 @@ ui_console_append_log(ui_console_t *console, const log_message_t *message)
   char timestamp[UI_CONSOLE_TIMESTAMP_CAP];
   ui_console_message_timestamp(message, timestamp);
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_list_t lines = str_split_lines(tmp.arena, message->text);
+    str_list_t lines = str_split_lines(tmp.alloc, message->text);
 
     for (str_node_t *node = lines.first; node; node = node->next) {
       ui_console_store_line(console, ui_console_level_from_log(message->level), node->str, timestamp);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 void
@@ -582,7 +583,7 @@ ui_console_unreal_output(void *user, str_t text, elog_verbosity_type_t verbosity
 static bool
 ui_console_execute_builtin(ui_console_t *console, mod_manager_t *mod_manager, str_t cmd_name, str_t cmd_args)
 {
-  if (str_equal(cmd_name, STR_LIT("help"), STR_CMP_FLAG_IGNORE_CASE)) {
+  if (str_equal(cmd_name, STR_LIT("help"), STR_CMP_IGNORE_CASE)) {
     CONSOLE_INFO("Overdub commands:");
     CONSOLE_INFO("  :help - List available commands");
     CONSOLE_INFO("  :unreal <command> - Execute an Unreal console command");
@@ -612,7 +613,7 @@ ui_console_execute_builtin(ui_console_t *console, mod_manager_t *mod_manager, st
     return true;
   }
 
-  if (str_equal(cmd_name, STR_LIT("unreal"), STR_CMP_FLAG_IGNORE_CASE)) {
+  if (str_equal(cmd_name, STR_LIT("unreal"), STR_CMP_IGNORE_CASE)) {
     if (str_is_empty(cmd_args)) {
       CONSOLE_ERROR("Usage: :unreal <command>");
       return true;
@@ -1159,3 +1160,4 @@ ui_console_draw(ui_console_t *console, struct nk_context *ctx, mod_manager_t *mo
     ui_console_close(console);
   }
 }
+

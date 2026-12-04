@@ -1,13 +1,13 @@
+#include "overdub/input.h"
+#include "overdub/arena.h"
+#include "overdub/unreal.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
+
 #include "input.h"
 
 #include "actions.h"
-#include "unreal.h"
-
-#include "arena.h"
 #include "globals.h"
-#include "scratch.h"
-#include "str.h"
-#include "types.h"
 
 #include <windows.h>
 
@@ -321,15 +321,15 @@ static input_mod_flags_t
 mod_flags_from_keys_state(fmodifier_keys_state_t s)
 {
   input_mod_flags_t flags = 0;
-  if (s.is_left_shift_down | s.is_right_shift_down) {
+  if ((s.flags & MODIFIER_KEY_LEFT_SHIFT) || (s.flags & MODIFIER_KEY_RIGHT_SHIFT)) {
     flags |= INPUT_MOD_SHIFT;
   }
 
-  if (s.is_left_control_down | s.is_right_control_down) {
+  if ((s.flags & MODIFIER_KEY_LEFT_CONTROL) || (s.flags & MODIFIER_KEY_RIGHT_CONTROL)) {
     flags |= INPUT_MOD_CTRL;
   }
 
-  if (s.is_left_alt_down | s.is_right_alt_down) {
+  if ((s.flags & MODIFIER_KEY_LEFT_ALT) || (s.flags & MODIFIER_KEY_RIGHT_ALT)) {
     flags |= INPUT_MOD_ALT;
   }
   return flags;
@@ -768,7 +768,7 @@ keybind_parse(str_t str, keybind_t default_val)
   keybind_t result = {0};
 
   str = str_trim_space(str);
-  if (str_is_empty(str) || str_equal(str, STR_LIT("None"), STR_CMP_FLAG_IGNORE_CASE)) {
+  if (str_is_empty(str) || str_equal(str, STR_LIT("None"), STR_CMP_IGNORE_CASE)) {
     return KEYBIND_NULL;
   }
 
@@ -802,7 +802,7 @@ keybind_parse(str_t str, keybind_t default_val)
 
     input_key_kind_t key = INPUT_KEY_NONE;
     for (int i = 0; i < COUNTOF(g_key_aliases); ++i) {
-      if (str_equal(token, g_key_aliases[i].name, STR_CMP_FLAG_IGNORE_CASE)) {
+      if (str_equal(token, g_key_aliases[i].name, STR_CMP_IGNORE_CASE)) {
         key = g_key_aliases[i].key;
         break;
       }
@@ -947,11 +947,11 @@ keybind_utf8_write(keybind_t bind, void *buf, uint64_t cap)
 }
 
 str_t
-keybind_to_str(keybind_t bind, arena_t *arena)
+keybind_to_str(keybind_t bind, allocator_t a)
 {
   str_t     result = STR_NULL;
   uint64_t  len    = keybind_utf8_len(bind);
-  uint8_t  *buf    = ARENA_PUSH_ARRAY_ZERO(arena, uint8_t, len + 1);
+  uint8_t  *buf    = ALLOCATOR_ALLOC_ARRAY_ZERO(a, uint8_t, len + 1);
   if (buf) {
     ASSERT(keybind_utf8_write(bind, buf, len) == len);
     buf[len] = '\0';

@@ -1,8 +1,6 @@
-#include "scratch.h"
 #include "uobject_search_internal.h"
 
 #include "globals.h"
-#include "unreal_prop.h"
 
 bool
 uobject_item_matches_record(fuobject_item_t *item, record_t *record)
@@ -27,7 +25,7 @@ record_matches_query(search_tool_t *tool, record_t *record)
     return false;
   }
 
-  if (entry->header.len == 0) {
+  if (unreal_fname_entry_header_len(entry->header) == 0) {
     return false;
   }
 
@@ -401,7 +399,7 @@ select_visible_tick(search_tool_t *tool, uint64_t start_us)
 void
 start_search(search_tool_t *tool, str_t query)
 {
-  tmp_arena_t tmp = scratch_begin(NULL);
+  // temp_t tmp = temp_begin();
   {
     query_set(&tool->search.query, query);
 
@@ -418,5 +416,5 @@ start_search(search_tool_t *tool, str_t query)
       rebuild_matches(tool);
     }
   }
-  scratch_end(tmp);
+  // temp_end(tmp);
 }

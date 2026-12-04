@@ -1,8 +1,10 @@
 #include "ui_manager.h"
-#include "input.h"
+
+#include "overdub/arena.h"
+#include "overdub/input.h"
+#include "overdub/str.h"
+
 #include "mod_manager.h"
-#include "scratch.h"
-#include "str.h"
 #include "ui_console.h"
 #include "ui_mod_manager.h"
 #include "ui_nuklear.h"
@@ -75,12 +77,12 @@ nk_clipboard_paste(nk_handle usr, struct nk_text_edit *edit)
     if (w) {
       str16_t s16 = str16_from_wstr(w);
       if (!str16_is_empty(s16)) {
-        tmp_arena_t tmp = scratch_begin(NULL);
-
-        str_t s = str_from_str16(tmp.arena, s16);
-        nk_textedit_paste(edit, (const char *)s.data, (int)s.len);
-
-        scratch_end(tmp);
+        temp_t tmp = temp_begin();
+        {
+          str_t s = str_from_str16(tmp.alloc, s16);
+          nk_textedit_paste(edit, (const char *)s.data, (int)s.len);
+        }
+        temp_end(tmp);
       }
       GlobalUnlock(h);
     }
@@ -105,32 +107,32 @@ nk_clipboard_copy(nk_handle usr, const char *text, int len)
   EmptyClipboard();
 
   if (len > 0) {
-    tmp_arena_t tmp = scratch_begin(NULL);
+    temp_t tmp = temp_begin();
+    {
+      str_t   s   = str_make((uint8_t *)text, (uint64_t)len);
+      str16_t s16 = str16_from_str(tmp.alloc, s);
 
-    str_t   s   = str_make((uint8_t *)text, (uint64_t)len);
-    str16_t s16 = str16_from_str(tmp.arena, s);
-
-    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(s16.len + 1) * sizeof(s16.data[0]));
-    if (mem) {
-      wchar_t *w = (wchar_t *)GlobalLock(mem);
-      if (w) {
-        mem_copy(w, s16.data, s16.len * sizeof(s16.data[0]));
-        w[s16.len] = L'\0';
-        GlobalUnlock(mem);
-        SetClipboardData(CF_UNICODETEXT, mem);
-      } else {
-        GlobalFree(mem);
+      HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(s16.len + 1) * sizeof(s16.data[0]));
+      if (mem) {
+        wchar_t *w = (wchar_t *)GlobalLock(mem);
+        if (w) {
+          mem_copy(w, s16.data, s16.len * sizeof(s16.data[0]));
+          w[s16.len] = L'\0';
+          GlobalUnlock(mem);
+          SetClipboardData(CF_UNICODETEXT, mem);
+        } else {
+          GlobalFree(mem);
+        }
       }
     }
-
-    scratch_end(tmp);
+    temp_end(tmp);
   }
 
   CloseClipboard();
 }
 
 void
-ui_manager_preinit(ui_manager_t *manager, mod_manager_t *mod_manager, arena_t *arena)
+ui_manager_preinit(ui_manager_t *manager, mod_manager_t *mod_manager, allocator_t alloc)
 {
   ASSERT(mod_manager != NULL);
 
@@ -143,7 +145,7 @@ ui_manager_preinit(ui_manager_t *manager, mod_manager_t *mod_manager, arena_t *a
     .vh                       = 0,
   };
 
-  ui_console_init(&manager->console, arena);
+  ui_console_init(&manager->console, alloc);
 }
 
 static void
@@ -1026,3 +1028,4 @@ ui_manager_on_frame_end(ui_manager_t *manager, unsigned int vw, unsigned int vh)
 
   nk_osk(ctx, nk_osk_place(ctx, nk_rect(0.0f, 0.0f, (float)vw, (float)vh), 640.0f, 280.0f));
 }
+

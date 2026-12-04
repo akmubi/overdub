@@ -1,8 +1,9 @@
 #include "lua_overdub_input.h"
 
+#include "overdub/str.h"
+
 #include "globals.h"
 #include "lua_overdub.h"
-#include "str.h"
 
 #include "lua/src/lauxlib.h"
 #include "lua/src/lua.h"

@@ -1,12 +1,13 @@
 #include "ui_mod_manager.h"
-#include "arena.h"
+
+#include "overdub/arena.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
+
 #include "config.h"
 #include "globals.h"
 #include "lua_mod_runtime.h"
 #include "mod_manager.h"
-#include "scratch.h"
-#include "str.h"
-#include "types.h"
 #include "ui_keybind_capture.h"
 #include "ui_nuklear.h"
 #include "vendor_stb.h"
@@ -191,19 +192,19 @@ form_enum(struct nk_context *ctx, struct nk_grid_state *state, str_t label, str_
 
   form_key_value_begin(ctx, &grid, state, label, desc, (dirty) ? UI_C_GOLD : UI_C_TEXT);
   {
-    tmp_arena_t tmp = scratch_begin(NULL);
+    temp_t tmp = temp_begin();
     {
       int          count  = (int)enum_vals.count;
-      const char **values = ARENA_PUSH_ARRAY_ZERO(tmp.arena, const char *, count);
+      const char **values = ALLOCATOR_ALLOC_ARRAY_ZERO(tmp.alloc, const char *, count);
       ASSERT(values);
       for (int i = 0; i < count; ++i) {
-        values[i] = str_push_cstr(tmp.arena, enum_vals.items[i]);
+        values[i] = str_to_cstr(tmp.alloc, enum_vals.items[i]);
         ASSERT(values[i]);
       }
 
       *idx = nk_combo(ctx, values, count, *idx, 18, nk_vec2(nk_widget_width(ctx), 160.0f));
     }
-    scratch_end(tmp);
+    temp_end(tmp);
   }
   form_key_value_end(&grid);
 
@@ -501,7 +502,7 @@ spawn_context_to_str(mod_spawn_context_kind_t kind)
 }
 
 static str_t
-mod_status_text(mod_t *m, arena_t *arena)
+mod_status_text(mod_t *m, allocator_t alloc)
 {
   if (!m) {
     return STR_LIT("Unknown");
@@ -511,39 +512,39 @@ mod_status_text(mod_t *m, arena_t *arena)
     return mod_is_active(m) ? STR_LIT("Active") : STR_LIT("Inactive");
   }
 
-  tmp_arena_t tmp = scratch_begin(arena);
-  str_t       out = STR_NULL;
+  temp_t tmp = temp_begin_conflict(alloc);
+  str_t  out = STR_NULL;
   {
     str_list_t parts = {0};
 
     if (m->has_code && m->dll.err_stage != MOD_DLL_ERROR_NONE) {
-      str_list_push(tmp.arena, &parts, STR_LIT("Code"));
+      str_list_push_str(tmp.alloc, &parts, STR_LIT("Code"));
     }
 
     if (m->has_lua && m->lua.err_msg.len > 0) {
-      str_list_push(tmp.arena, &parts, STR_LIT("Lua"));
+      str_list_push_str(tmp.alloc, &parts, STR_LIT("Lua"));
     }
 
     if (m->has_blueprints) {
       for (int i = 0; i < m->blueprint_count; ++i) {
         if (m->blueprints[i].err_stage != MOD_BP_ERROR_NONE) {
-          str_list_push(tmp.arena, &parts, STR_LIT("Blueprints"));
+          str_list_push_str(tmp.alloc, &parts, STR_LIT("Blueprints"));
           break;
         }
       }
     }
 
     if (m->has_assets && m->asset.state == MOD_ASSET_STATE_ERROR) {
-      str_list_push(tmp.arena, &parts, STR_LIT("Asset"));
+      str_list_push_str(tmp.alloc, &parts, STR_LIT("Asset"));
     }
 
     if (parts.count <= 0) {
       out = STR_LIT("Error");
     } else {
-      out = str_list_join(arena, parts, STR_LIT("Error ("), STR_LIT(", "), STR_LIT(")"));
+      out = str_list_join(alloc, parts, STR_LIT("Error ("), STR_LIT(", "), STR_LIT(")"));
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   return out;
 }
@@ -636,7 +637,7 @@ draw_mod_header(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *man
 {
   static struct nk_grid_state grid_state = {0};
 
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
     struct nk_color badge_bg     = nk_rgba(0, 0, 0, 96);
     struct nk_color badge_fg     = nk_rgba(228, 232, 238, 255);
@@ -650,7 +651,7 @@ draw_mod_header(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *man
     str_list_t issues = {0};
 
     if (m->enabled) {
-      issues = mod_keybind_issues(manager, &globals.actions, ui->selected, tmp.arena);
+      issues = mod_keybind_issues(manager, &globals.actions, ui->selected, tmp.alloc);
     }
 
     if (mod_has_any_errors(m)) {
@@ -662,17 +663,17 @@ draw_mod_header(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *man
     }
 
     if (m->dll.is_builtin) {
-      kind_text = str_push_fmt(tmp.arena, "%.*s (builtin)", STR_ARG(mod_kind_to_str(m->kind)));
+      kind_text = str_fmt(tmp.alloc, "%.*s (builtin)", STR_ARG(mod_kind_to_str(m->kind)));
     } else {
       kind_text = mod_kind_to_str(m->kind);
     }
 
-    author_text  = str_push_fmt(tmp.arena, "%.*s", STR_ARG(m->manifest.info.author));
-    version_text = str_push_fmt(tmp.arena, "%d.%d.%d", VERSION_ARG(m->manifest.info.version));
-    status_text  = mod_status_text(m, tmp.arena);
+    author_text  = str_fmt(tmp.alloc, "%.*s", STR_ARG(m->manifest.info.author));
+    version_text = str_fmt(tmp.alloc, MOD_VERSION_FMT, MOD_VERSION_ARG(m->manifest.info.version));
+    status_text  = mod_status_text(m, tmp.alloc);
 
     if (!mod_has_any_errors(m) && issues.count > 0) {
-      status_text = str_push_fmt(tmp.arena, "%.*s (keybind issues)", STR_ARG(status_text));
+      status_text = str_fmt(tmp.alloc, "%.*s (keybind issues)", STR_ARG(status_text));
     }
 
     struct nk_text_options wrapped_text = {
@@ -704,7 +705,7 @@ draw_mod_header(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *man
 
     draw_spacer(ctx, 2.0f);
 
-    str_list_t lines = str_split_lines(tmp.arena, m->manifest.info.description);
+    str_list_t lines = str_split_lines(tmp.alloc, m->manifest.info.description);
     for (str_node_t *node = lines.first; node; node = node->next) {
       ui_str_ex(ctx, node->str, &wrapped_text);
     }
@@ -748,7 +749,7 @@ draw_mod_header(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *man
 
     draw_spacer(ctx, 2.0f);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static bool
@@ -781,7 +782,7 @@ static void
 draw_config_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, mod_t *m)
 {
   static struct nk_grid_state option_grid_state = {0};
-  tmp_arena_t tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   if (nk_tree_state_push(ctx, NK_TREE_TAB, "Config", &ui->inspector.options_open)) {
     if (!draw_custom_config(ctx, m)) {
       bool dirty = false;
@@ -852,7 +853,7 @@ draw_config_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t 
     }
     nk_tree_pop(ctx);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
@@ -953,10 +954,10 @@ draw_assets_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t 
     }
 
     if (nk_tree_state_push(ctx, NK_TREE_NODE, "Runtime", &ui->inspector.assets_runtime_open)) {
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
         draw_key_value(ctx, &runtime_grid, STR_LIT("Mount state:"), mod_asset_state_to_str(m->asset.state), UI_C_TEXT, false);
-        draw_key_value(ctx, &runtime_grid, STR_LIT("Priority:"), str_push_fmt(tmp.arena, "%d", m->asset.priority), UI_C_TEXT, false);
+        draw_key_value(ctx, &runtime_grid, STR_LIT("Priority:"), str_fmt(tmp.alloc, "%d", m->asset.priority), UI_C_TEXT, false);
         if (m->asset.state == MOD_ASSET_STATE_ERROR) {
           str_t err_msg = err_msg_as_str(m->asset.last_error);
           if (!str_is_empty(err_msg)) {
@@ -964,7 +965,7 @@ draw_assets_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t 
           }
         }
       }
-      scratch_end(tmp);
+      temp_end(tmp);
       nk_tree_pop(ctx);
     }
 
@@ -1007,7 +1008,7 @@ draw_blueprints_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manage
 
   if (nk_tree_state_push(ctx, NK_TREE_TAB, "Blueprints", &ui->inspector.blueprints_open)) {
     if (nk_tree_state_push(ctx, NK_TREE_NODE, "Blueprint definition", &ui->inspector.blueprints_info_open)) {
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       for (int i = 0; i < m->blueprint_count; ++i) {
         mod_blueprint_info_t *info = &m->manifest.blueprints[i];
 
@@ -1021,14 +1022,14 @@ draw_blueprints_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manage
           }
 
           if (keybind_is_valid(info->default_spawn_keybind)) {
-            str_t keybind_str = keybind_to_str(info->default_spawn_keybind, tmp.arena);
+            str_t keybind_str = keybind_to_str(info->default_spawn_keybind, tmp.alloc);
             draw_key_value(ctx, &info_grid, STR_LIT("Default keybind:"), keybind_str, UI_C_TEXT, true);
           }
         }
         draw_spacer(ctx, 4.0f);
       }
 
-      scratch_end(tmp);
+      temp_end(tmp);
       nk_tree_pop(ctx);
     }
 
@@ -1039,12 +1040,12 @@ draw_blueprints_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manage
 
         draw_section_title(ctx, "%d. %.*s", i + 1, STR_ARG(info->id));
         {
-          tmp_arena_t tmp = scratch_begin(NULL);
+          temp_t tmp = temp_begin();
           {
             draw_key_value(ctx, &runtime_grid, STR_LIT("Active:"),   STR_BOOL(rt->active),                     (rt->active) ? UI_C_GREEN : UI_C_RED, false);
-            draw_key_value(ctx, &runtime_grid, STR_LIT("Instance:"), str_push_fmt(tmp.arena, "%p", rt->actor), UI_C_TEXT,                            false);
+            draw_key_value(ctx, &runtime_grid, STR_LIT("Instance:"), str_fmt(tmp.alloc, "%p", rt->actor), UI_C_TEXT,                            false);
           }
-          scratch_end(tmp);
+          temp_end(tmp);
         }
 
         if (rt->err_stage != MOD_BP_ERROR_NONE) {
@@ -1267,7 +1268,7 @@ draw_reorder_content(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t
   {
     nk_layout_row_push(ctx, list_w);
     if (nk_group_begin(ctx, "reorder.list", 0)) {
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
 
       nk_layout_row_dynamic(ctx, 24.0f, 1);
       for (int i = 0; i < ui->reorder.order_count; ++i) {
@@ -1277,9 +1278,9 @@ draw_reorder_content(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t
         }
 
         nk_bool selected = (i == ui->reorder.selected_idx);
-        str_t   kind     = str_push_fmt(tmp.arena, "[%.*s]", STR_ARG(mod_kind_to_str(m->kind)));
+        str_t   kind     = str_fmt(tmp.alloc, "[%.*s]", STR_ARG(mod_kind_to_str(m->kind)));
         str_t   name     = m->manifest.info.name;
-        str_t   line     = str_push_fmt(tmp.arena, "%02d. %-6.*s %.*s", i + 1, STR_ARG(kind), STR_ARG(name));
+        str_t   line     = str_fmt(tmp.alloc, "%02d. %-6.*s %.*s", i + 1, STR_ARG(kind), STR_ARG(name));
 
         nk_selectable_text(ctx, (char *)line.data, (int)line.len, NK_TEXT_LEFT, &selected);
         if (selected) {
@@ -1287,7 +1288,7 @@ draw_reorder_content(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t
         }
       }
 
-      scratch_end(tmp);
+      temp_end(tmp);
       nk_group_end(ctx);
     }
 
@@ -1679,3 +1680,4 @@ ui_mod_manager_init(ui_mod_manager_t *ui, ui_keybind_capture_t *cap)
     .inited   = true,
   };
 }
+

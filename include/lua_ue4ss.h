@@ -1,11 +1,12 @@
 #ifndef LUA_UE4SS_H
 #define LUA_UE4SS_H
 
-#include "arena.h"
-#include "input.h"
+#include "overdub/arena.h"
+#include "overdub/input.h"
+#include "overdub/str.h"
+
 #include "lua_runtime.h"
 #include "lua_unreal_prop.h"
-#include "str.h"
 
 typedef struct lua_ue4ss_command_s lua_ue4ss_command_t;
 struct lua_ue4ss_command_s {
@@ -87,7 +88,7 @@ struct lua_ue4ss_context_s {
   str_t                        mod_dir_name;
   str_t                        mod_id;
   str_t                        entry_path;
-  arena_t                     *arena;
+  allocator_t                  alloc;
   lua_runtime_t               *runtime;
   lua_ue4ss_command_t         *commands;
   int                          command_count;
@@ -122,7 +123,7 @@ struct lua_ue4ss_context_s {
 };
 
 bool
-lua_ue4ss_context_init(lua_ue4ss_context_t *context, arena_t *arena, lua_runtime_t *runtime);
+lua_ue4ss_context_init(lua_ue4ss_context_t *context, allocator_t alloc, lua_runtime_t *runtime);
 void
 lua_ue4ss_context_deinit(lua_ue4ss_context_t *context);
 

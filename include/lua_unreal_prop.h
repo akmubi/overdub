@@ -1,7 +1,7 @@
 #ifndef LUA_UNREAL_PROP_H
 #define LUA_UNREAL_PROP_H
 
-#include "unreal_prop.h"
+#include "overdub/unreal.h"
 
 typedef struct lua_State lua_State;
 

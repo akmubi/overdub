@@ -1,13 +1,14 @@
 #ifndef UI_CONSOLE_H
 #define UI_CONSOLE_H
 
-#include "input.h"
+#include "overdub/input.h"
+#include "overdub/str.h"
+#include "overdub/types.h"
+
 #include "lua_runtime.h"
 #include "lua_unreal_prop.h"
 #include "log.h"
 #include "mod_manager.h"
-#include "str.h"
-#include "types.h"
 #include "ui_nuklear.h"
 
 #include "vendor_nuklear.h"
@@ -120,7 +121,7 @@ struct ui_console_s {
 };
 
 void
-ui_console_init(ui_console_t *console, arena_t *arena);
+ui_console_init(ui_console_t *console, allocator_t alloc);
 void
 ui_console_on_frame_begin(ui_console_t *console, uint64_t frame_counter);
 void
@@ -146,7 +147,7 @@ ui_console_load_cfg(ui_console_t *console, str_list_t lines);
 void
 ui_console_commit_cfg(ui_console_t *console);
 void
-ui_console_save_cfg(ui_console_t *console, arena_t *arena, str_list_t *lines);
+ui_console_save_cfg(ui_console_t *console, allocator_t alloc, str_list_t *lines);
 bool
 ui_console_cfg_is_dirty(ui_console_t *console);
 

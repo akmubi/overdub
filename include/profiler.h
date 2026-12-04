@@ -1,7 +1,7 @@
 #ifndef PROFILER_H
 #define PROFILER_H
 
-#include "types.h"
+#include "overdub/types.h"
 
 #define PROF_MAX_ZONES (256)
 
@@ -56,3 +56,4 @@ void
 profiler_log_report(void);
 
 #endif /* PROFILER_H */
+

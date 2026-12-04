@@ -1,7 +1,7 @@
-#include "unreal_prop.h"
+#include "overdub/arena.h"
+#include "overdub/unreal.h"
 
 #include "globals.h"
-#include "scratch.h"
 #include "signatures.h"
 
 typedef struct unreal_prop_vector4_s {
@@ -82,10 +82,10 @@ unreal_ustruct_find_prop(ustruct_t *s, str_t name)
 }
 
 static inline str_t
-unreal_fprop_class_push_type_name(arena_t *arena, str_t prefix, uclass_t *cls)
+unreal_fprop_class_push_type_name(allocator_t alloc, str_t prefix, uclass_t *cls)
 {
-  str_t cls_name = cls ? unreal_uobject_push_name((uobject_t *)cls, arena) : STR_LIT("<unknown>");
-  return str_push_fmt(arena, "%.*s<%.*s>", STR_ARG(prefix), STR_ARG(cls_name));
+  str_t cls_name = cls ? unreal_uobject_push_name((uobject_t *)cls, alloc) : STR_LIT("<unknown>");
+  return str_fmt(alloc, "%.*s<%.*s>", STR_ARG(prefix), STR_ARG(cls_name));
 }
 
 unreal_prop_kind_t
@@ -186,9 +186,9 @@ unreal_fprop_class_is_a(fprop_t *prop, fname_t name)
 }
 
 str_t
-unreal_fprop_push_type_name(fprop_t *prop, arena_t *arena)
+unreal_fprop_push_type_name(fprop_t *prop, allocator_t alloc)
 {
-  if (!prop || !prop->cls || !arena) {
+  if (!prop || !prop->cls) {
     return STR_LIT("<null>");
   }
 
@@ -224,37 +224,37 @@ unreal_fprop_push_type_name(fprop_t *prop, arena_t *arena)
 
   if (unreal_fprop_class_is(prop, globals.unreal.obj_prop)) {
     fprop_obj_base_t *p = (fprop_obj_base_t *)prop;
-    return unreal_fprop_class_push_type_name(arena, STR_LIT("Object"), p->prop_class);
+    return unreal_fprop_class_push_type_name(alloc, STR_LIT("Object"), p->prop_class);
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.class_prop)) {
     fprop_class_t *p = (fprop_class_t *)prop;
-    return unreal_fprop_class_push_type_name(arena, STR_LIT("Class"), p->meta_class);
+    return unreal_fprop_class_push_type_name(alloc, STR_LIT("Class"), p->meta_class);
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.soft_obj_prop)) {
     fprop_obj_base_t *p = (fprop_obj_base_t *)prop;
-    return unreal_fprop_class_push_type_name(arena, STR_LIT("SoftObject"), p->prop_class);
+    return unreal_fprop_class_push_type_name(alloc, STR_LIT("SoftObject"), p->prop_class);
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.soft_class_prop)) {
     fprop_class_soft_t *p = (fprop_class_soft_t *)prop;
-    return unreal_fprop_class_push_type_name(arena, STR_LIT("SoftClass"), p->meta_class);
+    return unreal_fprop_class_push_type_name(alloc, STR_LIT("SoftClass"), p->meta_class);
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.weak_obj_prop)) {
     fprop_obj_base_t *p = (fprop_obj_base_t *)prop;
-    return unreal_fprop_class_push_type_name(arena, STR_LIT("WeakObject"), p->prop_class);
+    return unreal_fprop_class_push_type_name(alloc, STR_LIT("WeakObject"), p->prop_class);
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.lazy_obj_prop)) {
     fprop_obj_base_t *p = (fprop_obj_base_t *)prop;
-    return unreal_fprop_class_push_type_name(arena, STR_LIT("LazyObject"), p->prop_class);
+    return unreal_fprop_class_push_type_name(alloc, STR_LIT("LazyObject"), p->prop_class);
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.interface_prop)) {
     fprop_iface_t *p = (fprop_iface_t *)prop;
-    return unreal_fprop_class_push_type_name(arena, STR_LIT("Interface"), p->iface_class);
+    return unreal_fprop_class_push_type_name(alloc, STR_LIT("Interface"), p->iface_class);
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.struct_prop)) {
@@ -264,64 +264,64 @@ unreal_fprop_push_type_name(fprop_t *prop, arena_t *arena)
       return STR_LIT("<unknown struct>");
     }
 
-    return unreal_uobject_push_name((uobject_t *)p->script_struct, arena);
+    return unreal_uobject_push_name((uobject_t *)p->script_struct, alloc);
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.enum_prop)) {
     fprop_enum_t *p         = (fprop_enum_t *)prop;
-    str_t         enum_name = p->uenum ? unreal_uobject_push_name((uobject_t *)p->uenum, arena) : STR_LIT("<unknown>");
+    str_t         enum_name = p->uenum ? unreal_uobject_push_name((uobject_t *)p->uenum, alloc) : STR_LIT("<unknown>");
 
     if (p->underlying_prop) {
-      str_t underlying_type_name = unreal_fprop_push_type_name(&p->underlying_prop->base, arena);
-      return str_push_fmt(arena, "Enum<%.*s:%.*s>", STR_ARG(enum_name), STR_ARG(underlying_type_name));
+      str_t underlying_type_name = unreal_fprop_push_type_name(&p->underlying_prop->base, alloc);
+      return str_fmt(alloc, "Enum<%.*s:%.*s>", STR_ARG(enum_name), STR_ARG(underlying_type_name));
     }
-    return str_push_fmt(arena, "Enum<%.*s>", STR_ARG(enum_name));
+    return str_fmt(alloc, "Enum<%.*s>", STR_ARG(enum_name));
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.array_prop)) {
     fprop_array_t *p               = (fprop_array_t *)prop;
-    str_t          inner_type_name = unreal_fprop_push_type_name(p->inner, arena);
-    return str_push_fmt(arena, "TArray<%.*s>", STR_ARG(inner_type_name));
+    str_t          inner_type_name = unreal_fprop_push_type_name(p->inner, alloc);
+    return str_fmt(alloc, "TArray<%.*s>", STR_ARG(inner_type_name));
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.set_prop)) {
     fprop_set_t *p              = (fprop_set_t *)prop;
-    str_t        elem_type_name = unreal_fprop_push_type_name(p->elem_prop, arena);
-    return str_push_fmt(arena, "TSet<%.*s>", STR_ARG(elem_type_name));
+    str_t        elem_type_name = unreal_fprop_push_type_name(p->elem_prop, alloc);
+    return str_fmt(alloc, "TSet<%.*s>", STR_ARG(elem_type_name));
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.map_prop)) {
     fprop_map_t *p               = (fprop_map_t *)prop;
-    str_t        key_type_name   = unreal_fprop_push_type_name(p->key_prop, arena);
-    str_t        value_type_name = unreal_fprop_push_type_name(p->val_prop, arena);
-    return str_push_fmt(arena, "TMap<%.*s, %.*s>", STR_ARG(key_type_name), STR_ARG(value_type_name));
+    str_t        key_type_name   = unreal_fprop_push_type_name(p->key_prop, alloc);
+    str_t        value_type_name = unreal_fprop_push_type_name(p->val_prop, alloc);
+    return str_fmt(alloc, "TMap<%.*s, %.*s>", STR_ARG(key_type_name), STR_ARG(value_type_name));
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.delegate_prop)) {
     fprop_delegate_t *p   = (fprop_delegate_t *)prop;
-    str_t             sig = p->signature_func ? unreal_uobject_push_name((uobject_t *)p->signature_func, arena) : STR_LIT("<unknown>");
-    return str_push_fmt(arena, "Delegate<%.*s>", STR_ARG(sig));
+    str_t             sig = p->signature_func ? unreal_uobject_push_name((uobject_t *)p->signature_func, alloc) : STR_LIT("<unknown>");
+    return str_fmt(alloc, "Delegate<%.*s>", STR_ARG(sig));
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.mcast_delegate_prop)) {
     fprop_mcast_delegate_t *p   = (fprop_mcast_delegate_t *)prop;
-    str_t                   sig = p->signature_func ? unreal_uobject_push_name((uobject_t *)p->signature_func, arena) : STR_LIT("<unknown>");
-    return str_push_fmt(arena, "MulticastDelegate<%.*s>", STR_ARG(sig));
+    str_t                   sig = p->signature_func ? unreal_uobject_push_name((uobject_t *)p->signature_func, alloc) : STR_LIT("<unknown>");
+    return str_fmt(alloc, "MulticastDelegate<%.*s>", STR_ARG(sig));
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.mcast_inline_delegate_prop)) {
     fprop_mcast_delegate_t *p   = (fprop_mcast_delegate_t *)prop;
-    str_t                   sig = p->signature_func ? unreal_uobject_push_name((uobject_t *)p->signature_func, arena) : STR_LIT("<unknown>");
-    return str_push_fmt(arena, "MulticastInlineDelegate<%.*s>", STR_ARG(sig));
+    str_t                   sig = p->signature_func ? unreal_uobject_push_name((uobject_t *)p->signature_func, alloc) : STR_LIT("<unknown>");
+    return str_fmt(alloc, "MulticastInlineDelegate<%.*s>", STR_ARG(sig));
   }
 
   if (unreal_fprop_class_is(prop, globals.unreal.mcast_sparse_delegate_prop)) {
     fprop_mcast_delegate_t *p   = (fprop_mcast_delegate_t *)prop;
-    str_t                   sig = p->signature_func ? unreal_uobject_push_name((uobject_t *)p->signature_func, arena) : STR_LIT("<unknown>");
-    return str_push_fmt(arena, "MulticastSparseDelegate<%.*s>", STR_ARG(sig));
+    str_t                   sig = p->signature_func ? unreal_uobject_push_name((uobject_t *)p->signature_func, alloc) : STR_LIT("<unknown>");
+    return str_fmt(alloc, "MulticastSparseDelegate<%.*s>", STR_ARG(sig));
   }
 
-  return unreal_fname_to_str(prop->cls->name, arena);
+  return unreal_fname_to_str(prop->cls->name, alloc);
 }
 
 bool
@@ -509,9 +509,9 @@ unreal_fprop_read_name(fprop_t *prop, const void *value, fname_t *out)
 }
 
 bool
-unreal_fprop_read_string(fprop_t *prop, const void *value, arena_t *arena, str_t *out)
+unreal_fprop_read_string(fprop_t *prop, const void *value, allocator_t alloc, str_t *out)
 {
-  if (!prop || !value || !arena || !out) {
+  if (!prop || !value || !out) {
     return false;
   }
 
@@ -553,14 +553,14 @@ unreal_fprop_read_string(fprop_t *prop, const void *value, arena_t *arena, str_t
     return false;
   }
 
-  *out = unreal_fstring_to_str(*string, arena);
+  *out = unreal_fstring_to_str(*string, alloc);
   return string->len <= 1 || out->data != NULL;
 }
 
 bool
-unreal_fprop_read_soft_path(fprop_t *prop, const void *value, arena_t *arena, str_t *out)
+unreal_fprop_read_soft_path(fprop_t *prop, const void *value, allocator_t alloc, str_t *out)
 {
-  if (!prop || !value || !arena || !out) {
+  if (!prop || !value || !out) {
     return false;
   }
 
@@ -572,14 +572,14 @@ unreal_fprop_read_soft_path(fprop_t *prop, const void *value, arena_t *arena, st
 
   const unreal_prop_soft_object_ptr_t *soft = (const unreal_prop_soft_object_ptr_t *)value;
 
-  str_t asset = unreal_fname_to_str(soft->path.asset_path_name, arena);
-  str_t sub   = unreal_fstring_to_str(soft->path.sub_path_string, arena);
+  str_t asset = unreal_fname_to_str(soft->path.asset_path_name, alloc);
+  str_t sub   = unreal_fstring_to_str(soft->path.sub_path_string, alloc);
   if (str_is_empty(asset)) {
     *out = STR_NULL;
   } else if (str_is_empty(sub)) {
     *out = asset;
   } else {
-    *out = str_push_fmt(arena, "%.*s:%.*s", STR_ARG(asset), STR_ARG(sub));
+    *out = str_fmt(alloc, "%.*s:%.*s", STR_ARG(asset), STR_ARG(sub));
   }
 
   return str_is_empty(asset) || out->data != NULL;
@@ -1089,37 +1089,37 @@ unreal_fprop_delegate_unbind(uobject_t *owner, fprop_t *prop, const fscript_dele
 }
 
 static str_t
-unreal_fstring_push_plain(const fstring_t *string, arena_t *arena)
+unreal_fstring_push_plain(const fstring_t *string, allocator_t alloc)
 {
   if (!string || !string->data || string->len <= 0 || string->len > 4096) {
     return STR_NULL;
   }
-  return str_from_str16(arena, str16_make(string->data, (uint64_t)string->len));
+  return str_from_str16(alloc, str16_make(string->data, (uint64_t)string->len));
 }
 
 static str_t
-unreal_fstring_push_quoted(const fstring_t *string, arena_t *arena)
+unreal_fstring_push_quoted(const fstring_t *string, allocator_t alloc)
 {
-  str_t plain = unreal_fstring_push_plain(string, arena);
-  return str_push_fmt(arena, "\"%.*s\"", STR_ARG(plain));
+  str_t plain = unreal_fstring_push_plain(string, alloc);
+  return str_fmt(alloc, "\"%.*s\"", STR_ARG(plain));
 }
 
 static str_t
-unreal_uobject_push_value_summary(uobject_t *object, arena_t *arena)
+unreal_uobject_push_value_summary(uobject_t *object, allocator_t alloc)
 {
   if (!object) {
     return STR_LIT("null");
   }
 
   if (!unreal_uobject_is_valid(object)) {
-    return str_push_fmt(arena, "<invalid %p>", object);
+    return str_fmt(alloc, "<invalid %p>", object);
   }
 
-  return unreal_uobject_push_full_name(object, arena);
+  return unreal_uobject_push_full_name(object, alloc);
 }
 
 static str_t
-unreal_fweak_object_push_summary(fweak_object_ptr_t weak, arena_t *arena)
+unreal_fweak_object_push_summary(fweak_object_ptr_t weak, allocator_t alloc)
 {
   if (weak.object_idx < 0 || weak.object_serial <= 0) {
     return STR_LIT("null");
@@ -1127,86 +1127,87 @@ unreal_fweak_object_push_summary(fweak_object_ptr_t weak, arena_t *arena)
 
   uobject_t *object = unreal_fweak_object_resolve(weak);
   if (object) {
-    return unreal_uobject_push_full_name(object, arena);
+    return unreal_uobject_push_full_name(object, alloc);
   }
 
-  return str_push_fmt(arena, "<stale Index=%d Serial=%d>", weak.object_idx, weak.object_serial);
+  return str_fmt(alloc, "<stale Index=%d Serial=%d>", weak.object_idx, weak.object_serial);
 }
 
 str_t
-unreal_fscript_delegate_push_summary(const fscript_delegate_t *delegate, arena_t *arena)
+unreal_fscript_delegate_push_summary(const fscript_delegate_t *delegate, allocator_t alloc)
 {
-  if (!delegate || !arena) {
+  if (!delegate) {
     return STR_NULL;
   }
 
-  str_t function_name = unreal_fname_to_str(delegate->function_name, arena);
-  str_t object_name   = unreal_fweak_object_push_summary(delegate->object, arena);
+  str_t function_name = unreal_fname_to_str(delegate->function_name, alloc);
+  str_t object_name   = unreal_fweak_object_push_summary(delegate->object, alloc);
   if (str_is_empty(function_name)) {
-    return str_push_fmt(arena, "%.*s.<none>", STR_ARG(object_name));
+    return str_fmt(alloc, "%.*s.<none>", STR_ARG(object_name));
   }
-  return str_push_fmt(arena, "%.*s.%.*s", STR_ARG(object_name), STR_ARG(function_name));
+  return str_fmt(alloc, "%.*s.%.*s", STR_ARG(object_name), STR_ARG(function_name));
 }
 
 static str_t
-unreal_fprop_push_hex_summary(const void *value, int32_t value_size, arena_t *arena)
+unreal_fprop_push_hex_summary(const void *value, int32_t value_size, allocator_t alloc)
 {
-  if (!value || value_size <= 0 || !arena) {
+  if (!value || value_size <= 0) {
     return STR_NULL;
   }
 
   const uint8_t *bytes  = (const uint8_t *)value;
   str_t          result = STR_NULL;
-  tmp_arena_t    tmp    = scratch_begin(arena);
+
+  temp_t tmp = temp_begin_conflict(alloc);
   {
     str_list_t list = {0};
     for (int32_t i = 0; i < value_size; ++i) {
-      str_list_push(tmp.arena, &list, str_push_fmt(tmp.arena, "%02X", (uint32_t)bytes[i]));
+      str_list_push_str(tmp.alloc, &list, str_fmt(tmp.alloc, "%02X", (uint32_t)bytes[i]));
     }
 
-    str_t body = str_list_join(tmp.arena, list, STR_NULL, STR_LIT(" "), STR_NULL);
-    result     = str_push_fmt(arena, "raw bytes (%d): %.*s", value_size, STR_ARG(body));
+    str_t body = str_list_join(tmp.alloc, list, STR_NULL, STR_LIT(" "), STR_NULL);
+    result     = str_fmt(alloc, "raw bytes (%d): %.*s", value_size, STR_ARG(body));
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
 static str_t
-unreal_fsoft_object_path_push_summary(const fsoft_object_path_t *path, arena_t *arena)
+unreal_fsoft_object_path_push_summary(const fsoft_object_path_t *path, allocator_t alloc)
 {
   if (!path) {
     return STR_LIT("null");
   }
 
-  str_t asset = unreal_fname_to_str(path->asset_path_name, arena);
-  str_t sub   = unreal_fstring_push_plain(&path->sub_path_string, arena);
+  str_t asset = unreal_fname_to_str(path->asset_path_name, alloc);
+  str_t sub   = unreal_fstring_push_plain(&path->sub_path_string, alloc);
   if (str_is_empty(asset) && str_is_empty(sub)) {
     return STR_LIT("null");
   }
 
   if (str_is_empty(sub)) {
-    return str_push_fmt(arena, "\"%.*s\"", STR_ARG(asset));
+    return str_fmt(alloc, "\"%.*s\"", STR_ARG(asset));
   }
-  return str_push_fmt(arena, "\"%.*s:%.*s\"", STR_ARG(asset), STR_ARG(sub));
+  return str_fmt(alloc, "\"%.*s:%.*s\"", STR_ARG(asset), STR_ARG(sub));
 }
 
 static str_t
-unreal_fsoft_object_push_summary(const void *value, int32_t value_size, arena_t *arena)
+unreal_fsoft_object_push_summary(const void *value, int32_t value_size, allocator_t alloc)
 {
   if (value_size == (int32_t)sizeof(fsoft_object_path_t)) {
-    return unreal_fsoft_object_path_push_summary((const fsoft_object_path_t *)value, arena);
+    return unreal_fsoft_object_path_push_summary((const fsoft_object_path_t *)value, alloc);
   }
 
   if (value_size >= (int32_t)sizeof(unreal_prop_soft_object_ptr_t)) {
     const unreal_prop_soft_object_ptr_t *soft = (const unreal_prop_soft_object_ptr_t *)value;
     uobject_t *object = unreal_fweak_object_resolve(soft->weak);
-    return object ? unreal_uobject_push_full_name(object, arena) : unreal_fsoft_object_path_push_summary(&soft->path, arena);
+    return object ? unreal_uobject_push_full_name(object, alloc) : unreal_fsoft_object_path_push_summary(&soft->path, alloc);
   }
   return STR_NULL;
 }
 
 static str_t
-unreal_ftext_push_summary(const ftext_t *text, arena_t *arena)
+unreal_ftext_push_summary(const ftext_t *text, allocator_t alloc)
 {
   if (!text || !text->text_data.obj) {
     return STR_LIT("null");
@@ -1214,16 +1215,16 @@ unreal_ftext_push_summary(const ftext_t *text, arena_t *arena)
 
   itext_data_t *data = text->text_data.obj;
   if (!data->vtable || !data->vtable->get_display_string) {
-    return str_push_fmt(arena, "\"\" Flags=0x%X", (uint32_t)text->flags);
+    return str_fmt(alloc, "\"\" Flags=0x%X", (uint32_t)text->flags);
   }
 
   fstring_t *display_string = data->vtable->get_display_string(data);
-  str_t      display        = unreal_fstring_push_plain(display_string, arena);
-  return str_push_fmt(arena, "\"%.*s\" Flags=0x%X", STR_ARG(display), (uint32_t)text->flags);
+  str_t      display        = unreal_fstring_push_plain(display_string, alloc);
+  return str_fmt(alloc, "\"%.*s\" Flags=0x%X", STR_ARG(display), (uint32_t)text->flags);
 }
 
 static str_t
-unreal_fprop_push_struct_summary(fprop_t *prop, const void *value, int32_t value_size, arena_t *arena)
+unreal_fprop_push_struct_summary(fprop_t *prop, const void *value, int32_t value_size, allocator_t alloc)
 {
   if (unreal_fprop_struct_is(prop, globals.unreal.vector)                 ||
       unreal_fprop_struct_is(prop, globals.unreal.vector_net_quantize)    ||
@@ -1232,46 +1233,46 @@ unreal_fprop_push_struct_summary(fprop_t *prop, const void *value, int32_t value
       unreal_fprop_struct_is(prop, globals.unreal.vector_net_quantize_normal)) {
     if (value_size >= (int32_t)sizeof(fvector_t)) {
       const fvector_t *v = (const fvector_t *)value;
-      return str_push_fmt(arena, "{X=%.3f Y=%.3f Z=%.3f}", v->x, v->y, v->z);
+      return str_fmt(alloc, "{X=%.3f Y=%.3f Z=%.3f}", v->x, v->y, v->z);
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.vector2d)) {
     if (value_size >= (int32_t)sizeof(fvector2d_t)) {
       const fvector2d_t *v = (const fvector2d_t *)value;
-      return str_push_fmt(arena, "{X=%.3f Y=%.3f}", v->x, v->y);
+      return str_fmt(alloc, "{X=%.3f Y=%.3f}", v->x, v->y);
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.vector4)) {
     if (value_size >= (int32_t)sizeof(unreal_prop_vector4_t)) {
       const unreal_prop_vector4_t *v = (const unreal_prop_vector4_t *)value;
-      return str_push_fmt(arena, "{X=%.3f Y=%.3f Z=%.3f W=%.3f}", v->x, v->y, v->z, v->w);
+      return str_fmt(alloc, "{X=%.3f Y=%.3f Z=%.3f W=%.3f}", v->x, v->y, v->z, v->w);
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.rotator)) {
     if (value_size >= 3 * (int32_t)sizeof(float)) {
       const float *r = (const float *)value;
-      return str_push_fmt(arena, "{Pitch=%.3f Yaw=%.3f Roll=%.3f}", r[0], r[1], r[2]);
+      return str_fmt(alloc, "{Pitch=%.3f Yaw=%.3f Roll=%.3f}", r[0], r[1], r[2]);
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.quat)) {
     if (value_size >= (int32_t)sizeof(fquat_t)) {
       const fquat_t *q = (const fquat_t *)value;
-      return str_push_fmt(arena, "{X=%.3f Y=%.3f Z=%.3f W=%.3f}", q->x, q->y, q->z, q->w);
+      return str_fmt(alloc, "{X=%.3f Y=%.3f Z=%.3f W=%.3f}", q->x, q->y, q->z, q->w);
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.color)) {
     if (value_size >= 4) {
       const uint8_t *c = (const uint8_t *)value;
-      return str_push_fmt(arena, "{R=%u G=%u B=%u A=%u}", c[2], c[1], c[0], c[3]);
+      return str_fmt(alloc, "{R=%u G=%u B=%u A=%u}", c[2], c[1], c[0], c[3]);
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.linear_color)) {
     if (value_size >= (int32_t)sizeof(unreal_prop_linear_color_t)) {
       const unreal_prop_linear_color_t *c = (const unreal_prop_linear_color_t *)value;
-      return str_push_fmt(arena, "{R=%.3f G=%.3f B=%.3f A=%.3f}", c->r, c->g, c->b, c->a);
+      return str_fmt(alloc, "{R=%.3f G=%.3f B=%.3f A=%.3f}", c->r, c->g, c->b, c->a);
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.key)) {
     if (value_size >= (int32_t)sizeof(fkey_t)) {
-      str_t name = unreal_fname_to_str(((const fkey_t *)value)->name, arena);
+      str_t name = unreal_fname_to_str(((const fkey_t *)value)->name, alloc);
       return str_is_empty(name) ? STR_LIT("None") : name;
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.gameplay_tag)) {
     if (value_size >= (int32_t)sizeof(fgameplay_tag_t)) {
-      str_t name = unreal_fname_to_str(((const fgameplay_tag_t *)value)->tag_name, arena);
+      str_t name = unreal_fname_to_str(((const fgameplay_tag_t *)value)->tag_name, alloc);
       return str_is_empty(name) ? STR_LIT("None") : name;
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.gameplay_tag_container)) {
@@ -1281,28 +1282,28 @@ unreal_fprop_push_struct_summary(fprop_t *prop, const void *value, int32_t value
         return STR_LIT("[]");
       }
 
-      int32_t     count  = MIN_VAL(container->gameplay_tags.num, 2);
-      str_t       result = STR_LIT("[]");
-      tmp_arena_t tmp    = scratch_begin(arena);
+      int32_t count  = MIN_VAL(container->gameplay_tags.num, 2);
+      str_t   result = STR_LIT("[]");
+      temp_t  tmp    = temp_begin_conflict(alloc);
       {
         str_list_t list = {0};
         for (int32_t i = 0; i < count; ++i) {
-          str_t name = unreal_fname_to_str(container->gameplay_tags.data[i].tag_name, tmp.arena);
-          str_list_push(tmp.arena, &list, str_is_empty(name) ? STR_LIT("None") : name);
+          str_t name = unreal_fname_to_str(container->gameplay_tags.data[i].tag_name, tmp.alloc);
+          str_list_push_str(tmp.alloc, &list, str_is_empty(name) ? STR_LIT("None") : name);
         }
 
         str_t suffix = container->gameplay_tags.num > count
-                       ? str_push_fmt(tmp.arena, "] +%d", container->gameplay_tags.num - count)
+                       ? str_fmt(tmp.alloc, "] +%d", container->gameplay_tags.num - count)
                        : STR_LIT("]");
-        result = str_list_join(arena, list, STR_LIT("["), STR_LIT(", "), suffix);
+        result = str_list_join(alloc, list, STR_LIT("["), STR_LIT(", "), suffix);
       }
-      scratch_end(tmp);
+      temp_end(tmp);
       return result;
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.guid)) {
     if (value_size >= (int32_t)sizeof(fguid_t)) {
       const fguid_t *g = (const fguid_t *)value;
-      return str_push_fmt(arena, "{%08X-%04X-%04X-%04X-%04X%08X}",
+      return str_fmt(alloc, "{%08X-%04X-%04X-%04X-%04X%08X}",
                           g->a,
                          (g->b >> 16) & 0xFFFF, g->b & 0xFFFF,
                          (g->c >> 16) & 0xFFFF, g->c & 0xFFFF,
@@ -1311,12 +1312,12 @@ unreal_fprop_push_struct_summary(fprop_t *prop, const void *value, int32_t value
   } else if (unreal_fprop_struct_is(prop, globals.unreal.int_point)) {
     if (value_size >= (int32_t)sizeof(unreal_prop_int_point_t)) {
       const unreal_prop_int_point_t *p = (const unreal_prop_int_point_t *)value;
-      return str_push_fmt(arena, "{X=%d Y=%d}", p->x, p->y);
+      return str_fmt(alloc, "{X=%d Y=%d}", p->x, p->y);
     }
   } else if (unreal_fprop_struct_is(prop, globals.unreal.int_vector)) {
     if (value_size >= (int32_t)sizeof(unreal_prop_int_vector_t)) {
       const unreal_prop_int_vector_t *v = (const unreal_prop_int_vector_t *)value;
-      return str_push_fmt(arena, "{X=%d Y=%d Z=%d}", v->x, v->y, v->z);
+      return str_fmt(alloc, "{X=%d Y=%d Z=%d}", v->x, v->y, v->z);
     }
   }
 
@@ -1325,12 +1326,12 @@ unreal_fprop_push_struct_summary(fprop_t *prop, const void *value, int32_t value
     return STR_LIT("{...}");
   }
 
-  str_t hex = unreal_fprop_push_hex_summary(value, value_size, arena);
-  return str_push_fmt(arena, "<no reflected fields> %.*s", STR_ARG(hex));
+  str_t hex = unreal_fprop_push_hex_summary(value, value_size, alloc);
+  return str_fmt(alloc, "<no reflected fields> %.*s", STR_ARG(hex));
 }
 
 static str_t
-unreal_fprop_push_enum_summary(fprop_enum_t *prop, const void *value, arena_t *arena)
+unreal_fprop_push_enum_summary(fprop_enum_t *prop, const void *value, allocator_t alloc)
 {
   if (!prop->underlying_prop) {
     return STR_LIT("<enum has no underlying property>");
@@ -1346,24 +1347,24 @@ unreal_fprop_push_enum_summary(fprop_enum_t *prop, const void *value, arena_t *a
   if (prop->uenum) {
     for (int32_t i = 0; i < prop->uenum->names.num; ++i) {
       if (prop->uenum->names.data[i].value == signed_value) {
-        name = unreal_fname_to_str(prop->uenum->names.data[i].key, arena);
+        name = unreal_fname_to_str(prop->uenum->names.data[i].key, alloc);
         break;
       }
     }
   }
 
   if (!str_is_empty(name)) {
-    return str_push_fmt(arena, "%.*s (%lld)", STR_ARG(name), (long long)signed_value);
+    return str_fmt(alloc, "%.*s (%lld)", STR_ARG(name), (long long)signed_value);
   }
 
-  return integer.is_signed ? str_push_fmt(arena, "%lld", (long long)signed_value)
-                           : str_push_fmt(arena, "%llu", (unsigned long long)integer.value);
+  return integer.is_signed ? str_fmt(alloc, "%lld", (long long)signed_value)
+                           : str_fmt(alloc, "%llu", (unsigned long long)integer.value);
 }
 
 str_t
-unreal_fprop_push_value_summary(fprop_t *prop, const void *value, int32_t value_size, arena_t *arena)
+unreal_fprop_push_value_summary(fprop_t *prop, const void *value, int32_t value_size, allocator_t alloc)
 {
-  if (!prop || !value || prop->elem_size <= 0 || value_size < prop->elem_size || !arena) {
+  if (!prop || !value || prop->elem_size <= 0 || value_size < prop->elem_size) {
     return STR_NULL;
   }
 
@@ -1385,14 +1386,14 @@ unreal_fprop_push_value_summary(fprop_t *prop, const void *value, int32_t value_
       if (!unreal_fprop_read_integer(prop, value, &integer)) {
         return STR_NULL;
       }
-      return integer.is_signed ? str_push_fmt(arena, "%lld", (long long)(int64_t)integer.value)
-                               : str_push_fmt(arena, "%llu", (unsigned long long)integer.value);
+      return integer.is_signed ? str_fmt(alloc, "%lld", (long long)(int64_t)integer.value)
+                               : str_fmt(alloc, "%llu", (unsigned long long)integer.value);
     }
 
     case UNREAL_PROP_KIND_FLOAT:
     case UNREAL_PROP_KIND_DOUBLE: {
       double result = 0.0;
-      return unreal_fprop_read_real(prop, value, &result) ? str_push_fmt(arena, "%.3f", result) : STR_NULL;
+      return unreal_fprop_read_real(prop, value, &result) ? str_fmt(alloc, "%.3f", result) : STR_NULL;
     }
 
     case UNREAL_PROP_KIND_NAME: {
@@ -1400,37 +1401,37 @@ unreal_fprop_push_value_summary(fprop_t *prop, const void *value, int32_t value_
       if (value_size < (int32_t)sizeof(name_value) || !unreal_fprop_read_name(prop, value, &name_value)) {
         return STR_NULL;
       }
-      str_t name = unreal_fname_to_str(name_value, arena);
-      return str_push_fmt(arena, "\"%.*s\"", STR_ARG(name));
+      str_t name = unreal_fname_to_str(name_value, alloc);
+      return str_fmt(alloc, "\"%.*s\"", STR_ARG(name));
     }
 
     case UNREAL_PROP_KIND_STRING: {
       return value_size >= (int32_t)sizeof(fstring_t)
-             ? unreal_fstring_push_quoted((const fstring_t *)value, arena)
+             ? unreal_fstring_push_quoted((const fstring_t *)value, alloc)
              : STR_NULL;
     }
 
     case UNREAL_PROP_KIND_TEXT: {
       return value_size >= (int32_t)sizeof(ftext_t)
-             ? unreal_ftext_push_summary((const ftext_t *)value, arena)
+             ? unreal_ftext_push_summary((const ftext_t *)value, alloc)
              : STR_NULL;
     }
 
     case UNREAL_PROP_KIND_OBJECT:
     case UNREAL_PROP_KIND_CLASS: {
       return value_size >= (int32_t)sizeof(uobject_t *)
-             ? unreal_uobject_push_value_summary(unreal_fprop_get_object((fprop_obj_base_t *)prop, value), arena)
+             ? unreal_uobject_push_value_summary(unreal_fprop_get_object((fprop_obj_base_t *)prop, value), alloc)
              : STR_NULL;
     }
 
     case UNREAL_PROP_KIND_SOFT_OBJECT:
     case UNREAL_PROP_KIND_SOFT_CLASS: {
-      return unreal_fsoft_object_push_summary(value, value_size, arena);
+      return unreal_fsoft_object_push_summary(value, value_size, alloc);
     }
 
     case UNREAL_PROP_KIND_WEAK_OBJECT: {
       return value_size >= (int32_t)sizeof(fweak_object_ptr_t)
-             ? unreal_fweak_object_push_summary(*(const fweak_object_ptr_t *)value, arena)
+             ? unreal_fweak_object_push_summary(*(const fweak_object_ptr_t *)value, alloc)
              : STR_NULL;
     }
 
@@ -1442,14 +1443,14 @@ unreal_fprop_push_value_summary(fprop_t *prop, const void *value, int32_t value_
       const unreal_prop_lazy_object_ptr_t *lazy = (const unreal_prop_lazy_object_ptr_t *)value;
       uobject_t *object = unreal_fweak_object_resolve(lazy->weak);
       if (object) {
-        return unreal_uobject_push_full_name(object, arena);
+        return unreal_uobject_push_full_name(object, alloc);
       }
 
       const fguid_t *guid = &lazy->object_id;
       if (guid->a == 0 && guid->b == 0 && guid->c == 0 && guid->d == 0) {
         return STR_LIT("null");
       }
-      return str_push_fmt(arena, "{%08X-%08X-%08X-%08X}", guid->a, guid->b, guid->c, guid->d);
+      return str_fmt(alloc, "{%08X-%08X-%08X-%08X}", guid->a, guid->b, guid->c, guid->d);
     }
 
     case UNREAL_PROP_KIND_INTERFACE: {
@@ -1458,13 +1459,13 @@ unreal_fprop_push_value_summary(fprop_t *prop, const void *value, int32_t value_
       }
 
       const unreal_prop_script_interface_t *interface = (const unreal_prop_script_interface_t *)value;
-      str_t object = unreal_uobject_push_value_summary(interface->object, arena);
-      return str_push_fmt(arena, "%.*s Interface=%p", STR_ARG(object), interface->interface_ptr);
+      str_t object = unreal_uobject_push_value_summary(interface->object, alloc);
+      return str_fmt(alloc, "%.*s Interface=%p", STR_ARG(object), interface->interface_ptr);
     }
 
     case UNREAL_PROP_KIND_DELEGATE: {
       return value_size >= (int32_t)sizeof(fscript_delegate_t)
-             ? unreal_fscript_delegate_push_summary((const fscript_delegate_t *)value, arena)
+             ? unreal_fscript_delegate_push_summary((const fscript_delegate_t *)value, alloc)
              : STR_NULL;
     }
 
@@ -1474,15 +1475,15 @@ unreal_fprop_push_value_summary(fprop_t *prop, const void *value, int32_t value_
         return STR_NULL;
       }
       const fmulticast_script_delegate_t *list = (const fmulticast_script_delegate_t *)value;
-      return str_push_fmt(arena, "Num=%d Max=%d Data=%p", list->num, list->max, list->data);
+      return str_fmt(alloc, "Num=%d Max=%d Data=%p", list->num, list->max, list->data);
     }
 
     case UNREAL_PROP_KIND_MULTICAST_SPARSE_DELEGATE: {
-      return str_push_fmt(arena, "SparseDelegate 0x%02X", (uint32_t)*(const uint8_t *)value);
+      return str_fmt(alloc, "SparseDelegate 0x%02X", (uint32_t)*(const uint8_t *)value);
     }
 
     case UNREAL_PROP_KIND_STRUCT: {
-      return unreal_fprop_push_struct_summary(prop, value, value_size, arena);
+      return unreal_fprop_push_struct_summary(prop, value, value_size, alloc);
     }
 
     case UNREAL_PROP_KIND_ARRAY: {
@@ -1492,14 +1493,14 @@ unreal_fprop_push_value_summary(fprop_t *prop, const void *value, int32_t value_
       }
 
       const fscript_array_t *array = (const fscript_array_t *)value;
-      return str_push_fmt(arena, "Num=%d Max=%d Data=%p", num, array->max, array->data);
+      return str_fmt(alloc, "Num=%d Max=%d Data=%p", num, array->max, array->data);
     }
 
     case UNREAL_PROP_KIND_SET: {
       int32_t num       = unreal_set_num(value, (fprop_set_t *)prop);
       int32_t max_index = unreal_set_max_index(value, (fprop_set_t *)prop);
       return num >= 0 && max_index >= 0
-             ? str_push_fmt(arena, "Num=%d Slots=%d", num, max_index)
+             ? str_fmt(alloc, "Num=%d Slots=%d", num, max_index)
              : STR_LIT("<invalid set>");
     }
 
@@ -1507,16 +1508,16 @@ unreal_fprop_push_value_summary(fprop_t *prop, const void *value, int32_t value_
       int32_t num       = unreal_map_num(value, (fprop_map_t *)prop);
       int32_t max_index = unreal_map_max_index(value, (fprop_map_t *)prop);
       return num >= 0 && max_index >= 0
-             ? str_push_fmt(arena, "Num=%d Slots=%d", num, max_index)
+             ? str_fmt(alloc, "Num=%d Slots=%d", num, max_index)
              : STR_LIT("<invalid map>");
     }
 
     case UNREAL_PROP_KIND_ENUM: {
-      return unreal_fprop_push_enum_summary((fprop_enum_t *)prop, value, arena);
+      return unreal_fprop_push_enum_summary((fprop_enum_t *)prop, value, alloc);
     }
 
     default: {
-      return unreal_fprop_push_hex_summary(value, value_size, arena);
+      return unreal_fprop_push_hex_summary(value, value_size, alloc);
     }
   }
 }
@@ -2000,19 +2001,19 @@ unreal_fprop_import_text_direct(fprop_t *prop, const wchar_t *text, void *value,
 }
 
 bool
-unreal_fprop_import_text(fprop_t *prop, void *value, uobject_t *owner, str_t text, arena_t *arena)
+unreal_fprop_import_text(fprop_t *prop, void *value, uobject_t *owner, str_t text)
 {
   uint64_t size      = unreal_fprop_complete_size(prop);
   int32_t  alignment = unreal_fprop_min_alignment(prop);
-  if (size == 0 || alignment <= 0 || !value || !text.data || !arena) {
+  if (size == 0 || alignment <= 0 || !value || !text.data) {
     return false;
   }
 
-  bool        result = false;
-  tmp_arena_t tmp    = scratch_begin(arena);
+  bool   result = false;
+  temp_t tmp    = temp_begin();
   {
-    str16_t wide = str16_from_str(tmp.arena, text);
-    void   *copy = arena_push_aligned(tmp.arena, size, (uint64_t)alignment);
+    str16_t wide = str16_from_str(tmp.alloc, text);
+    void   *copy = allocator_alloc(tmp.alloc, size, (uint64_t)alignment);
     if (wide.data && copy && unreal_fprop_initialize_value(prop, copy)) {
       if (unreal_fprop_copy_single_value(prop, copy, value)) {
         const wchar_t *end = unreal_fprop_import_text_direct(prop, (const wchar_t *)wide.data, copy, owner);
@@ -2039,7 +2040,7 @@ unreal_fprop_import_text(fprop_t *prop, void *value, uobject_t *owner, str_t tex
       unreal_fprop_destroy_value(prop, copy);
     }
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return result;
 }
 
@@ -2452,13 +2453,13 @@ unreal_prop_snapshot_copy_text(unreal_prop_snapshot_builder_t *builder, unreal_p
     builder->truncated  = true;
   }
 
-  return str_push_copy(builder->arena, str_slice(text, 0, length));
+  return str_copy(builder->alloc, str_slice(text, 0, length));
 }
 
 static unreal_prop_snapshot_t *
 unreal_prop_snapshot_alloc(unreal_prop_snapshot_builder_t *builder)
 {
-  if (!builder || !builder->arena || builder->node_count >= builder->max_nodes) {
+  if (!builder || builder->node_count >= builder->max_nodes) {
     if (builder) {
       builder->truncated = true;
     }
@@ -2466,7 +2467,7 @@ unreal_prop_snapshot_alloc(unreal_prop_snapshot_builder_t *builder)
     return NULL;
   }
 
-  unreal_prop_snapshot_t *snapshot = ARENA_PUSH_ZERO(builder->arena, unreal_prop_snapshot_t);
+  unreal_prop_snapshot_t *snapshot = ALLOCATOR_ALLOC_ZERO(builder->alloc, unreal_prop_snapshot_t);
   if (snapshot) {
     snapshot->expanded   = true;
     builder->node_count += 1;
@@ -2500,21 +2501,21 @@ unreal_prop_snapshot_is_object_reference(unreal_prop_kind_t kind)
 static void
 unreal_prop_snapshot_set_metadata(unreal_prop_snapshot_builder_t *builder, unreal_prop_snapshot_t *snapshot, fprop_t *prop, str_t name)
 {
-  tmp_arena_t tmp = scratch_begin(builder->arena);
+  temp_t tmp = temp_begin_conflict(builder->alloc);
   {
-    str_t type = unreal_fprop_push_type_name(prop, tmp.arena);
+    str_t type = unreal_fprop_push_type_name(prop, tmp.alloc);
 
     snapshot->name       = unreal_prop_snapshot_copy_text(builder, snapshot, name);
     snapshot->type       = unreal_prop_snapshot_copy_text(builder, snapshot, type);
     snapshot->prop_flags = prop->prop_flags;
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static void
 unreal_prop_snapshot_format_leaf(unreal_prop_snapshot_builder_t *builder, unreal_prop_snapshot_t *snapshot, fprop_t *prop, const void *value)
 {
-  tmp_arena_t tmp = scratch_begin(builder->arena);
+  temp_t tmp = temp_begin_conflict(builder->alloc);
   {
     unreal_prop_kind_t kind    = unreal_fprop_get_kind(prop);
     str_t              summary = STR_NULL;
@@ -2529,9 +2530,9 @@ unreal_prop_snapshot_format_leaf(unreal_prop_snapshot_builder_t *builder, unreal
       double real = 0.0;
       if (unreal_fprop_read_real(prop, value, &real)) {
         if (kind == UNREAL_PROP_KIND_FLOAT) {
-          summary = str_push_fmt(tmp.arena, "%.9g", real);
+          summary = str_fmt(tmp.alloc, "%.9g", real);
         } else {
-          summary = str_push_fmt(tmp.arena, "%.17g", real);
+          summary = str_fmt(tmp.alloc, "%.17g", real);
         }
       }
     } else if (kind == UNREAL_PROP_KIND_BYTE   ||
@@ -2545,9 +2546,9 @@ unreal_prop_snapshot_format_leaf(unreal_prop_snapshot_builder_t *builder, unreal
       unreal_prop_integer_t integer = {0};
       if (unreal_fprop_read_integer(prop, value, &integer)) {
         if (integer.is_signed) {
-          summary = str_push_fmt(tmp.arena, "%lld", (long long)(int64_t)integer.value);
+          summary = str_fmt(tmp.alloc, "%lld", (long long)(int64_t)integer.value);
         } else {
-          summary = str_push_fmt(tmp.arena, "%llu", (unsigned long long)integer.value);
+          summary = str_fmt(tmp.alloc, "%llu", (unsigned long long)integer.value);
         }
       }
     } else if (kind == UNREAL_PROP_KIND_ENUM) {
@@ -2558,42 +2559,42 @@ unreal_prop_snapshot_format_leaf(unreal_prop_snapshot_builder_t *builder, unreal
         if (enum_prop->uenum) {
           for (int32_t i = 0; i < enum_prop->uenum->names.num && str_is_empty(summary); ++i) {
             if (enum_prop->uenum->names.data[i].value == integer) {
-              summary = unreal_fname_to_str(enum_prop->uenum->names.data[i].key, tmp.arena);
+              summary = unreal_fname_to_str(enum_prop->uenum->names.data[i].key, tmp.alloc);
             }
           }
         }
 
         if (str_is_empty(summary)) {
-          summary = str_push_fmt(tmp.arena, "%lld", (long long)integer);
+          summary = str_fmt(tmp.alloc, "%lld", (long long)integer);
         }
       }
     } else if (kind == UNREAL_PROP_KIND_NAME) {
       fname_t name_value = {0};
       if (unreal_fprop_read_name(prop, value, &name_value)) {
-        summary = unreal_fname_to_str(name_value, tmp.arena);
+        summary = unreal_fname_to_str(name_value, tmp.alloc);
       }
     } else if (kind == UNREAL_PROP_KIND_STRING || kind == UNREAL_PROP_KIND_TEXT) {
-      bool read = unreal_fprop_read_string(prop, value, tmp.arena, &summary);
+      bool read = unreal_fprop_read_string(prop, value, tmp.alloc, &summary);
       if (read && str_is_empty(summary)) {
         summary = STR_LIT("\"\"");
       }
     } else if (unreal_prop_snapshot_is_object_reference(kind)) {
       uobject_t *object = unreal_fprop_get_referenced_object(prop, value);
       if (!object) {
-        summary = unreal_fprop_push_value_summary(prop, value, prop->elem_size, tmp.arena);
+        summary = unreal_fprop_push_value_summary(prop, value, prop->elem_size, tmp.alloc);
         if (str_is_empty(summary)) {
           summary = STR_LIT("None");
         }
       } else if (!unreal_uobject_is_valid(object)) {
         summary = STR_LIT("<invalid>");
       } else {
-        summary = unreal_uobject_push_name(object, tmp.arena);
-        tooltip = unreal_uobject_push_full_name(object, tmp.arena);
+        summary = unreal_uobject_push_name(object, tmp.alloc);
+        tooltip = unreal_uobject_push_full_name(object, tmp.alloc);
       }
     } else if (kind == UNREAL_PROP_KIND_SOFT_OBJECT || kind == UNREAL_PROP_KIND_SOFT_CLASS) {
-      unreal_fprop_read_soft_path(prop, value, tmp.arena, &summary);
+      unreal_fprop_read_soft_path(prop, value, tmp.alloc, &summary);
     } else {
-      summary = unreal_fprop_push_value_summary(prop, value, prop->elem_size, tmp.arena);
+      summary = unreal_fprop_push_value_summary(prop, value, prop->elem_size, tmp.alloc);
     }
 
     if (str_is_empty(summary)) {
@@ -2603,7 +2604,7 @@ unreal_prop_snapshot_format_leaf(unreal_prop_snapshot_builder_t *builder, unreal
     snapshot->value   = unreal_prop_snapshot_copy_text(builder, snapshot, summary);
     snapshot->tooltip = unreal_prop_snapshot_copy_text(builder, snapshot, tooltip);
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 }
 
 static bool
@@ -2628,7 +2629,7 @@ unreal_prop_snapshot_build_fixed_array(unreal_prop_snapshot_builder_t *builder,
                                        const uint8_t                  *value,
                                        uint32_t                        depth)
 {
-  snapshot->value = str_push_fmt(builder->arena, "Num=%d", prop->array_dim);
+  snapshot->value = str_fmt(builder->alloc, "Num=%d", prop->array_dim);
 
   uint32_t shown = (uint32_t)prop->array_dim;
   if (shown > builder->max_container_elements) {
@@ -2639,9 +2640,9 @@ unreal_prop_snapshot_build_fixed_array(unreal_prop_snapshot_builder_t *builder,
 
   for (uint32_t i = 0; i < shown; ++i) {
     unreal_prop_snapshot_t *child = NULL;
-    tmp_arena_t             tmp   = scratch_begin(builder->arena);
+    temp_t                  tmp   = temp_begin_conflict(builder->alloc);
     {
-      str_t          child_name  = str_push_fmt(tmp.arena, "[%u]", i);
+      str_t          child_name  = str_fmt(tmp.alloc, "[%u]", i);
       const uint8_t *child_value = NULL;
       if (value) {
         child_value = value + (uint64_t)i * (uint64_t)prop->elem_size;
@@ -2649,7 +2650,7 @@ unreal_prop_snapshot_build_fixed_array(unreal_prop_snapshot_builder_t *builder,
 
       child = unreal_fprop_snapshot_build_internal(builder, prop, child_name, child_value, depth + 1, false);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (!child) {
       snapshot->truncated = true;
@@ -2676,7 +2677,7 @@ unreal_prop_snapshot_build_struct(unreal_prop_snapshot_builder_t *builder,
     return;
   }
 
-  snapshot->value = str_push_copy(builder->arena, STR_LIT("{...}"));
+  snapshot->value = str_copy(builder->alloc, STR_LIT("{...}"));
   for (ffield_t *field = struct_prop->script_struct->child_props; field; field = field->next) {
     fprop_t *child_prop = (fprop_t *)field;
     if (!unreal_prop_snapshot_child_layout_valid(prop, child_prop)) {
@@ -2686,9 +2687,9 @@ unreal_prop_snapshot_build_struct(unreal_prop_snapshot_builder_t *builder,
     }
 
     unreal_prop_snapshot_t *child = NULL;
-    tmp_arena_t             tmp   = scratch_begin(builder->arena);
+    temp_t                  tmp   = temp_begin_conflict(builder->alloc);
     {
-      str_t          child_name  = unreal_fname_to_str(child_prop->name, tmp.arena);
+      str_t          child_name  = unreal_fname_to_str(child_prop->name, tmp.alloc);
       const uint8_t *child_value = NULL;
       if (value) {
         child_value = value + child_prop->offset_internal;
@@ -2696,7 +2697,7 @@ unreal_prop_snapshot_build_struct(unreal_prop_snapshot_builder_t *builder,
 
       child = unreal_fprop_snapshot_build_internal(builder, child_prop, child_name, child_value, depth + 1, true);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (!child) {
       snapshot->truncated = true;
@@ -2717,11 +2718,11 @@ unreal_prop_snapshot_build_array(unreal_prop_snapshot_builder_t *builder, unreal
 
   int32_t count = unreal_array_num(value, prop);
   if (count < 0 || !prop->inner) {
-    snapshot->value = str_push_copy(builder->arena, STR_LIT("<invalid array>"));
+    snapshot->value = str_copy(builder->alloc, STR_LIT("<invalid array>"));
     return;
   }
 
-  snapshot->value = str_push_fmt(builder->arena, "Num=%d", count);
+  snapshot->value = str_fmt(builder->alloc, "Num=%d", count);
   int32_t shown   = count;
   if ((uint32_t)shown > builder->max_container_elements) {
     shown               = (int32_t)builder->max_container_elements;
@@ -2738,12 +2739,12 @@ unreal_prop_snapshot_build_array(unreal_prop_snapshot_builder_t *builder, unreal
     }
 
     unreal_prop_snapshot_t *child = NULL;
-    tmp_arena_t             tmp   = scratch_begin(builder->arena);
+    temp_t                  tmp   = temp_begin_conflict(builder->alloc);
     {
-      str_t child_name  = str_push_fmt(tmp.arena, "[%d]", i);
+      str_t child_name  = str_fmt(tmp.alloc, "[%d]", i);
       child = unreal_fprop_snapshot_build_internal(builder, prop->inner, child_name, item, depth + 1, true);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (!child) {
       snapshot->truncated = true;
@@ -2768,11 +2769,11 @@ unreal_prop_snapshot_build_set(unreal_prop_snapshot_builder_t *builder,
   int32_t count     = unreal_set_num(value, prop);
   int32_t max_index = unreal_set_max_index(value, prop);
   if (count < 0 || max_index < 0 || !prop->elem_prop) {
-    snapshot->value = str_push_copy(builder->arena, STR_LIT("<invalid set>"));
+    snapshot->value = str_copy(builder->alloc, STR_LIT("<invalid set>"));
     return;
   }
 
-  snapshot->value = str_push_fmt(builder->arena, "Num=%d", count);
+  snapshot->value = str_fmt(builder->alloc, "Num=%d", count);
   int32_t shown   = 0;
   for (int32_t i = 0; i < max_index && shown < count; ++i) {
     const void *item = unreal_set_get(value, prop, i);
@@ -2787,12 +2788,12 @@ unreal_prop_snapshot_build_set(unreal_prop_snapshot_builder_t *builder,
     }
 
     unreal_prop_snapshot_t *child = NULL;
-    tmp_arena_t             tmp   = scratch_begin(builder->arena);
+    temp_t                  tmp   = temp_begin_conflict(builder->alloc);
     {
-      str_t child_name  = str_push_fmt(tmp.arena, "[%d]", shown);
+      str_t child_name  = str_fmt(tmp.alloc, "[%d]", shown);
       child = unreal_fprop_snapshot_build_internal(builder, prop->elem_prop, child_name, item, depth + 1, true);
     }
-    scratch_end(tmp);
+    temp_end(tmp);
 
     if (!child) {
       snapshot->truncated = true;
@@ -2817,18 +2818,18 @@ unreal_prop_snapshot_build_map_pair(unreal_prop_snapshot_builder_t *builder,
     return NULL;
   }
 
-  tmp_arena_t tmp = scratch_begin(builder->arena);
+  temp_t tmp = temp_begin_conflict(builder->alloc);
   {
-    str_t key_type = unreal_fprop_push_type_name(prop->key_prop, tmp.arena);
-    str_t val_type = unreal_fprop_push_type_name(prop->val_prop, tmp.arena);
-    str_t name     = str_push_fmt(tmp.arena, "[%d]", shown);
-    str_t type     = str_push_fmt(tmp.arena, "TPair<%.*s, %.*s>", STR_ARG(key_type), STR_ARG(val_type));
+    str_t key_type = unreal_fprop_push_type_name(prop->key_prop, tmp.alloc);
+    str_t val_type = unreal_fprop_push_type_name(prop->val_prop, tmp.alloc);
+    str_t name     = str_fmt(tmp.alloc, "[%d]", shown);
+    str_t type     = str_fmt(tmp.alloc, "TPair<%.*s, %.*s>", STR_ARG(key_type), STR_ARG(val_type));
 
     pair->name  = unreal_prop_snapshot_copy_text(builder, pair, name);
     pair->type  = unreal_prop_snapshot_copy_text(builder, pair, type);
-    pair->value = str_push_copy(builder->arena, STR_LIT("{...}"));
+    pair->value = str_copy(builder->alloc, STR_LIT("{...}"));
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   unreal_prop_snapshot_t *key = unreal_fprop_snapshot_build_internal(builder, prop->key_prop, STR_LIT("Key"), key_value, depth + 1, true);
   unreal_prop_snapshot_t *val = unreal_fprop_snapshot_build_internal(builder, prop->val_prop, STR_LIT("Value"), map_value, depth + 1, true);
@@ -2861,11 +2862,11 @@ unreal_prop_snapshot_build_map(unreal_prop_snapshot_builder_t *builder,
   int32_t count     = unreal_map_num(value, prop);
   int32_t max_index = unreal_map_max_index(value, prop);
   if (count < 0 || max_index < 0 || !prop->key_prop || !prop->val_prop) {
-    snapshot->value = str_push_copy(builder->arena, STR_LIT("<invalid map>"));
+    snapshot->value = str_copy(builder->alloc, STR_LIT("<invalid map>"));
     return;
   }
 
-  snapshot->value = str_push_fmt(builder->arena, "Num=%d", count);
+  snapshot->value = str_fmt(builder->alloc, "Num=%d", count);
   int32_t shown   = 0;
   for (int32_t i = 0; i < max_index && shown < count; ++i) {
     const void *key_value = unreal_map_get_key(value, prop, i);
@@ -2921,7 +2922,7 @@ unreal_fprop_snapshot_build_internal(unreal_prop_snapshot_builder_t *builder,
                                     kind == UNREAL_PROP_KIND_MAP;
 
   if (depth >= builder->max_depth && has_children) {
-    snapshot->value     = str_push_copy(builder->arena, STR_LIT("<maximum depth>"));
+    snapshot->value     = str_copy(builder->alloc, STR_LIT("<maximum depth>"));
     snapshot->truncated = true;
     builder->truncated  = true;
   } else if (allow_fixed_array && prop->array_dim > 1) {
@@ -2946,14 +2947,14 @@ unreal_fprop_snapshot_build_internal(unreal_prop_snapshot_builder_t *builder,
 }
 
 void
-unreal_prop_snapshot_builder_init(unreal_prop_snapshot_builder_t *builder, arena_t *arena)
+unreal_prop_snapshot_builder_init(unreal_prop_snapshot_builder_t *builder, allocator_t alloc)
 {
   if (!builder) {
     return;
   }
 
   *builder = (unreal_prop_snapshot_builder_t){
-    .arena                  = arena,
+    .alloc                  = alloc,
     .max_depth              = 8,
     .max_container_elements = 128,
     .max_nodes              = 4096,
@@ -2966,3 +2967,4 @@ unreal_fprop_snapshot_build(unreal_prop_snapshot_builder_t *builder, fprop_t *pr
 {
   return unreal_fprop_snapshot_build_internal(builder, prop, name, value, 0, true);
 }
+

@@ -1,8 +1,9 @@
+#include "overdub/allocator.h"
+#include "overdub/arena.h"
+#include "overdub/overdub.h"
+
 #include "actions.h"
-#include "arena.h"
 #include "builtin.h"
-#include "debug.h"
-#include "file.h"
 #include "game_input.h"
 #include "globals.h"
 #include "hook_chain.h"
@@ -10,12 +11,8 @@
 #include "log.h"
 #include "mod_manager.h"
 #include "nk_d3d12.h"
-#include "path.h"
 #include "profiler.h"
-#include "scratch.h"
 #include "signatures.h"
-#include "str.h"
-#include "types.h"
 #include "ui_manager.h"
 #include "unreal.h"
 
@@ -170,19 +167,19 @@ on_engine_tick_pre(float delta)
   }
 
   if (globals.num_custom_tags > 0) {
-    tmp_arena_t tmp = scratch_begin(NULL);
+    temp_t tmp = temp_begin();
     {
       for (int i = 0; i < globals.num_custom_tags; ++i) {
         fname_t tag_name = globals.custom_tags[i].tag_name;
         if (!unreal_gameplay_tags_manager_add(tag_name)) {
-          LOG_WARN("Failed to add GameplayTag: %.*s", STR_ARG(unreal_fname_to_str(tag_name, tmp.arena)));
+          LOG_WARN("Failed to add GameplayTag: %.*s", STR_ARG(unreal_fname_to_str(tag_name, tmp.alloc)));
         }
       }
 
       unreal_gameplay_tags_manager_broadcast_tree_changed();
       globals.num_custom_tags = 0;
     }
-    scratch_end(tmp);
+    temp_end(tmp);
   }
 
 #if defined BUILD_DEBUG
@@ -209,7 +206,7 @@ on_engine_tick_post(void)
   ui_force_os_cursor_visible_tick();
   send_deferred_key_ups();
 
-  scratch_reset();
+  temp_reset();
 
   globals.frame_counter += 1;
   input_key_clear_transient_state();
@@ -538,26 +535,27 @@ loader_init(HINSTANCE inst)
 {
   uint64_t start = time_now_us();
 
-  globals.module   = inst;
-  globals.perm     = arena_new_dynamic(CONFIG_PERM_ARENA_SIZE, 64 * KB);
-  globals.game_dir = path_module_dir(&globals.perm);
+  globals.perm_arena = arena_new_dynamic(CONFIG_PERM_ARENA_SIZE, 64 * KB);
+  MASSERT(globals.perm_arena.backing != NULL, "failed to create global permanent arena");
 
-  MASSERT(globals.perm.backing != NULL, "failed to create global permanent arena");
+  globals.module   = inst;
+  globals.perm     = arena_allocator(&globals.perm_arena);
+  globals.game_dir = path_module_dir(globals.perm);
 
   ASSERT(!str_is_empty(globals.game_dir));
   MASSERT(dir_exists(globals.game_dir), "invalid game directory: '%.*s'", STR_ARG(globals.game_dir));
 
   log_init(STR_LIT(CONFIG_LOG_FILE_NAME), CONFIG_LOG_LEVEL, false);
-  nk_d3d12_preinit(&globals.perm);
-  ui_manager_preinit(&globals.ui_manager, &globals.mod_manager, &globals.perm);
+  nk_d3d12_preinit(globals.perm);
+  ui_manager_preinit(&globals.ui_manager, &globals.mod_manager, globals.perm);
 
   hook_chain_init();
   signatures_init();
 
-  globals.listeners = ARENA_PUSH_ARRAY_ZERO(&globals.perm, uobject_listener_t, CONFIG_UOBJECT_ARRAY_MAX_LISTENERS);
+  globals.listeners = ALLOCATOR_ALLOC_ARRAY_ZERO(globals.perm, uobject_listener_t, CONFIG_UOBJECT_ARRAY_MAX_LISTENERS);
   ASSERT(globals.listeners != NULL);
 
-  globals.strings = string_pool_create(&globals.perm, 4 * KB);
+  globals.string_pool = pool_create(globals.perm, 4 * KB);
   actions_init(&globals.actions, on_held_event_send_on, on_action_fired_dispatch, game_input_key_can_wait);
   mod_manager_init(&globals.mod_manager, globals.game_dir);
   mod_manager_startup_load_cfg(&globals.mod_manager);
@@ -571,7 +569,7 @@ loader_init(HINSTANCE inst)
   }
   mod_manager_startup_load_mods(&globals.mod_manager);
 
-  LOG_DEBUG("perm arena: committed/reserved: %llu/%llu", globals.perm.committed, globals.perm.reserved);
+  LOG_DEBUG("perm arena: committed/reserved: %llu/%llu", globals.perm_arena.committed, globals.perm_arena.reserved);
 
   /* cursor hook */
   HMODULE user32 = GetModuleHandleA("user32.dll");
@@ -626,11 +624,11 @@ dump_asset_aes_key(const faes_key_t *key)
   static bool dumped = false;
   if (!dumped) {
     if (!aes_key_is_zero(key)) {
-      tmp_arena_t tmp = scratch_begin(NULL);
+      temp_t tmp = temp_begin();
       {
-        LOG_INFO("Asset AES key: 0x%.*s", STR_ARG(str_push_hex(tmp.arena, (void *)key->key, sizeof(key->key))));
+        LOG_INFO("Asset AES key: 0x%.*s", STR_ARG(str_hex(tmp.alloc, (void *)key->key, sizeof(key->key), STR_LIT(""))));
       }
-      scratch_end(tmp);
+      temp_end(tmp);
       dumped = true;
     }
   }
@@ -646,17 +644,17 @@ pak_file_mount_hook(void *self, const wchar_t *pak_filename, int pak_order, cons
     globals.pak_file = self;
   }
 
-  tmp_arena_t tmp    = scratch_begin(NULL);
-  bool        result = false;
+  temp_t tmp    = temp_begin();
+  bool   result = false;
   {
-    str_t pak_filename_str = str_from_str16(tmp.arena, str16_from_wstr(pak_filename));
-    str_t path_str         = str_from_str16(tmp.arena, str16_from_wstr(path));
+    str_t pak_filename_str = str_from_str16(tmp.alloc, str16_from_wstr(pak_filename));
+    str_t path_str         = str_from_str16(tmp.alloc, str16_from_wstr(path));
 
     /* A pak put next to the game's (in Content/Paks, without a mod.ini) is a mod: it goes above the game's paks, as
      * the mods' assets do, or the game's own files would win over it. */
     str_t base     = path_base(pak_filename_str);
-    bool  game_pak = str_has_prefix(base, STR_LIT("Hibiki-WindowsNoEditor"), STR_CMP_FLAG_IGNORE_CASE) ||
-                    str_has_prefix(base, STR_LIT("global"), STR_CMP_FLAG_IGNORE_CASE);
+    bool  game_pak = str_has_prefix(base, STR_LIT("Hibiki-WindowsNoEditor"), STR_CMP_IGNORE_CASE) ||
+                    str_has_prefix(base, STR_LIT("global"), STR_CMP_IGNORE_CASE);
     bool  pak_only = unreal_pak_is_standalone(pak_filename_str);
     if ((pak_only || !game_pak) && pak_order < CONFIG_MOD_ASSET_BASE_PRIORITY) {
       pak_order = CONFIG_MOD_ASSET_BASE_PRIORITY;
@@ -677,7 +675,7 @@ pak_file_mount_hook(void *self, const wchar_t *pak_filename, int pak_order, cons
     LOG_DEBUG("OK:           %s", result ? "true" : "false");
     LOG_DEBUG("===> PAK MOUNT (END)");
   }
-  scratch_end(tmp);
+  temp_end(tmp);
 
   LOG_DEBUG("pak_file_mount_hook: Thread ID: %lu", GetCurrentThreadId());
 
@@ -711,17 +709,17 @@ io_dispatcher_mount_hook(void *self, fio_status_t *st, fio_env_t *env, fguid_t *
     }
   }
 
-  tmp_arena_t   tmp = scratch_begin(NULL);
+  temp_t tmp = temp_begin();
   {
-    str_t path_str = str_from_str16(tmp.arena, str16_make(env->path.data, env->path.len));
+    str_t path_str = str_from_str16(tmp.alloc, str16_make(env->path.data, env->path.len));
 
     LOG_DEBUG("Path:   %.*s", STR_ARG(path_str));
     LOG_DEBUG("Order:  %u", env->order);
     LOG_DEBUG("GUID:   %u.%u.%u.%u", guid->a, guid->b, guid->c, guid->d);
-    LOG_DEBUG("Status: %.*s", STR_ARG(unreal_fio_status_to_str(*ret, tmp.arena)));
+    LOG_DEBUG("Status: %.*s", STR_ARG(unreal_fio_status_to_str(*ret, tmp.alloc)));
     LOG_DEBUG("===> IOSTORE MOUNT (END)");
   }
-  scratch_end(tmp);
+  temp_end(tmp);
   return ret;
 }
 
@@ -931,3 +929,4 @@ d3d12_viewport_init_hook(void *self)
     nk_d3d12_set_command_queue(queue);
   }
 }
+
