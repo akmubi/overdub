@@ -69,7 +69,6 @@ pool_is_aligned(pool_alloc_t *block, uint64_t alignment)
 static pool_chunk_t *
 pool_push_chunk(pool_t *pool, uint32_t cap, uint64_t alignment)
 {
-  // TODO: ???
   uint64_t need = sizeof(pool_alloc_t) + (alignment - 1) + (uint64_t)cap;
   if (need > UINT32_MAX) {
     return NULL;
@@ -99,7 +98,7 @@ pool_push_chunk(pool_t *pool, uint32_t cap, uint64_t alignment)
   }
 
   pool->last_chunk           = chunk;
-  pool->total_chunk_payload += need;
+  pool->total_chunk_payload += (uint32_t)need;
   return chunk;
 }
 
@@ -244,7 +243,7 @@ pool_alloc_bytes(pool_t *pool, uint64_t size, uint64_t alignment)
     alignment = ALIGNOF(pool_alloc_t);
   }
 
-  uint32_t      cap   = MAX_VAL(size, POOL_MIN_PAYLOAD);
+  uint32_t      cap   = MAX_VAL((uint32_t)size, POOL_MIN_PAYLOAD);
   pool_alloc_t *block = pool_take_free(pool, cap, alignment);
   if (!block) {
     for (pool_chunk_t *chunk = pool->current_chunk; chunk; chunk = chunk->next) {
