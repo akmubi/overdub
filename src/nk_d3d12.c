@@ -17,6 +17,14 @@
 #include <dxgi1_4.h>
 #include <initguid.h>
 
+#define NK_RELEASE(TYPE, PTR) \
+  do {                        \
+    if (PTR) {                \
+      TYPE##_Release(PTR);    \
+      (PTR) = NULL;           \
+    }                         \
+  } while (0)
+
 #define DXGI_SWAPCHAIN_PRESENT_VTIDX       (8)
 #define DXGI_SWAPCHAIN_RESIZEBUFFERS_VTIDX (13)
 
@@ -52,6 +60,7 @@ struct nk_d3d12_state {
   allocator_t backing;
   bool        init_failed;
   bool        context_inited;
+  bool        gpu_work_pending;
 
   void *cmd_buf;
   void *nk_mem;
@@ -108,6 +117,9 @@ struct nk_d3d12_state {
   struct nk_font           *font_faces[NK_RUNTIME_FONT_CAPACITY];
   int                       font_count;
 
+  void *mapped_fonts[NK_RUNTIME_FONT_CAPACITY];
+  int   mapped_font_count;
+
   kbts_shape_context         *kb_context;
   kbts_font                   kb_font_data[NK_RUNTIME_FONT_CAPACITY];
   kbts_font                  *kb_fonts[NK_RUNTIME_FONT_CAPACITY];
@@ -139,21 +151,56 @@ nk_d3d12_kb_allocator(void *data, kbts_allocator_op *op)
   }
 }
 
-static void
+static bool
 nk_d3d12_wait_for_fence(uint64_t value)
 {
-  if (ID3D12Fence_GetCompletedValue(g_nk->fence) < value) {
-    ID3D12Fence_SetEventOnCompletion(g_nk->fence, value, g_nk->fence_event);
-    WaitForSingleObject(g_nk->fence_event, INFINITE);
+  if (!g_nk->fence || !g_nk->fence_event) {
+    return false;
   }
+
+  uint64_t completed = ID3D12Fence_GetCompletedValue(g_nk->fence);
+  if (completed == UINT64_MAX) {
+    LOG_ERROR("D3D12 device removed");
+    return false;
+  }
+
+  if (completed >= value) {
+    return true;
+  }
+
+  HRESULT hr = ID3D12Fence_SetEventOnCompletion(g_nk->fence, value, g_nk->fence_event);
+  if (FAILED(hr)) {
+    LOG_ERROR("SetEventOnCompletion: 0x%08lX", hr);
+    return false;
+  }
+
+  DWORD result = WaitForSingleObject(g_nk->fence_event, INFINITE);
+  if (result != WAIT_OBJECT_0) {
+    LOG_ERROR("D3D12 fence wait failed: %lu", result);
+    return false;
+  }
+
+  completed = ID3D12Fence_GetCompletedValue(g_nk->fence);
+
+  return completed != UINT64_MAX && completed >= value;
 }
 
-static void
+static bool
 nk_d3d12_wait_idle(void)
 {
-  g_nk->fence_counter += 1;
-  ID3D12CommandQueue_Signal(g_nk->cmd_queue, g_nk->fence, g_nk->fence_counter);
-  nk_d3d12_wait_for_fence(g_nk->fence_counter);
+  if (!g_nk->cmd_queue || !g_nk->fence || !g_nk->fence_event) {
+    return false;
+  }
+
+  uint64_t value = ++g_nk->fence_counter;
+
+  HRESULT hr = ID3D12CommandQueue_Signal(g_nk->cmd_queue, g_nk->fence, value);
+  if (FAILED(hr)) {
+    LOG_ERROR("CommandQueue::Signal: 0x%08lX", hr);
+    return false;
+  }
+
+  return nk_d3d12_wait_for_fence(value);
 }
 
 static HRESULT
@@ -481,8 +528,15 @@ nk_d3d12_upload_font_atlas(const void *rgba_data, int atlas_w, int atlas_h)
 
   nk_d3d12_frame_t *upload_frame = &g_nk->frames[0];
 
-  ID3D12CommandAllocator_Reset(upload_frame->cmd_alloc);
-  ID3D12GraphicsCommandList_Reset(g_nk->cmd_list, upload_frame->cmd_alloc, NULL);
+  hr = ID3D12CommandAllocator_Reset(upload_frame->cmd_alloc);
+  if (FAILED(hr)) {
+    return false;
+  }
+
+  hr = ID3D12GraphicsCommandList_Reset(g_nk->cmd_list, upload_frame->cmd_alloc, NULL);
+  if (FAILED(hr)) {
+    return false;
+  }
 
   ID3D12GraphicsCommandList_CopyTextureRegion(g_nk->cmd_list, &dst, 0, 0, 0, &src, NULL);
 
@@ -498,13 +552,24 @@ nk_d3d12_upload_font_atlas(const void *rgba_data, int atlas_w, int atlas_h)
   };
 
   ID3D12GraphicsCommandList_ResourceBarrier(g_nk->cmd_list, 1, &barrier);
-  ID3D12GraphicsCommandList_Close(g_nk->cmd_list);
+  hr = ID3D12GraphicsCommandList_Close(g_nk->cmd_list);
+  if (FAILED(hr)) {
+    return false;
+  }
 
   ID3D12CommandList *lists[] = {
     (ID3D12CommandList *)g_nk->cmd_list,
   };
 
-  ID3D12CommandQueue_ExecuteCommandLists(g_nk->cmd_queue, 1, lists);
+  g_nk->gpu_work_pending = true;
+  {
+    ID3D12CommandQueue_ExecuteCommandLists(g_nk->cmd_queue, 1, lists);
+    if (!nk_d3d12_wait_idle()) {
+      LOG_ERROR("Failed to synchronize font atlas upload");
+      return false;
+    }
+  }
+  g_nk->gpu_work_pending = false;
 
   g_nk->fence_counter += 1;
   ID3D12CommandQueue_Signal(g_nk->cmd_queue, g_nk->fence, g_nk->fence_counter);
@@ -559,37 +624,37 @@ nk_d3d12_release_rtvs(void)
 }
 
 void
-nk_d3d12_preinit(allocator_t backing)
+nk_d3d12_preinit(allocator_t perm)
 {
-  g_nk = ALLOCATOR_ALLOC_ZERO(backing, struct nk_d3d12_state);
+  g_nk = ALLOCATOR_ALLOC_ZERO(perm, struct nk_d3d12_state);
   MASSERT(g_nk != NULL, "failed to allocate renderer state");
 
   g_nk->arena = arena_new_dynamic(1 * GB, 64 * KB);
   MASSERT(g_nk->arena.backing != NULL, "failed to create renderer arena");
 
   g_nk->backing = arena_allocator(&g_nk->arena);
-  g_nk->cmd_buf = allocator_alloc(backing, CONFIG_NK_CMD_BUF_SIZE, 16);
+  g_nk->cmd_buf = allocator_alloc(g_nk->backing, CONFIG_NK_CMD_BUF_SIZE, 16);
   MASSERT(g_nk->cmd_buf != NULL, "nuklear command buffer: failed to allocate %llu bytes", CONFIG_NK_CMD_BUF_SIZE);
 
-  g_nk->nk_mem = allocator_alloc(backing, CONFIG_NK_INTERNAL_STATE_SIZE, 16);
+  g_nk->nk_mem = allocator_alloc(g_nk->backing, CONFIG_NK_INTERNAL_STATE_SIZE, 16);
   MASSERT(g_nk->nk_mem != NULL, "nuklear internal state: failed to allocate %llu bytes", CONFIG_NK_INTERNAL_STATE_SIZE);
 
-  g_nk->text_temporary_mem = allocator_alloc(backing, CONFIG_NK_TEXT_TEMPORARY_SIZE, 16);
+  g_nk->text_temporary_mem = allocator_alloc(g_nk->backing, CONFIG_NK_TEXT_TEMPORARY_SIZE, 16);
   MASSERT(g_nk->text_temporary_mem != NULL, "nuklear text temporary buffer: failed to allocate %llu bytes", CONFIG_NK_TEXT_TEMPORARY_SIZE);
 
-  g_nk->kb_context_mem = allocator_alloc(backing, CONFIG_NK_KB_CONTEXT_SIZE, 16);
+  g_nk->kb_context_mem = allocator_alloc(g_nk->backing, CONFIG_NK_KB_CONTEXT_SIZE, 16);
   MASSERT(g_nk->kb_context_mem != NULL, "kb_text_shape context: failed to allocate %llu bytes", CONFIG_NK_KB_CONTEXT_SIZE);
 
   for (int i = 0; i < 2; ++i) {
     nk_d3d12_snapshot_t *s = &g_nk->snap[i];
 
-    s->vertices = ALLOCATOR_ALLOC_ARRAY(backing, nk_d3d12_vertex_t, CONFIG_NK_D3D12_MAX_VERTICES);
+    s->vertices = ALLOCATOR_ALLOC_ARRAY(g_nk->backing, nk_d3d12_vertex_t, CONFIG_NK_D3D12_MAX_VERTICES);
     MASSERT(s->vertices != NULL, "vertices[%d]: failed to allocate %llu bytes", i, CONFIG_NK_D3D12_MAX_VERTICES * sizeof(nk_d3d12_vertex_t));
 
-    s->indices = ALLOCATOR_ALLOC_ARRAY(backing, nk_draw_index, CONFIG_NK_D3D12_MAX_INDICES);
+    s->indices = ALLOCATOR_ALLOC_ARRAY(g_nk->backing, nk_draw_index, CONFIG_NK_D3D12_MAX_INDICES);
     MASSERT(s->indices != NULL, "indices[%d]: failed to allocate %llu bytes", i, CONFIG_NK_D3D12_MAX_INDICES * sizeof(nk_draw_index));
 
-    s->commands = ALLOCATOR_ALLOC_ARRAY(backing, nk_d3d12_draw_cmd_t, CONFIG_NK_D3D12_MAX_DRAW_CMDS);
+    s->commands = ALLOCATOR_ALLOC_ARRAY(g_nk->backing, nk_d3d12_draw_cmd_t, CONFIG_NK_D3D12_MAX_DRAW_CMDS);
     MASSERT(s->commands != NULL, "commands[%d]: failed to allocate %llu bytes", i, CONFIG_NK_D3D12_MAX_DRAW_CMDS * sizeof(nk_d3d12_draw_cmd_t));
 
     s->vertex_count  = 0;
@@ -601,7 +666,7 @@ nk_d3d12_preinit(allocator_t backing)
 }
 
 static bool
-nk_d3d12_init(IDXGISwapChain *swap)
+nk_d3d12_init_impl(IDXGISwapChain *swap)
 {
   if (g_nk->inited) {
     return true;
@@ -665,7 +730,12 @@ nk_d3d12_init(IDXGISwapChain *swap)
     return false;
   }
 
-  g_nk->fence_event   = CreateEventA(NULL, FALSE, FALSE, NULL);
+  g_nk->fence_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+  if (!g_nk->fence_event) {
+    LOG_ERROR("CreateEventA failed: %lu", GetLastError());
+    return false;
+  }
+
   g_nk->fence_counter = 0;
 
   /* per-frame command allocators */
@@ -776,13 +846,14 @@ nk_d3d12_init(IDXGISwapChain *swap)
   }
 
   bool has_japanese = false;
-
   for (int i = 0; i < COUNTOF(script_fonts) && font_source_count < NK_RUNTIME_FONT_CAPACITY; ++i) {
     if (script_fonts[i].japanese && has_japanese) {
       continue;
     }
 
     if (nk_runtime_font_source_system_mapped(&font_sources[font_source_count], script_fonts[i].name, NK_RUNTIME_FONT_FALLBACK)) {
+      g_nk->mapped_fonts[g_nk->mapped_font_count++] = font_sources[font_source_count].ttf;
+
       font_source_count += 1;
       has_japanese       = has_japanese || script_fonts[i].japanese;
     }
@@ -814,9 +885,14 @@ nk_d3d12_init(IDXGISwapChain *swap)
   ASSERT(g_nk->nk_mem != NULL);
 
   nk_buffer_init_fixed(&g_nk->nk_cmds, g_nk->cmd_buf, CONFIG_NK_CMD_BUF_SIZE);
-  if (!nk_init_fixed(&g_nk->nk_ctx, g_nk->nk_mem, CONFIG_NK_INTERNAL_STATE_SIZE, NULL) ||
-      !nk_text_memory_init_fixed(&g_nk->nk_ctx, CONFIG_NK_TEXT_CACHE_SIZE)) {
-    LOG_ERROR("%d: nk_init_fixed", __LINE__);
+  if (!nk_init_fixed(&g_nk->nk_ctx, g_nk->nk_mem, CONFIG_NK_INTERNAL_STATE_SIZE, NULL)) {
+    LOG_ERROR("%d: nk_init_fixed failed", __LINE__);
+    return false;
+  }
+  g_nk->context_inited = true;
+
+  if (!nk_text_memory_init_fixed(&g_nk->nk_ctx, CONFIG_NK_TEXT_CACHE_SIZE)) {
+    LOG_ERROR("%d: nk_text_memory_init_fixed failed", __LINE__);
     return false;
   }
 
@@ -853,77 +929,127 @@ nk_d3d12_init(IDXGISwapChain *swap)
   return true;
 }
 
-void
-nk_d3d12_shutdown(void)
+static bool
+nk_d3d12_cleanup(void)
 {
-  if (!g_nk->inited) {
-    return;
+  if (!g_nk) {
+    return true;
   }
 
-  nk_d3d12_wait_idle();
+  /* Caller must ensure that no game-thread UI operations
+   * or render callbacks are concurrently accessing g_nk. */
 
-  nk_free(&g_nk->nk_ctx);
-
-  for (UINT i = 0; i < g_nk->num_back_buffers; ++i) {
-    if (g_nk->vb_upload[i]) {
-      ID3D12Resource_Release(g_nk->vb_upload[i]);
+  /* A failed initialization may have submitted GPU work.
+   * Do not release resources until that work has completed. */
+  if (g_nk->inited || g_nk->gpu_work_pending) {
+    if (!nk_d3d12_wait_idle()) {
+      LOG_ERROR("D3D12 cleanup: GPU synchronization failed");
+      return false;
     }
 
-    if (g_nk->ib_upload[i]) {
-      ID3D12Resource_Release(g_nk->ib_upload[i]);
-    }
-
-    if (g_nk->cb_upload[i]) {
-      ID3D12Resource_Release(g_nk->cb_upload[i]);
-    }
-
-    if (g_nk->font_upload[i]) {
-      ID3D12Resource_Unmap(g_nk->font_upload[i], 0, NULL);
-      ID3D12Resource_Release(g_nk->font_upload[i]);
-    }
-
-    if (g_nk->frames[i].cmd_alloc) {
-      ID3D12CommandAllocator_Release(g_nk->frames[i].cmd_alloc);
-    }
-
-    if (g_nk->frames[i].back_buffer) {
-      ID3D12Resource_Release(g_nk->frames[i].back_buffer);
-    }
+    g_nk->gpu_work_pending = false;
   }
 
-  if (g_nk->font_texture) {
-    ID3D12Resource_Release(g_nk->font_texture);
+  if (globals.ui_manager.ctx == &g_nk->nk_ctx) {
+    ui_manager_shutdown(&globals.ui_manager);
   }
 
-  if (g_nk->cmd_list) {
-    ID3D12GraphicsCommandList_Release(g_nk->cmd_list);
+  g_nk->inited = false;
+
+  if (g_nk->context_inited) {
+    nk_free(&g_nk->nk_ctx);
+    g_nk->context_inited = false;
   }
 
-  if (g_nk->pso) {
-    ID3D12PipelineState_Release(g_nk->pso);
+  /* Iterate over every slot, not just num_back_buffers.
+   * Initialization may have failed partway through. */
+  for (UINT i = 0; i < CONFIG_NK_D3D12_MAX_BACK_BUFFERS; ++i) {
+    nk_d3d12_release_upload_buffer(&g_nk->vb_upload[i],   &g_nk->vb_mapped[i]);
+    nk_d3d12_release_upload_buffer(&g_nk->ib_upload[i],   &g_nk->ib_mapped[i]);
+    nk_d3d12_release_upload_buffer(&g_nk->cb_upload[i],   &g_nk->cb_mapped[i]);
+    nk_d3d12_release_upload_buffer(&g_nk->font_upload[i], &g_nk->font_upload_mapped[i]);
+
+    NK_RELEASE(ID3D12CommandAllocator, g_nk->frames[i].cmd_alloc);
+    NK_RELEASE(ID3D12Resource,         g_nk->frames[i].back_buffer);
   }
 
-  if (g_nk->root_sig) {
-    ID3D12RootSignature_Release(g_nk->root_sig);
-  }
+  NK_RELEASE(ID3D12Resource,            g_nk->font_texture);
+  NK_RELEASE(ID3D12GraphicsCommandList, g_nk->cmd_list);
+  NK_RELEASE(ID3D12PipelineState,       g_nk->pso);
+  NK_RELEASE(ID3D12RootSignature,       g_nk->root_sig);
+  NK_RELEASE(ID3D12Fence,               g_nk->fence);
 
-  if (g_nk->fence) {
-    ID3D12Fence_Release(g_nk->fence);
-  }
+  NK_RELEASE(ID3D12DescriptorHeap, g_nk->srv_heap);
+  NK_RELEASE(ID3D12DescriptorHeap, g_nk->rtv_heap);
 
-  if (g_nk->srv_heap) {
-    ID3D12DescriptorHeap_Release(g_nk->srv_heap);
-  }
-
-  if (g_nk->rtv_heap) {
-    ID3D12DescriptorHeap_Release(g_nk->rtv_heap);
-  }
+  /* these references were acquired through GetDevice and QueryInterface during initialization */
+  NK_RELEASE(IDXGISwapChain3, g_nk->swap_chain);
+  NK_RELEASE(ID3D12Device, g_nk->device);
 
   if (g_nk->fence_event) {
     CloseHandle(g_nk->fence_event);
+    g_nk->fence_event = NULL;
   }
 
+  for (int i = 0; i < g_nk->mapped_font_count; ++i) {
+    UnmapViewOfFile(g_nk->mapped_fonts[i]);
+  }
+
+  uint64_t committed = g_nk->arena.committed;
+
+  /* Releases all CPU-side renderer allocations:
+   * snapshots, fonts, glyph atlas, Nuklear state,
+   * shaping context, temporary buffers, etc. */
+  arena_destroy(&g_nk->arena);
+
+  /* The descriptor itself belongs to globals.perm.
+   * It remains valid after destroying the renderer arena. */
   mem_zero(g_nk, sizeof(*g_nk));
+
+  /* renderer cannot be used again without preinitializing its CPU memory */
+  g_nk->init_failed   = true;
+  g_nk->snap_read_idx = -1;
+
+  LOG_DEBUG("D3D12 cleanup: released %.2f MiB of committed CPU memory", (double)committed / (double)MB);
+  return true;
+}
+
+void
+nk_d3d12_shutdown(void)
+{
+  if (!nk_d3d12_cleanup()) {
+    LOG_ERROR("D3D12 shutdown incomplete; resources retained");
+  }
+}
+
+static bool
+nk_d3d12_init(IDXGISwapChain *swap)
+{
+  if (g_nk->inited) {
+    return true;
+  }
+
+  if (g_nk->init_failed || !g_nk->cmd_queue) {
+    return false;
+  }
+
+  LOG_DEBUG("D3D12 renderer initialization started");
+
+  if (nk_d3d12_init_impl(swap)) {
+    LOG_DEBUG("D3D12 renderer initialized: %.2f MiB CPU memory", (double)g_nk->arena.committed / (double)MB);
+    return true;
+  }
+
+  g_nk->init_failed = true;
+
+  LOG_ERROR("D3D12 initialization failed; rolling back");
+
+  if (nk_d3d12_cleanup()) {
+    LOG_DEBUG("D3D12 initialization rolled back");
+  } else {
+    LOG_ERROR("D3D12 rollback incomplete; resources retained");
+  }
+  return false;
 }
 
 void
@@ -1060,7 +1186,11 @@ nk_d3d12_render(void)
   PROF_SCOPE_BEGIN("nk_d3d12.render", render);
 
   PROF_SCOPE_BEGIN("nk_d3d12.render_wait", render_wait);
-  nk_d3d12_wait_for_fence(frame->fence_value);
+  if (!nk_d3d12_wait_for_fence(frame->fence_value)) {
+    PROF_SCOPE_END(render_wait);
+    PROF_SCOPE_END(render);
+    return;
+  }
   PROF_SCOPE_END(render_wait);
 
   bool update_font = InterlockedExchange(&g_nk->font_texture_dirty, 0) != 0;
@@ -1265,7 +1395,11 @@ nk_d3d12_resize_before(void)
   }
 
   /* must release all back buffer references before ResizeBuffers */
-  nk_d3d12_wait_idle();
+  if (!nk_d3d12_wait_idle()) {
+    LOG_ERROR("Cannot release D3D12 back buffers safely");
+    return;
+  }
+
   nk_d3d12_release_rtvs();
 }
 
@@ -1401,10 +1535,7 @@ present_hook(IDXGISwapChain *self, UINT sync_interval, UINT flags)
 {
   if (!g_nk->inited) {
     if (!g_nk->init_failed && g_nk->cmd_queue) {
-      if (!nk_d3d12_init(self)) {
-        g_nk->init_failed = true;
-        LOG_ERROR("D3D12 renderer initialization failed");
-      }
+      nk_d3d12_init(self);
     }
   } else {
     if (globals.ui_manager.inited) {

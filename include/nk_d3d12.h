@@ -38,7 +38,7 @@ struct nk_d3d12_snapshot_s {
 };
 
 void
-nk_d3d12_preinit(allocator_t backing);
+nk_d3d12_preinit(allocator_t perm);
 void
 nk_d3d12_shutdown(void);
 
