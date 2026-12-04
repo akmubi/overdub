@@ -1,9 +1,12 @@
 #include "nk_d3d12.h"
+
+#include "overdub/allocator.h"
+#include "overdub/arena.h"
+
 #include "globals.h"
 #include "log.h"
 #include "nk_font_runtime.h"
 #include "nk_kb_text_shape.h"
-#include "overdub/allocator.h"
 #include "profiler.h"
 
 #include "vendor_minhook.h"
@@ -45,11 +48,15 @@ struct nk_d3d12_frame_s {
 };
 
 struct nk_d3d12_state {
+  arena_t     arena;
   allocator_t backing;
-  void       *cmd_buf;
-  void       *nk_mem;
-  void       *text_temporary_mem;
-  void       *kb_context_mem;
+  bool        init_failed;
+  bool        context_inited;
+
+  void *cmd_buf;
+  void *nk_mem;
+  void *text_temporary_mem;
+  void *kb_context_mem;
 
   /* D3D12 objects */
   ID3D12Device              *device;
@@ -152,6 +159,9 @@ nk_d3d12_wait_idle(void)
 static HRESULT
 nk_d3d12_create_upload_buffer(ID3D12Resource **out, void **mapped, uint64_t size)
 {
+  ID3D12Resource *resource = NULL;
+  void           *memory   = NULL;
+
   D3D12_HEAP_PROPERTIES heap_props = {
     .Type = D3D12_HEAP_TYPE_UPLOAD,
   };
@@ -166,21 +176,55 @@ nk_d3d12_create_upload_buffer(ID3D12Resource **out, void **mapped, uint64_t size
     .Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
   };
 
-  HRESULT hr = ID3D12Device_CreateCommittedResource(g_nk->device,
-                                                    &heap_props,
-                                                    D3D12_HEAP_FLAG_NONE,
-                                                    &desc,
-                                                    D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                    NULL,
-                                                    &IID_ID3D12Resource,
-                                                    (void **)out);
+  HRESULT hr = ID3D12Device_CreateCommittedResource(
+    g_nk->device,
+    &heap_props,
+    D3D12_HEAP_FLAG_NONE,
+    &desc,
+    D3D12_RESOURCE_STATE_GENERIC_READ,
+    NULL,
+    &IID_ID3D12Resource,
+    (void **)&resource
+  );
 
-  if (SUCCEEDED(hr) && mapped) {
-    D3D12_RANGE range = {0};
-    hr                = ID3D12Resource_Map(*out, 0, &range, mapped);
+  if (FAILED(hr)) {
+    return hr;
   }
 
-  return hr;
+  if (mapped) {
+    D3D12_RANGE range = {0};
+
+    hr = ID3D12Resource_Map(resource, 0, &range, &memory);
+    if (FAILED(hr)) {
+      ID3D12Resource_Release(resource);
+      return hr;
+    }
+  }
+
+  *out = resource;
+
+  if (mapped) {
+    *mapped = memory;
+  }
+
+  return S_OK;
+}
+
+static void
+nk_d3d12_release_upload_buffer(ID3D12Resource **resource, void **mapped)
+{
+  if (*resource) {
+    if (mapped && *mapped) {
+      ID3D12Resource_Unmap(*resource, 0, NULL);
+    }
+
+    ID3D12Resource_Release(*resource);
+    *resource = NULL;
+  }
+
+  if (mapped) {
+    *mapped = NULL;
+  }
 }
 
 static bool
@@ -518,9 +562,12 @@ void
 nk_d3d12_preinit(allocator_t backing)
 {
   g_nk = ALLOCATOR_ALLOC_ZERO(backing, struct nk_d3d12_state);
-  MASSERT(g_nk != NULL, "nuklear D3D12 state: failed to allocate %llu bytes", sizeof(*g_nk));
+  MASSERT(g_nk != NULL, "failed to allocate renderer state");
 
-  g_nk->backing = backing;
+  g_nk->arena = arena_new_dynamic(1 * GB, 64 * KB);
+  MASSERT(g_nk->arena.backing != NULL, "failed to create renderer arena");
+
+  g_nk->backing = arena_allocator(&g_nk->arena);
   g_nk->cmd_buf = allocator_alloc(backing, CONFIG_NK_CMD_BUF_SIZE, 16);
   MASSERT(g_nk->cmd_buf != NULL, "nuklear command buffer: failed to allocate %llu bytes", CONFIG_NK_CMD_BUF_SIZE);
 
@@ -1353,12 +1400,13 @@ HRESULT STDMETHODCALLTYPE
 present_hook(IDXGISwapChain *self, UINT sync_interval, UINT flags)
 {
   if (!g_nk->inited) {
-    nk_d3d12_init(self);
+    if (!g_nk->init_failed && g_nk->cmd_queue) {
+      if (!nk_d3d12_init(self)) {
+        g_nk->init_failed = true;
+        LOG_ERROR("D3D12 renderer initialization failed");
+      }
+    }
   } else {
-    /* Render UI BEFORE the real Present. At this point the back
-     * buffer is in PRESENT state (the game finished rendering). Our
-     * renderer transitions it to RENDER_TARGET, draws, transitions
-     * back to PRESENT, then the real Present flips it */
     if (globals.ui_manager.inited) {
       nk_d3d12_render();
     }

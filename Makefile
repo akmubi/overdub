@@ -4,9 +4,9 @@ BUILD_DIR := build
 OBJ_DIR_DEBUG   := $(BUILD_DIR)/obj/debug
 OBJ_DIR_RELEASE := $(BUILD_DIR)/obj/release
 
-INC            := -I. -Iinclude -Isdk -Ivendor
+INC            := -I. -Iinclude -Ivendor
 CFLAGS_COMMON  := -std=c11 -Wall -Wextra -Wno-unused-function -mcx16 -DWIN32_LEAN_AND_MEAN -DCOBJMACROS $(INC)
-LDFLAGS_COMMON := -shared
+LDFLAGS_COMMON := -shared -static-libgcc
 LIBS_DLL       := -luser32 -lkernel32 -ladvapi32 -lshlwapi -ld3d12 -ld3d11 -ldxgi -ldxguid -luuid -ldbghelp
 
 CFLAGS_DEBUG  := -g3 -O0
