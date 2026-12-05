@@ -12,7 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ClInclude Include="$(OverdubIncludeDirectory)\mod.h">
+    <ClInclude Include="$(OverdubIncludeDirectory)\overdub\mod.h">
       <Filter>Mod</Filter>
     </ClInclude>
   </ItemGroup>

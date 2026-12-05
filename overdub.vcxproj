@@ -41,21 +41,25 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <OutDir>build\</OutDir>
-    <IntDir>build\obj\$(Configuration)\</IntDir>
+    <OutDir>$(ProjectDir)build\</OutDir>
+    <IntDir>$(ProjectDir)build\obj\$(Configuration)\</IntDir>
     <TargetName>overdub</TargetName>
-    <LanguageStandard_C>stdc11</LanguageStandard_C>
   </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard_C>stdc11</LanguageStandard_C>
+      <CompileAs>CompileAsC</CompileAs>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)include;$(ProjectDir)vendor;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
-      <CompileAs>CompileAsC</CompileAs>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>false</SDLCheck>
       <Optimization>Disabled</Optimization>
       <FunctionLevelLinking>false</FunctionLevelLinking>
       <IntrinsicFunctions>false</IntrinsicFunctions>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;COBJMACROS;BUILD_DEBUG;OVERDUB_BUILD_DLL;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>include;vendor;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
@@ -70,7 +74,6 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
-      <CompileAs>CompileAsC</CompileAs>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>false</SDLCheck>
       <Optimization>MaxSpeed</Optimization>
@@ -80,7 +83,6 @@
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <WholeProgramOptimization>true</WholeProgramOptimization>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;COBJMACROS;BUILD_RELEASE;OVERDUB_BUILD_DLL;NDEBUG;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>include;vendor;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
@@ -93,16 +95,27 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="src\**\*.c" />
     <ClCompile Include="vendor\lua\src\*.c" Exclude="vendor\lua\src\lua.c;vendor\lua\src\luac.c" />
-    <ClCompile Include="src\*.c" />
-    <ClCompile Include="src\builtin\*.c" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="include\*.h" />
-    <ClInclude Include="vendor\minhook\include\MinHook.h" />
-    <ClInclude Include="vendor\nuklear\include\nuklear.h" />
-    <ClInclude Include="vendor\stb\stb_sprintf.h" />
+    <ClInclude Include="include\**\*.h" />
+    <ClInclude Include="src\**\*.h" />
+    <ClInclude Include="vendor\**\*.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Update="src\vendor_kb.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+    </ClCompile>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="DebugDeploy" DependsOnTargets="Build">
+    <Error Condition="'$(Configuration)' != 'Debug'"  Text="DebugDeploy requires the Debug configuration." />
+    <Error Condition="'$(OverdubDeployDir)' == ''"    Text="OverdubDeployDir must be specified." />
+    <Error Condition="!Exists('$(OverdubDeployDir)')" Text="Game directory not found: $(OverdubDeployDir)" />
+    <Message Text="Deploying $(TargetFileName) to $(OverdubDeployDir)" Importance="high" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(OverdubDeployDir)" SkipUnchangedFiles="true" />
+  </Target>
   <ImportGroup Label="ExtensionTargets" />
 </Project>

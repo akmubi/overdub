@@ -129,7 +129,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ClInclude Include="$(OverdubIncludeDirectory)\mod.h" />
+    <ClInclude Include="$(OverdubIncludeDirectory)\overdub\mod.h" />
   </ItemGroup>
 
   <!-- the import library is the same for every configuration, and Debug links fastest -->
