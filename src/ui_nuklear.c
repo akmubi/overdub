@@ -277,26 +277,28 @@ ui_text_draw(struct nk_context *ctx, struct nk_command_buffer *out, struct nk_re
 bool
 ui_select_row(struct nk_context *ctx, ui_nk_select_row_opts_t *opts)
 {
-  ui_nk_item_t item = {.nav = true};
+  struct nk_interaction item;
 
   if (!ctx || !opts) {
     return false;
   }
 
-  if (!ui_nk_item_begin(ctx, &item)) {
+  nk_flags nav_flags = NK_NAV_STOP_DIRECT;
+
+  if (opts->selected) {
+    nav_flags |= NK_NAV_STOP_DEFAULT;
+  }
+
+  if (!nk_interaction_begin(ctx, &item, opts->key, nav_flags, nk_vec2(0, 0), nk_true)) {
     return false;
   }
 
-  ui_nk_item_behavior(ctx, &item);
-
-  /* select on press, not on release like buttons */
-  bool pressed  = item.in && item.in->mouse.buttons[NK_BUTTON_LEFT].clicked &&
-                 nk_input_has_mouse_click_down_in_rect(item.in, NK_BUTTON_LEFT, item.bounds, nk_true);
+  bool pressed  = nk_interaction_activate(ctx, &item, NK_ACTIVATE_ON_PRESS);
   bool selected = opts->selected || pressed;
 
   struct nk_command_buffer *out = nk_window_get_canvas(ctx);
-  struct nk_color           bg  = ui_nk_select_bg(ctx, item.widget_state, selected);
-  struct nk_color           fg  = ui_nk_select_fg(ctx, item.widget_state, selected);
+  struct nk_color           bg  = ui_nk_select_bg(ctx, item.state, selected);
+  struct nk_color           fg  = ui_nk_select_fg(ctx, item.state, selected);
 
   float pad_x = opts->pad_x > 0.0f ? opts->pad_x : 8.0f;
   float dot_d = opts->dot_d > 0.0f ? opts->dot_d : 8.0f;
@@ -307,7 +309,12 @@ ui_select_row(struct nk_context *ctx, ui_nk_select_row_opts_t *opts)
   float text_w = item.bounds.w - pad_x * 2.0f;
 
   if (opts->show_dot) {
-    struct nk_rect dot = nk_rect(x, item.bounds.y + (item.bounds.h - dot_d) * 0.5f, dot_d, dot_d);
+    struct nk_rect dot = nk_rect(
+      x,
+      item.bounds.y + (item.bounds.h - dot_d) * 0.5f,
+      dot_d,
+      dot_d
+    );
 
     nk_fill_circle(out, dot, opts->dot_color);
 
@@ -318,10 +325,17 @@ ui_select_row(struct nk_context *ctx, ui_nk_select_row_opts_t *opts)
   if (!str_is_empty(opts->text)) {
     ui_text_opts_t text_opts = {
       .text_alignment = NK_TEXT_ALIGN_MIDDLE,
-      .bg             = bg,
-      .fg             = fg,
+      .bg = bg,
+      .fg = fg,
     };
-    ui_text_draw(ctx, out, nk_rect(x, item.bounds.y, text_w, item.bounds.h), opts->text, text_opts);
+
+    ui_text_draw(
+      ctx,
+      out,
+      nk_rect(x, item.bounds.y, text_w, item.bounds.h),
+      opts->text,
+      text_opts
+    );
   }
 
   return pressed;
@@ -342,61 +356,65 @@ ui_splitter(struct nk_context *ctx, ui_nk_splitter_state_t *state, ui_nk_splitte
     state->ratio = 0.5f;
   }
 
-  ui_nk_item_t item = {0};
-  if (!ui_nk_item_begin(ctx, &item)) {
-    return false;
-  }
+  struct nk_interaction item;
+
+  nk_hash key     = nk_murmur_hash(&state, (int)sizeof(state), NK_FLAG(30));
+  bool    visible = nk_interaction_begin(
+    ctx,
+    &item,
+    key,
+    NK_NAV_STOP_ADJUST |
+    NK_NAV_STOP_NO_CLICK |
+    NK_NAV_STOP_NO_DEFAULT |
+    NK_NAV_STOP_CONTINUOUS,
+    nk_vec2(0, 0),
+    !opts->disabled
+  );
 
   bool changed = false;
 
-  struct nk_input *in = NULL;
-  if (!opts->disabled) {
-    in = item.in;
-  } else {
+  state->hovering = item.hovered;
+
+  if (opts->disabled || !item.enabled) {
     state->dragging = false;
-  }
+  } else {
+    {
+      float pixels = opts->axis == UI_NK_AXIS_X ? item.nav_adjust_delta.x : -item.nav_adjust_delta.y;
+      if (pixels != 0.0f) {
+        float track_size = ui_nk_rect_size(opts->track, opts->axis);
 
-  ui_nk_item_behavior(ctx, &item);
+        state->ratio += pixels / NK_MAX(track_size, 1.0f);
 
-  /* keyed: its place changes while it moves */
-  nk_hash key = nk_murmur_hash(&state, (int)sizeof(state), NK_FLAG(30));
-
-  if (!opts->disabled && nk_nav_stop_keyed(ctx, item.bounds, NK_NAV_STOP_ADJUST | NK_NAV_STOP_NO_CLICK, key) && ctx->nav.adjust) {
-    float track_size = ui_nk_rect_size(opts->track, opts->axis);
-    float step       = 8.0f * (float)ctx->nav.adjust / NK_MAX(track_size, 1.0f);
-
-    /* adjust is positive for right and up */
-    state->ratio += opts->axis == UI_NK_AXIS_X ? step : -step;
-    changed       = true;
-  }
-
-  state->hovering = (item.widget_state & NK_WIDGET_STATE_HOVER) != 0;
-  if (!state->dragging && in) {
-    bool pressed_in_splitter = nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT) && nk_input_has_mouse_click_in_button_rect(in, NK_BUTTON_LEFT, item.bounds);
-
-    if (pressed_in_splitter) {
-      state->dragging    = true;
-      state->drag_offset = ui_nk_axis_pos(in->mouse.pos, opts->axis) - ui_nk_rect_pos(item.bounds, opts->axis);
+        changed = true;
+      }
     }
-  }
 
-  if (state->dragging) {
-    const struct nk_input *drag_in = &ctx->input;
+    if (item.pointer_pressed && item.pointer_captured && visible) {
+      state->drag_offset =
+        ui_nk_axis_pos(item.pointer_origin, opts->axis) -
+        ui_nk_rect_pos(item.bounds, opts->axis);
+    }
 
-    if (nk_input_is_mouse_down(drag_in, NK_BUTTON_LEFT)) {
-      float mouse_pos    = ui_nk_axis_pos(drag_in->mouse.pos, opts->axis);
-      float track_pos    = ui_nk_rect_pos(opts->track, opts->axis);
-      float track_size   = ui_nk_rect_size(opts->track, opts->axis);
+    state->dragging = item.pointer_captured;
+
+    if ((item.pointer_captured || item.pointer_released) &&
+        !(item.pointer_pressed && item.pointer_released)) {
+      struct nk_vec2 position = item.pointer_position;
+
+      float mouse_pos  = ui_nk_axis_pos(position, opts->axis);
+      float track_pos  = ui_nk_rect_pos(opts->track, opts->axis);
+      float track_size = ui_nk_rect_size(opts->track, opts->axis);
+
       float splitter_pos = mouse_pos - state->drag_offset;
       float before_size  = splitter_pos - track_pos - opts->gap_before;
 
       if (track_size > 1.0f) {
         float old_ratio = state->ratio;
-        state->ratio    = before_size / track_size;
-        changed         = changed || old_ratio != state->ratio;
+
+        state->ratio = before_size / track_size;
+
+        changed = changed || old_ratio != state->ratio;
       }
-    } else {
-      state->dragging = false;
     }
   }
 
@@ -410,6 +428,10 @@ ui_splitter(struct nk_context *ctx, ui_nk_splitter_state_t *state, ui_nk_splitte
     } else {
       state->ratio = NK_CLAMP(min_ratio, state->ratio, max_ratio);
     }
+  }
+
+  if (!visible) {
+    return changed;
   }
 
   struct nk_command_buffer *out = nk_window_get_canvas(ctx);

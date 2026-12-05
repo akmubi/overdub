@@ -1145,29 +1145,52 @@ dialog_window_init_centered(ui_mod_manager_t *ui, ui_dialog_window_t *win, float
 // }
 
 static void
-dialog_open(ui_mod_manager_t *ui, ui_dialog_kind_t kind, mod_manager_t *manager)
+dialog_open(ui_mod_manager_t *ui, struct nk_context *ctx, ui_dialog_kind_t kind, mod_manager_t *manager)
 {
   if (kind == UI_DIALOG_NONE) {
     return;
   }
 
-  ui->dialog.kind = kind;
-  switch (kind) {
-  case UI_DIALOG_CONFIG: {
-    dialog_window_init_centered(ui, &ui->dialog.config_win, 520.0f, 420.0f);
-  } break;
+  /* save the originating focus before opening a separate window */
+  if (ui->dialog.kind == UI_DIALOG_NONE) {
+    ui->dialog.return_focus = nk_nav_save_focus(ctx);
+  }
 
-  case UI_DIALOG_REORDER: {
-    dialog_window_init_centered(ui, &ui->dialog.reorder_win, 480.0f, 520.0f);
-    reorder_sync_from_want(ui, manager);
-  } break;
+  ui->dialog.kind = kind;
+
+  switch (kind) {
+    case UI_DIALOG_CONFIG: {
+      dialog_window_init_centered(ui, &ui->dialog.config_win, 520.0f, 420.0f);
+      break;
+    }
+
+    case UI_DIALOG_REORDER: {
+      dialog_window_init_centered(ui, &ui->dialog.reorder_win, 480.0f, 520.0f);
+      reorder_sync_from_want(ui, manager);
+      break;
+    }
   }
 }
 
 static void
-dialog_close(ui_mod_manager_t *ui)
+dialog_close(ui_mod_manager_t *ui, struct nk_context *ctx)
 {
-  ui->dialog.kind = UI_DIALOG_NONE;
+  struct nk_nav_bookmark bookmark;
+
+  if (ui->dialog.kind == UI_DIALOG_NONE) {
+    return;
+  }
+
+  bookmark = ui->dialog.return_focus;
+
+  ui->dialog.kind         = UI_DIALOG_NONE;
+  ui->dialog.return_focus = (struct nk_nav_bookmark){0};
+
+  nk_window_set_focus(ctx, "mod_manager");
+
+  if (nk_nav_active(ctx)) {
+    nk_nav_restore_focus(ctx, bookmark);
+  }
 }
 
 static void
@@ -1232,7 +1255,7 @@ draw_config_dialog(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *
 
       if (ui_button_str(ctx, STR_LIT("Apply"))) {
         mod_manager_save_cfg(manager);
-        dialog_close(ui);
+        dialog_close(ui, ctx);
       }
 
       if (!dirty) {
@@ -1244,14 +1267,14 @@ draw_config_dialog(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *
       }
 
       if (ui_button_str(ctx, STR_LIT("Close"))) {
-        dialog_close(ui);
+        dialog_close(ui, ctx);
       }
     }
   }
   nk_end(ctx);
 
   if (nk_window_is_closed(ctx, name)) {
-    dialog_close(ui);
+    dialog_close(ui, ctx);
   }
 }
 
@@ -1316,7 +1339,7 @@ draw_reorder_content(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t
       if (ui_button_str(ctx, STR_LIT("Apply"))) {
         reorder_apply_to_want(ui, manager);
         mod_manager_save_cfg(manager);
-        dialog_close(ui);
+        dialog_close(ui, ctx);
       }
 
       if (nk_widget_is_hovered(ctx)) {
@@ -1324,7 +1347,7 @@ draw_reorder_content(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t
       }
 
       if (ui_button_str(ctx, STR_LIT("Cancel"))) {
-        dialog_close(ui);
+        dialog_close(ui, ctx);
       }
 
       nk_group_end(ctx);
@@ -1355,12 +1378,12 @@ draw_reorder_dialog(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t 
   nk_end(ctx);
 
   if (nk_window_is_closed(ctx, name)) {
-    dialog_close(ui);
+    dialog_close(ui, ctx);
   }
 }
 
 static bool
-draw_mod_list_row(struct nk_context *ctx, str_t name, ui_item_state_t st, bool is_selected)
+draw_mod_list_row(struct nk_context *ctx, mod_handle_t mod_handle, str_t name, ui_item_state_t st, bool is_selected)
 {
   struct nk_color dot_color = nk_rgb(120, 130, 145);
 
@@ -1379,6 +1402,7 @@ draw_mod_list_row(struct nk_context *ctx, str_t name, ui_item_state_t st, bool i
     .dot_color = dot_color,
     .pad_x     = 10.0f,
     .dot_d     = 8.0f,
+    .key       = (nk_hash)mod_handle,
   };
 
   return ui_select_row(ctx, &opts);
@@ -1452,7 +1476,7 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager)
   float footer_h   = button_h * 2.0f + gap_y;
   float list_h     = content.h - footer_h;
 
-  float left_w  = (float)((int)(content.w * ui->split.ratio));
+  float left_w  = content.w * ui->split.ratio;
   float right_w = content.w - left_w - splitter_w - gap_x * 2.0f;
 
   list_h = NK_MAX(list_h, 80.0f);
@@ -1486,7 +1510,7 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager)
         bool            is_selected = (h == ui->selected);
         ui_item_state_t st          = ui_mod_state(manager, h, m);
 
-        if (draw_mod_list_row(ctx, m->manifest.info.name, st, is_selected)) {
+        if (draw_mod_list_row(ctx, h, m->manifest.info.name, st, is_selected)) {
           ui->selected = h;
         }
       }
@@ -1495,12 +1519,12 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager)
 
     nk_layout_space_push(ctx, button1_r);
     if (ui_button_str(ctx, STR_LIT("Reorder mods"))) {
-      dialog_open(ui, UI_DIALOG_REORDER, manager);
+      dialog_open(ui, ctx, UI_DIALOG_REORDER, manager);
     }
 
     nk_layout_space_push(ctx, button2_r);
     if (ui_button_str(ctx, STR_LIT("Settings"))) {
-      dialog_open(ui, UI_DIALOG_CONFIG, manager);
+      dialog_open(ui, ctx, UI_DIALOG_CONFIG, manager);
     }
 
     nk_layout_space_push(ctx, splitter_r);

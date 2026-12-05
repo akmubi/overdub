@@ -6675,6 +6675,35 @@ nk_style_item_nine_slice(struct nk_nine_slice slice);
 NK_API struct nk_style_item
 nk_style_item_hide(void);
 
+/* ==============================================================
+ *                          WIDGET ID
+ * ============================================================== */
+
+#ifndef NK_ID_STACK_SIZE
+#  define NK_ID_STACK_SIZE 32
+#endif
+
+struct nk_id_stack {
+  nk_hash values[NK_ID_STACK_SIZE];
+  nk_uint sequence[NK_ID_STACK_SIZE + 1];
+  int     count;
+};
+
+NK_API nk_bool
+nk_push_id(struct nk_context *ctx, nk_hash key);
+
+NK_API nk_bool
+nk_push_id_string(struct nk_context *ctx, const char *str, int len);
+
+NK_API nk_bool
+nk_pop_id(struct nk_context *ctx);
+
+NK_API nk_hash
+nk_get_id(struct nk_context *ctx, nk_hash key);
+
+NK_API nk_hash
+nk_get_id_string(struct nk_context *ctx, const char *str, int len);
+
 /*==============================================================
  *                          PANEL
  * =============================================================*/
@@ -6786,6 +6815,9 @@ struct nk_panel {
   nk_hash                          text_selection_scope;
   unsigned int                     tab_seq;
   nk_bool                          text_selection_loaded;
+  nk_hash                          id;
+  struct nk_id_stack               id_stack;
+  nk_flags                         next_nav_flags;
 };
 
 /*==============================================================
@@ -7051,17 +7083,79 @@ struct nk_pool {
 #endif
 
 enum nk_nav_stop_flags {
-  NK_NAV_STOP_ADJUST   = NK_FLAG(0), /**!< left and right change the value */
-  NK_NAV_STOP_NO_CLICK = NK_FLAG(1), /**!< activate does not click it */
-  NK_NAV_STOP_CAPTURE  = NK_FLAG(2), /**!< activate captures the directions */
-  NK_NAV_STOP_PANEL    = NK_FLAG(3), /**!< a window without widgets */
-  NK_NAV_STOP_ACTIVE   = NK_FLAG(4), /**!< being edited */
-  NK_NAV_STOP_HIDDEN   = NK_FLAG(5), /**!< scrolled out of view */
-  NK_NAV_STOP_TEXT     = NK_FLAG(6)  /**!< an edit field */
+  NK_NAV_STOP_ADJUST     = NK_FLAG(0), /**!< left and right change the value */
+  NK_NAV_STOP_NO_CLICK   = NK_FLAG(1), /**!< activate does not click it */
+  NK_NAV_STOP_CAPTURE    = NK_FLAG(2), /**!< activate captures the directions */
+  NK_NAV_STOP_PANEL      = NK_FLAG(3), /**!< a window without widgets */
+  NK_NAV_STOP_ACTIVE     = NK_FLAG(4), /**!< being edited */
+  NK_NAV_STOP_HIDDEN     = NK_FLAG(5), /**!< scrolled out of view */
+  NK_NAV_STOP_TEXT       = NK_FLAG(6), /**!< an edit field */
+  NK_NAV_STOP_DIRECT     = NK_FLAG(7),
+  NK_NAV_STOP_DEFAULT    = NK_FLAG(8),
+  NK_NAV_STOP_NO_DEFAULT = NK_FLAG(9),
+  NK_NAV_STOP_CONTINUOUS = NK_FLAG(10),
 };
+
+enum nk_activation_policy {
+  NK_ACTIVATE_ON_PRESS,
+  NK_ACTIVATE_ON_RELEASE,
+  NK_ACTIVATE_WHILE_HELD
+};
+
+struct nk_interaction {
+  nk_hash id;
+
+  struct nk_rect bounds;
+  struct nk_rect hit_bounds;
+
+  enum nk_widget_layout_states layout_state;
+
+  nk_flags state;
+
+  nk_bool enabled;
+  nk_bool focused;
+
+  nk_bool hovered;
+  nk_bool pointer_pressed;
+  nk_bool pointer_released;
+  nk_bool pointer_captured;
+
+  struct nk_vec2 pointer_position;
+  struct nk_vec2 pointer_origin;
+  struct nk_vec2 pointer_delta;
+
+  nk_bool nav_pressed;
+  nk_bool nav_released;
+  nk_bool nav_held;
+
+  int            nav_adjust;
+  int            nav_adjust_y;
+  struct nk_vec2 nav_adjust_delta;
+};
+
+NK_API nk_bool
+nk_interaction_begin(
+  struct nk_context *ctx,
+  struct nk_interaction *interaction,
+  nk_hash key,
+  nk_flags nav_flags,
+  struct nk_vec2 touch_padding,
+  nk_bool enabled);
+
+NK_API void
+nk_interaction_get(
+  struct nk_context *ctx,
+  struct nk_interaction *interaction);
+
+NK_API nk_bool
+nk_interaction_activate(
+  struct nk_context *ctx,
+  const struct nk_interaction *interaction,
+  enum nk_activation_policy policy);
 
 struct nk_nav_stop {
   nk_hash        id;
+  nk_hash        scope;
   nk_hash        window;
   nk_bool        popup;
   nk_flags       flags;
@@ -7125,49 +7219,102 @@ struct nk_nav_scroll {
   float    area;
 };
 
+struct nk_nav_activation {
+  nk_hash owner;
+  nk_hash pressed;
+  nk_hash released;
+  nk_bool consumed;
+};
+
+enum nk_nav_window_mode {
+  NK_NAV_WINDOW_MODE_NONE = 0,
+  NK_NAV_WINDOW_MODE_MOVE,
+  NK_NAV_WINDOW_MODE_RESIZE,
+};
+
+struct nk_nav_bookmark {
+  nk_hash id;
+  nk_hash window;
+  nk_hash scope;
+
+  struct nk_rect bounds;
+};
+
 struct nk_nav {
-  nk_bool            enabled;
-  nk_bool            active;
-  nk_hash            focus; /**!< 0 for none */
-  struct nk_rect     focus_bounds;
-  nk_hash            return_focus;
-  int                adjust;
-  int                adjust_y;
-  nk_bool            captured;
-  nk_bool            leave;
-  nk_bool            click_focus;
-  nk_bool            osk_on_activate;
-  nk_hash            number_window, number_edit;
-  nk_flags           focus_flags;
-  nk_bool            cancel;
-  nk_bool            activate;
-  nk_bool            menu;
-  nk_bool            editing;
-  nk_bool            editing_last;
-  nk_hash            focus_window;
+  nk_bool                  enabled;
+  nk_bool                  active;
+  nk_hash                  focus; /**!< 0 for none */
+  struct nk_rect           focus_bounds;
+  nk_hash                  return_focus;
+  int                      adjust;
+  int                      adjust_y;
+  struct nk_vec2           adjust_delta;
+  nk_hash                  adjust_owner;
+  struct nk_vec2           adjust_direction;
+  float                    adjust_hold_time;
+  nk_bool                  captured;
+  nk_bool                  leave;
+  nk_bool                  click_focus;
+  nk_bool                  osk_on_activate;
+  nk_hash                  number_window, number_edit;
+  nk_flags                 focus_flags;
+  nk_bool                  cancel;
+  nk_bool                  activate;
+  nk_bool                  menu;
+  nk_bool                  editing;
+  nk_bool                  editing_last;
+  nk_hash                  focus_window;
+  nk_hash                  focus_scope;
   struct {
     nk_hash window, focus;
-  } remembered[NK_NAV_MAX_WINDOWS];
-  nk_bool             text_request;
-  struct nk_rect      text_bounds;
-  nk_hash             text_window, text_edit;
-  nk_bool             hold;
-  struct nk_osk_state osk;
-  int                repeat_key;
-  int                deferred;
-  nk_hash            window_menu;
-  int                window_mode;
-  nk_hash            mode_window;
-  nk_hash            close_window;
-  nk_hash            focus_request; /**!< set by nk_window_set_focus */
-  float              repeat_time;
-  nk_bool            suppress;
-  int                current;
-  int                count[2];
-  struct nk_nav_stop stops[2][NK_NAV_MAX_STOPS];
-  int                  scroll_count[2];
-  struct nk_nav_scroll scrolls[2][NK_NAV_MAX_SCROLLS];
+  }                        remembered[NK_NAV_MAX_WINDOWS];
+  nk_bool                  text_request;
+  struct nk_rect           text_bounds;
+  nk_hash                  text_window, text_edit;
+  nk_bool                  hold;
+  struct nk_osk_state      osk;
+  int                      repeat_key;
+  int                      deferred;
+  nk_hash                  window_menu;
+  enum nk_nav_window_mode  window_mode;
+  struct nk_vec2           analog;
+  nk_hash                  mode_window;
+  nk_hash                  close_window;
+  nk_hash                  focus_request; /**!< set by nk_window_set_focus */
+  struct nk_nav_bookmark   restore_request;
+  float                    repeat_time;
+  nk_bool                  suppress;
+  int                      current;
+  int                      count[2];
+  struct nk_nav_stop       stops[2][NK_NAV_MAX_STOPS];
+  int                      scroll_count[2];
+  struct nk_nav_scroll     scrolls[2][NK_NAV_MAX_SCROLLS];
+  struct nk_nav_activation activation;
 };
+
+NK_API void
+nk_nav_default_focus(struct nk_context *ctx);
+NK_API struct nk_nav_bookmark
+nk_nav_save_focus(const struct nk_context *ctx);
+NK_API void
+nk_nav_restore_focus(struct nk_context *ctx, struct nk_nav_bookmark bookmark);
+
+/**
+ * Continuous navigation input.
+ * Both axes are in [-1, 1].
+ * Positive X is right; positive Y is down.
+ *
+ * Submit between nk_input_begin() and nk_input_end().
+ * The vector is reset by nk_input_begin().
+ */
+NK_API void
+nk_input_nav_analog(struct nk_context *ctx, float x, float y);
+
+/**
+ * Returns the current persistent window interaction mode.
+ */
+NK_API enum nk_nav_window_mode
+nk_nav_get_window_mode(const struct nk_context *ctx);
 
 /** Turns navigation by NK_KEY_NAV_* keys on or off (on from the start with NK_DEFAULT_NAVIGATION). */
 NK_API void
@@ -7233,6 +7380,58 @@ struct nk_text_cache {
   nk_size                      misses;
 };
 
+#ifndef NK_POINTER_MAX_TARGETS
+#  define NK_POINTER_MAX_TARGETS 1024
+#endif
+
+enum nk_pointer_target_flags {
+  NK_POINTER_TARGET_CAPTURE = NK_FLAG(0)
+};
+
+enum nk_pointer_priority {
+  NK_POINTER_PRIORITY_CONTENT = 0,
+  NK_POINTER_PRIORITY_CONTROL,
+  NK_POINTER_PRIORITY_CHROME,
+};
+
+struct nk_pointer_target {
+  nk_hash id;
+  nk_hash window;
+
+  struct nk_rect bounds;
+  struct nk_rect clip;
+
+  nk_flags flags;
+  int priority;
+};
+
+struct nk_pointer {
+  nk_hash hot;
+  nk_hash owner;
+
+  nk_hash pressed;
+  nk_hash released;
+
+  struct nk_vec2 position;
+  struct nk_vec2 previous;
+  nk_hash        previous_hot;
+  struct nk_vec2 delta;
+  struct nk_vec2 press_position;
+
+  nk_bool down;
+
+  int current;
+  int count[2];
+
+  struct nk_pointer_target targets[2][NK_POINTER_MAX_TARGETS];
+
+  nk_bool        physical_down;
+  struct nk_vec2 physical_click;
+  nk_bool        physical_pressed;
+  nk_bool        physical_released;
+  struct nk_vec2 physical_release;
+};
+
 struct nk_context {
   /* public: can be accessed freely */
   struct nk_input                input;
@@ -7267,6 +7466,7 @@ struct nk_context {
   /** text shaping and its optional cache (nk_text_memory_init) */
   struct nk_text_cache   text_cache;
   struct nk_nav          nav;
+  struct nk_pointer      pointer;
   struct nk_edit_revert  edit_revert;
   float                  edit_blink;
   struct nk_text_backend text_backend;
@@ -7585,6 +7785,22 @@ nk_string_float_limit(char *string, int prec);
 NK_LIB char *
 nk_dtoa(char *s, double n);
 #endif
+
+NK_LIB nk_bool
+nk_pointer_owns(const struct nk_context *ctx, nk_hash id);
+NK_LIB nk_bool
+nk_pointer_pressed(const struct nk_context *ctx, nk_hash id);
+NK_LIB nk_bool
+nk_pointer_released(const struct nk_context *ctx, nk_hash id);
+NK_LIB void
+nk_pointer_register(
+  struct nk_context *ctx,
+  nk_hash id,
+  nk_hash window,
+  struct nk_rect bounds,
+  struct nk_rect clip,
+  nk_flags flags,
+  int priority);
 
 struct nk_text_shape;
 /* true when it has the navigation focus */
@@ -8052,29 +8268,61 @@ nk_draw_scrollbar(struct nk_command_buffer        *out,
                   const struct nk_rect            *bounds,
                   const struct nk_rect            *scroll);
 NK_LIB float
-nk_do_scrollbarv(nk_flags                        *state,
-                 struct nk_command_buffer        *out,
-                 struct nk_rect                   scroll,
-                 int                              has_scrolling,
-                 float                            offset,
-                 float                            target,
-                 float                            step,
-                 float                            button_pixel_inc,
-                 const struct nk_style_scrollbar *style,
-                 struct nk_input                 *in,
-                 const struct nk_user_font       *font);
+nk_do_scrollbarv_id(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect scroll,
+  int has_scrolling,
+  float offset,
+  float target,
+  float step,
+  float button_pixel_inc,
+  const struct nk_style_scrollbar *style,
+  struct nk_input *in,
+  const struct nk_user_font *font,
+  nk_hash id,
+  struct nk_rect clip);
 NK_LIB float
-nk_do_scrollbarh(nk_flags                        *state,
-                 struct nk_command_buffer        *out,
-                 struct nk_rect                   scroll,
-                 int                              has_scrolling,
-                 float                            offset,
-                 float                            target,
-                 float                            step,
-                 float                            button_pixel_inc,
-                 const struct nk_style_scrollbar *style,
-                 struct nk_input                 *in,
-                 const struct nk_user_font       *font);
+nk_do_scrollbarv(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect scroll,
+  int has_scrolling,
+  float offset,
+  float target,
+  float step,
+  float button_pixel_inc,
+  const struct nk_style_scrollbar *style,
+  struct nk_input *in,
+  const struct nk_user_font *font);
+NK_LIB float
+nk_do_scrollbarh_id(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect scroll,
+  int has_scrolling,
+  float offset,
+  float target,
+  float step,
+  float button_pixel_inc,
+  const struct nk_style_scrollbar *style,
+  struct nk_input *in,
+  const struct nk_user_font *font,
+  nk_hash id,
+  struct nk_rect clip);
+NK_LIB float
+nk_do_scrollbarh(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect scroll,
+  int has_scrolling,
+  float offset,
+  float target,
+  float step,
+  float button_pixel_inc,
+  const struct nk_style_scrollbar *style,
+  struct nk_input *in,
+  const struct nk_user_font *font);
 
 /* selectable */
 NK_LIB void

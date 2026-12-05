@@ -11,6 +11,7 @@
 
 #include "vendor_nuklear.h"
 
+#include <math.h>
 #include <windows.h>
 
 static void
@@ -460,7 +461,11 @@ ui_manager_should_consume_input_post(ui_manager_t *manager, input_event_t *ev)
   if (is_any_window_interactive(manager->ctx)) {
     if (input_event_is_gamepad(ev)) {
       /* the character still moves */
-      if (ev->key == INPUT_KEY_GAMEPAD_LEFT_X || ev->key == INPUT_KEY_GAMEPAD_LEFT_Y || ev->key == INPUT_KEY_GAMEPAD_L3) {
+      if (ev->key == INPUT_KEY_GAMEPAD_LEFT_X || ev->key == INPUT_KEY_GAMEPAD_LEFT_Y) {
+        return nk_nav_get_window_mode(manager->ctx) != NK_NAV_WINDOW_MODE_NONE;
+      }
+
+      if (ev->key == INPUT_KEY_GAMEPAD_L3) {
         return false;
       }
 
@@ -853,6 +858,23 @@ feed_input(ui_manager_t *manager, input_event_t *ev)
   }
 }
 
+static struct nk_vec2
+ui_nav_stick(float x, float y)
+{
+  const float deadzone = 0.20f;
+
+  float magnitude = sqrtf(x * x + y * y);
+  if (magnitude <= deadzone) {
+    return nk_vec2(0, 0);
+  }
+
+  float strength = NK_CLAMP(0.0f, (magnitude - deadzone) / (1.0f - deadzone), 1.0f);
+
+  strength *= strength;
+
+  return nk_vec2(x / magnitude * strength, y / magnitude * strength);
+}
+
 void
 ui_manager_note_input_device(ui_manager_t *manager, input_event_t *ev)
 {
@@ -886,10 +908,17 @@ ui_manager_note_input_device(ui_manager_t *manager, input_event_t *ev)
     }
 
     case INPUT_EVENT_ANALOG: {
+      if (ev->key == INPUT_KEY_GAMEPAD_LEFT_X) {
+        manager->left_x = ev->analog_value;
+      } else if (ev->key == INPUT_KEY_GAMEPAD_LEFT_Y) {
+        manager->left_y = ev->analog_value;
+      }
+
       /* sticks and triggers at rest still report small values */
-      if (input_key_is_gamepad(ev->key) && (ev->analog_value > 0.5f || ev->analog_value < -0.5f)) {
+      if (input_key_is_gamepad(ev->key) && NK_ABS(ev->analog_value) > 0.5f) {
         manager->gamepad_input = true;
       }
+
       break;
     }
 
@@ -979,8 +1008,14 @@ ui_manager_on_frame_begin(ui_manager_t *manager, uint64_t frame_counter, float d
 
   if (manager->input_fed && !fed) {
     release_nav_keys(manager->ctx);
+
     mem_zero(manager->nav_down, sizeof(manager->nav_down));
+
     manager->right_x = manager->right_y = 0.0f;
+    manager->left_x  = manager->left_y  = 0.0f;
+
+    manager->ctx->nav.window_mode = NK_NAV_WINDOW_MODE_NONE;
+    manager->ctx->nav.mode_window = 0;
   }
 
   manager->input_fed = fed;
@@ -989,6 +1024,11 @@ ui_manager_on_frame_begin(ui_manager_t *manager, uint64_t frame_counter, float d
     nk_input_begin(manager->ctx);
     manager->input_begun = true;
     manager->input_frame = frame_counter;
+  }
+
+  if (fed && nk_nav_get_window_mode(manager->ctx) != NK_NAV_WINDOW_MODE_NONE) {
+    struct nk_vec2 stick = ui_nav_stick(manager->left_x, -manager->left_y);
+    nk_input_nav_analog(manager->ctx, stick.x, stick.y);
   }
 
   nk_input_end(manager->ctx);

@@ -10405,6 +10405,207 @@ nk_font_init(struct nk_font *font, struct nk_glyph_atlas *atlas, const void *ttf
  *                          INPUT
  *
  * ===============================================================*/
+
+NK_LIB nk_bool
+nk_pointer_owns(const struct nk_context *ctx, nk_hash id)
+{
+  return id != 0 && ctx->pointer.owner == id;
+}
+
+NK_LIB nk_bool
+nk_pointer_pressed(const struct nk_context *ctx, nk_hash id)
+{
+  return id != 0 && ctx->pointer.pressed == id;
+}
+
+NK_LIB nk_bool
+nk_pointer_released(const struct nk_context *ctx, nk_hash id)
+{
+  return id != 0 && ctx->pointer.released == id;
+}
+
+NK_LIB void
+nk_pointer_register(
+  struct nk_context *ctx,
+  nk_hash id,
+  nk_hash window,
+  struct nk_rect bounds,
+  struct nk_rect clip,
+  nk_flags flags,
+  int priority)
+{
+  struct nk_pointer *p;
+  struct nk_pointer_target *target;
+
+  if (!ctx || !id || !window) {
+    return;
+  }
+
+  p = &ctx->pointer;
+
+  if (p->count[p->current] >= NK_POINTER_MAX_TARGETS) {
+    NK_ASSERT(0 && "pointer target capacity exceeded");
+    return;
+  }
+
+  target = &p->targets[p->current][p->count[p->current]++];
+
+  target->id       = id;
+  target->window   = window;
+  target->bounds   = bounds;
+  target->clip     = clip;
+  target->flags    = flags;
+  target->priority = priority;
+}
+
+NK_INTERN void
+nk_pointer_register_current(struct nk_context *ctx, nk_hash id, struct nk_rect bounds, struct nk_rect clip, int priority)
+{
+  const struct nk_window *win;
+
+  if (!ctx || !ctx->current || !ctx->current->layout) {
+    return;
+  }
+
+  win = ctx->current;
+
+  if (win->widgets_disabled || (win->layout->flags & NK_WINDOW_NO_INPUT)) {
+    return;
+  }
+
+  /* groups use temporary windows */
+  while (win->parent) {
+    win = win->parent;
+  }
+
+  nk_pointer_register(ctx, id, win->name, bounds, clip, NK_POINTER_TARGET_CAPTURE, priority);
+}
+
+NK_INTERN nk_bool
+nk_pointer_target_contains(const struct nk_pointer_target *target, struct nk_vec2 position)
+{
+  if (target->bounds.w <= 0.0f || target->bounds.h <= 0.0f || target->clip.w <= 0.0f || target->clip.h <= 0.0f) {
+    return nk_false;
+  }
+
+  return NK_INBOX(position.x, position.y, target->bounds.x, target->bounds.y, target->bounds.w, target->bounds.h) &&
+         NK_INBOX(position.x, position.y, target->clip.x,   target->clip.y,   target->clip.w,   target->clip.h);
+}
+
+NK_INTERN int
+nk_pointer_hit_test(struct nk_context *ctx, struct nk_vec2 position)
+{
+  const struct nk_pointer        *p       = &ctx->pointer;
+  const struct nk_pointer_target *targets = p->targets[!p->current];
+
+  int count = p->count[!p->current];
+
+  struct nk_window *win;
+
+  /* walk windows in reverse drawing order; the topmost eligible window gets first refusal */
+  for (win = ctx->end; win; win = win->prev) {
+    int best = -1;
+
+    if (win->flags & (NK_WINDOW_HIDDEN | NK_WINDOW_CLOSED | (enum nk_window_flags)NK_WINDOW_NO_INPUT)) {
+      continue;
+    }
+
+    if (!NK_INBOX(position.x, position.y, win->bounds.x, win->bounds.y, win->bounds.w, win->bounds.h)) {
+      continue;
+    }
+
+    for (int i = 0; i < count; ++i) {
+      const struct nk_pointer_target *target = &targets[i];
+      if (target->window != win->name) {
+        continue;
+      }
+
+      if (!nk_pointer_target_contains(target, position)) {
+        continue;
+      }
+
+      if (best < 0 || target->priority >= targets[best].priority) {
+        best = i;
+      }
+    }
+
+    /* do not hit-test through a topmost window merely because it has no registered target */
+    return best;
+  }
+
+  return -1;
+}
+
+NK_INTERN void
+nk_pointer_update(struct nk_context *ctx)
+{
+  struct nk_pointer *p = &ctx->pointer;
+
+  const struct nk_pointer_target *targets = p->targets[!p->current];
+
+  int hit;
+
+  p->pressed  = 0;
+  p->released = 0;
+
+  p->previous_hot = p->hot;
+
+  hit = nk_pointer_hit_test(ctx, p->position);
+
+  p->hot = hit >= 0 ? targets[hit].id : 0;
+
+  /* handle an existing gesture's release before considering a possible new gesture */
+  if (p->down && p->physical_released) {
+    p->released = p->owner;
+    p->owner = 0;
+  }
+
+  if (p->physical_pressed) {
+    p->press_position = p->physical_click;
+
+    hit = nk_pointer_hit_test(ctx, p->press_position);
+
+    p->owner   = hit >= 0 ? targets[hit].id : 0;
+    p->pressed = p->owner;
+
+    /* a complete click may occur between two calls to nk_input_end() */
+    if (!p->physical_down && p->physical_released) {
+
+      p->released = p->owner;
+      p->owner = 0;
+    }
+  }
+
+  p->down = p->physical_down;
+}
+
+NK_INTERN void
+nk_pointer_next_frame(struct nk_context *ctx)
+{
+  struct nk_pointer *p = &ctx->pointer;
+
+  if (p->owner) {
+    nk_bool found = nk_false;
+
+    for (int i = 0; i < p->count[p->current]; ++i) {
+      if (p->targets[p->current][i].id == p->owner) {
+        found = nk_true;
+        break;
+      }
+    }
+
+    if (!found) {
+      /* The captured target disappeared.
+       * Cancel without transferring the gesture. */
+      p->owner   = 0;
+      p->pressed = 0;
+    }
+  }
+
+  p->current ^= 1;
+  p->count[p->current] = 0;
+}
+
 NK_API void
 nk_input_begin(struct nk_context *ctx)
 {
@@ -10418,6 +10619,12 @@ nk_input_begin(struct nk_context *ctx)
   }
 
   in = &ctx->input;
+
+  ctx->pointer.previous          = ctx->pointer.position;
+  ctx->pointer.delta             = nk_vec2(0, 0);
+  ctx->pointer.physical_pressed  = nk_false;
+  ctx->pointer.physical_released = nk_false;
+  ctx->nav.analog                = nk_vec2(0, 0);
 
   for (i = 0; i < NK_BUTTON_MAX; ++i) {
     in->mouse.buttons[i].clicked = 0;
@@ -10447,6 +10654,7 @@ nk_input_end(struct nk_context *ctx)
   }
 
   in = &ctx->input;
+  nk_pointer_update(ctx);
   nk_nav_update(ctx);
 
   if (in->mouse.grab) {
@@ -10476,6 +10684,9 @@ nk_input_motion(struct nk_context *ctx, int x, int y)
   in->mouse.pos.y   = (float)y;
   in->mouse.delta.x = in->mouse.pos.x - in->mouse.prev.x;
   in->mouse.delta.y = in->mouse.pos.y - in->mouse.prev.y;
+
+  ctx->pointer.position = nk_vec2((float)x, (float)y);
+  ctx->pointer.delta    = nk_vec2_sub(ctx->pointer.position, ctx->pointer.previous);
 }
 
 NK_API void
@@ -10503,8 +10714,8 @@ nk_input_key(struct nk_context *ctx, enum nk_keys key, nk_bool down)
   in->keyboard.keys[key].down = down;
 }
 
-NK_API void
-nk_input_button(struct nk_context *ctx, enum nk_buttons id, int x, int y, nk_bool down)
+NK_INTERN void
+nk_input_button_internal(struct nk_context *ctx, enum nk_buttons id, int x, int y, nk_bool down)
 {
   struct nk_mouse_button *btn;
   struct nk_input        *in;
@@ -10536,6 +10747,34 @@ nk_input_button(struct nk_context *ctx, enum nk_buttons id, int x, int y, nk_boo
     in->mouse.down_pos.y = btn->clicked_pos.y;
   }
 #endif
+}
+
+NK_API void
+nk_input_button(struct nk_context *ctx, enum nk_buttons id, int x, int y, nk_bool down)
+{
+  NK_ASSERT(ctx);
+
+  if (!ctx) {
+    return;
+  }
+
+  if (id == NK_BUTTON_LEFT) {
+    struct nk_pointer *p = &ctx->pointer;
+
+    if (p->physical_down != down) {
+      p->physical_down = down;
+
+      if (down) {
+        p->physical_pressed = nk_true;
+        p->physical_click   = nk_vec2((float)x, (float)y);
+      } else {
+        p->physical_released = nk_true;
+        p->physical_release  = nk_vec2((float)x, (float)y);
+      }
+    }
+  }
+
+  nk_input_button_internal(ctx, id, x, y, down);
 }
 
 NK_API void
@@ -10839,6 +11078,43 @@ nk_input_is_key_down(const struct nk_input *i, enum nk_keys key)
 #define NK_NAV_FAST_DELAY   1.0f   /* held this long, values change ten steps at a time */
 #define NK_NAV_SCROLL_SPEED 900.0f /* pixels a second */
 
+#ifndef NK_NAV_WINDOW_MOVE_SPEED
+#  define NK_NAV_WINDOW_MOVE_SPEED 600.0f
+#endif
+
+#ifndef NK_NAV_WINDOW_RESIZE_SPEED
+#  define NK_NAV_WINDOW_RESIZE_SPEED 480.0f
+#endif
+
+#ifndef NK_NAV_WINDOW_DIGITAL_STEP
+#  define NK_NAV_WINDOW_DIGITAL_STEP 16.0f
+#endif
+
+#ifndef NK_NAV_ADJUST_MIN_SPEED
+#  define NK_NAV_ADJUST_MIN_SPEED 80.0f
+#endif
+
+#ifndef NK_NAV_ADJUST_MAX_SPEED
+#  define NK_NAV_ADJUST_MAX_SPEED 480.0f
+#endif
+
+#ifndef NK_NAV_ADJUST_ACCEL_TIME
+#  define NK_NAV_ADJUST_ACCEL_TIME 0.8f
+#endif
+
+NK_API void
+nk_nav_default_focus(struct nk_context *ctx)
+{
+  NK_ASSERT(ctx);
+  NK_ASSERT(ctx && ctx->current && ctx->current->layout);
+
+  if (!ctx || !ctx->current || !ctx->current->layout) {
+    return;
+  }
+
+  ctx->current->layout->next_nav_flags |= NK_NAV_STOP_DEFAULT;
+}
+
 NK_API void
 nk_nav_enable(struct nk_context *ctx, nk_bool enable)
 {
@@ -10848,6 +11124,15 @@ nk_nav_enable(struct nk_context *ctx, nk_bool enable)
   if (!enable) {
     ctx->nav.active = nk_false;
     ctx->nav.focus  = 0;
+
+    ctx->nav.window_mode      = NK_NAV_WINDOW_MODE_NONE;
+    ctx->nav.mode_window      = 0;
+    ctx->nav.analog           = nk_vec2(0, 0);
+    ctx->nav.adjust_owner     = 0;
+    ctx->nav.adjust_direction = nk_vec2(0, 0);
+    ctx->nav.adjust_hold_time = 0.0f;
+    ctx->nav.adjust_delta     = nk_vec2(0, 0);
+    nk_zero(&ctx->nav.restore_request, sizeof(ctx->nav.restore_request));
   }
 }
 
@@ -10857,6 +11142,27 @@ nk_nav_active(const struct nk_context *ctx)
   return ctx && ctx->nav.enabled && ctx->nav.active;
 }
 
+NK_API void
+nk_input_nav_analog(struct nk_context *ctx, float x, float y)
+{
+  NK_ASSERT(ctx);
+  if (!ctx) {
+    return;
+  }
+
+  ctx->nav.analog.x = NK_CLAMP(-1.0f, x, 1.0f);
+  ctx->nav.analog.y = NK_CLAMP(-1.0f, y, 1.0f);
+}
+
+NK_API enum nk_nav_window_mode
+nk_nav_get_window_mode(const struct nk_context *ctx)
+{
+  if (!ctx || !ctx->nav.enabled || !ctx->nav.active) {
+    return NK_NAV_WINDOW_MODE_NONE;
+  }
+  return ctx->nav.window_mode;
+}
+
 /* popups count as their parent window */
 NK_INTERN nk_hash
 nk_nav_owner(const struct nk_window *win)
@@ -10864,22 +11170,236 @@ nk_nav_owner(const struct nk_window *win)
   return (!win->name && win->parent) ? win->parent->name : win->name;
 }
 
-NK_LIB nk_bool
-nk_nav_stop(struct nk_context *ctx, struct nk_rect bounds, nk_flags flags)
+enum nk_id_domain {
+  NK_ID_DOMAIN_WINDOW = 1,
+  NK_ID_DOMAIN_PANEL,
+  NK_ID_DOMAIN_GROUP,
+  NK_ID_DOMAIN_POPUP,
+  NK_ID_DOMAIN_MENU,
+  NK_ID_DOMAIN_USER_INTEGER,
+  NK_ID_DOMAIN_USER_STRING,
+  NK_ID_DOMAIN_WIDGET,
+  NK_ID_DOMAIN_STORAGE,
+  NK_ID_DOMAIN_WIDGET_KIND,
+  NK_ID_DOMAIN_WIDGET_NAMED,
+  NK_ID_DOMAIN_WIDGET_ANONYMOUS,
+  NK_ID_DOMAIN_SCROLLBAR,
+  NK_ID_DOMAIN_TEXT_SELECTION,
+  NK_ID_DOMAIN_CUSTOM_WIDGET,
+};
+
+enum nk_widget_kind {
+  NK_WIDGET_KIND_BUTTON = 1,
+  NK_WIDGET_KIND_SELECTABLE,
+  NK_WIDGET_KIND_TOGGLE,
+  NK_WIDGET_KIND_SLIDER,
+  NK_WIDGET_KIND_PROPERTY,
+  NK_WIDGET_KIND_EDIT,
+  NK_WIDGET_KIND_TREE,
+  NK_WIDGET_KIND_TEXT,
+  NK_WIDGET_KIND_SCROLLBAR,
+  NK_WIDGET_KIND_SPLITTER,
+};
+
+/* ===============================================================
+ *
+ *                          WIDGET ID
+ *
+ * ===============================================================*/
+
+NK_INTERN nk_hash
+nk_id_seed_from_panel(const struct nk_panel *panel)
 {
-  return nk_nav_stop_keyed(ctx, bounds, flags, 0);
+  const struct nk_id_stack *stack = &panel->id_stack;
+  if (stack->count > 0) {
+    return stack->values[stack->count - 1];
+  }
+  return panel->id;
 }
 
-NK_LIB nk_bool
-nk_nav_stop_keyed(struct nk_context *ctx, struct nk_rect bounds, nk_flags flags, nk_hash key)
+NK_INTERN nk_hash
+nk_id_seed(const struct nk_context *ctx)
+{
+  return nk_id_seed_from_panel(ctx->current->layout);
+}
+
+NK_INTERN nk_hash
+nk_id_hash(const void *data, int len, nk_hash seed)
+{
+  nk_hash id = nk_murmur_hash(data, len, seed);
+
+  /* zero is reserved for the absence of a widget */
+  return id ? id : 1;
+}
+
+NK_INTERN nk_hash
+nk_id_domain_seed(nk_hash seed, enum nk_id_domain domain)
+{
+  nk_uint value = (nk_uint)domain;
+
+  return nk_id_hash(&value, (int)sizeof(value), seed);
+}
+
+NK_INTERN nk_hash
+nk_id_hash_domain(const void *data, int len, nk_hash seed, enum nk_id_domain domain)
+{
+  return nk_id_hash(data, len, nk_id_domain_seed(seed, domain));
+}
+
+NK_API nk_hash
+nk_get_id(struct nk_context *ctx, nk_hash key)
+{
+  NK_ASSERT(ctx);
+  NK_ASSERT(ctx && ctx->current && ctx->current->layout);
+
+  if (!ctx || !ctx->current || !ctx->current->layout) {
+    return 0;
+  }
+
+  return nk_id_hash_domain(&key, (int)sizeof(key), nk_id_seed(ctx), NK_ID_DOMAIN_USER_INTEGER);
+}
+
+NK_API nk_hash
+nk_get_id_string(struct nk_context *ctx, const char *str, int len)
+{
+  NK_ASSERT(ctx);
+  NK_ASSERT(ctx && ctx->current && ctx->current->layout);
+  NK_ASSERT(str);
+  NK_ASSERT(len >= 0);
+
+  if (!ctx || !ctx->current || !ctx->current->layout || !str || len < 0) {
+    return 0;
+  }
+
+  return nk_id_hash_domain(str, len, nk_id_seed(ctx), NK_ID_DOMAIN_USER_STRING);
+}
+
+NK_INTERN nk_bool
+nk_id_push(struct nk_context *ctx, nk_hash id)
+{
+  struct nk_id_stack *stack;
+
+  if (!id) {
+    return nk_false;
+  }
+
+  stack = &ctx->current->layout->id_stack;
+  if (stack->count >= NK_ID_STACK_SIZE) {
+    return nk_false;
+  }
+
+  stack->values[stack->count++] = id;
+  stack->sequence[stack->count] = 0;
+
+  return nk_true;
+}
+
+NK_API nk_bool
+nk_push_id(struct nk_context *ctx, nk_hash key)
+{
+  return nk_id_push(ctx, nk_get_id(ctx, key));
+}
+
+NK_API nk_bool
+nk_push_id_string(struct nk_context *ctx, const char *str, int len)
+{
+  return nk_id_push(ctx, nk_get_id_string(ctx, str, len));
+}
+
+NK_API nk_bool
+nk_pop_id(struct nk_context *ctx)
+{
+  struct nk_id_stack *stack;
+
+  NK_ASSERT(ctx);
+  NK_ASSERT(ctx && ctx->current && ctx->current->layout);
+
+  if (!ctx || !ctx->current || !ctx->current->layout) {
+    return nk_false;
+  }
+
+  stack = &ctx->current->layout->id_stack;
+  if (stack->count <= 0) {
+    return nk_false;
+  }
+
+  stack->count -= 1;
+
+  return nk_true;
+}
+
+NK_INTERN nk_hash
+nk_group_id(struct nk_context *ctx, const char *id)
+{
+  return nk_id_hash_domain(id, (int)nk_strlen(id), nk_id_seed(ctx), NK_ID_DOMAIN_GROUP);
+}
+
+enum nk_scrollbar_part {
+  NK_SCROLLBAR_PART_THUMB,
+  NK_SCROLLBAR_PART_PAGE_PREV,
+  NK_SCROLLBAR_PART_PAGE_NEXT,
+  NK_SCROLLBAR_PART_BUTTON_PREV,
+  NK_SCROLLBAR_PART_BUTTON_NEXT
+};
+
+NK_INTERN nk_hash
+nk_scrollbar_id(nk_hash owner, enum nk_orientation orientation)
+{
+  nk_uint value = (nk_uint)orientation;
+
+  return nk_id_hash_domain(&value, (int)sizeof(value), owner, NK_ID_DOMAIN_SCROLLBAR);
+}
+
+NK_INTERN nk_hash
+nk_text_selection_id(struct nk_context *ctx, const struct nk_text_selection_context *selection)
+{
+  const struct nk_panel *panel = ctx->current->layout;
+  if (selection == &panel->text_selection) {
+    return nk_id_domain_seed(panel->id, NK_ID_DOMAIN_TEXT_SELECTION);
+  } else {
+    nk_ptr key = (nk_ptr)selection;
+    return nk_id_hash_domain(&key, (int)sizeof(key), 0, NK_ID_DOMAIN_TEXT_SELECTION);
+  }
+}
+
+NK_INTERN nk_hash
+nk_scrollbar_part_id(nk_hash scrollbar, enum nk_scrollbar_part part)
+{
+  nk_uint value = (nk_uint)part;
+
+  return nk_id_hash(&value, (int)sizeof(value), scrollbar);
+}
+
+NK_INTERN nk_hash
+nk_widget_id_seed(struct nk_context *ctx, enum nk_widget_kind kind)
+{
+  nk_uint value = (nk_uint)kind;
+  return nk_id_hash_domain(&value, (int)sizeof(value), nk_id_seed(ctx), NK_ID_DOMAIN_WIDGET_KIND);
+}
+
+NK_INTERN nk_hash
+nk_widget_id_named(struct nk_context *ctx, enum nk_widget_kind kind, const char *name, int len)
+{
+  return nk_id_hash_domain(name, len, nk_widget_id_seed(ctx, kind), NK_ID_DOMAIN_WIDGET_NAMED);
+}
+
+NK_INTERN nk_hash
+nk_widget_id_anonymous(struct nk_context *ctx, enum nk_widget_kind kind)
+{
+  struct nk_id_stack *stack = &ctx->current->layout->id_stack;
+  nk_uint seq = stack->sequence[stack->count]++;
+  return nk_id_hash_domain(&seq, (int)sizeof(seq), nk_widget_id_seed(ctx, kind), NK_ID_DOMAIN_WIDGET_ANONYMOUS);
+}
+
+NK_INTERN nk_bool
+nk_nav_register(struct nk_context *ctx, nk_hash id, struct nk_rect bounds, nk_flags flags)
 {
   struct nk_nav      *nav;
   struct nk_window   *win;
   struct nk_panel    *layout;
   struct nk_nav_stop *stop;
-  nk_hash             id;
 
-  if (!ctx || !ctx->nav.enabled || ctx->nav.suppress || !ctx->current || !ctx->current->layout) {
+  if (!ctx || !id || !ctx->nav.enabled || ctx->nav.suppress || !ctx->current || !ctx->current->layout) {
     return nk_false;
   }
 
@@ -10887,21 +11407,12 @@ nk_nav_stop_keyed(struct nk_context *ctx, struct nk_rect bounds, nk_flags flags,
   win    = ctx->current;
   layout = win->layout;
 
+  flags |= layout->next_nav_flags;
+  layout->next_nav_flags = 0;
+
   if (win->widgets_disabled || (win->flags & (NK_WINDOW_NO_INPUT | NK_WINDOW_NO_NAV)) || (win->parent && (win->parent->flags & NK_WINDOW_NO_NAV))) {
     return nk_false;
   }
-
-  if (key) {
-    id = nk_murmur_hash(&key, (int)sizeof(key), layout->text_selection_scope);
-  } else {
-    int place[2];
-
-    place[0] = (flags & NK_NAV_STOP_PANEL) ? -1 : (int)(bounds.x - layout->bounds.x + (float)*layout->offset_x);
-    place[1] = (flags & NK_NAV_STOP_PANEL) ? -1 : (int)(bounds.y - layout->bounds.y + (float)*layout->offset_y);
-    id       = nk_murmur_hash(place, (int)sizeof(place), layout->text_selection_scope);
-  }
-
-  id = id ? id : 1;
 
   /* out of its panel's view, whichever widget it is */
   if (!(flags & NK_NAV_STOP_PANEL) && !NK_INTERSECT(bounds.x, bounds.y, bounds.w, bounds.h, layout->clip.x, layout->clip.y, layout->clip.w, layout->clip.h)) {
@@ -10911,13 +11422,14 @@ nk_nav_stop_keyed(struct nk_context *ctx, struct nk_rect bounds, nk_flags flags,
   if (nav->count[nav->current] < NK_NAV_MAX_STOPS) {
     stop         = &nav->stops[nav->current][nav->count[nav->current]++];
     stop->id     = id;
+    stop->scope  = layout->id;
     stop->window = win->name;
 
     if (!stop->window && win->parent) {
       stop->window = nk_murmur_hash(&win->parent->name, (int)sizeof(win->parent->name), NK_PANEL_POPUP);
     }
 
-    stop->popup        = (layout->type & NK_PANEL_SET_POPUP) != 0;
+    stop->popup        = (layout->type & (enum nk_panel_type)NK_PANEL_SET_POPUP) != 0;
     stop->flags        = flags;
     stop->bounds       = bounds;
     stop->clip         = layout->clip;
@@ -10934,6 +11446,7 @@ nk_nav_stop_keyed(struct nk_context *ctx, struct nk_rect bounds, nk_flags flags,
 
   nav->focus_bounds = bounds;
   nav->focus_window = nk_nav_owner(win);
+  nav->focus_scope  = layout->id;
 
   if (nav->active && !(flags & NK_NAV_STOP_HIDDEN)) {
     nk_bool        active = nav->captured || (flags & NK_NAV_STOP_ACTIVE);
@@ -10951,12 +11464,80 @@ nk_nav_stop_keyed(struct nk_context *ctx, struct nk_rect bounds, nk_flags flags,
   return nk_true;
 }
 
+NK_LIB nk_bool
+nk_nav_stop_keyed(struct nk_context *ctx, struct nk_rect bounds, nk_flags flags, nk_hash key)
+{
+  struct nk_panel *layout;
+  nk_hash id;
+
+  if (!ctx || !ctx->nav.enabled || ctx->nav.suppress || !ctx->current || !ctx->current->layout) {
+    return nk_false;
+  }
+
+  layout = ctx->current->layout;
+
+  if (key) {
+    id = nk_get_id(ctx, key);
+  } else {
+    int place[2];
+
+    place[0] = (flags & NK_NAV_STOP_PANEL) ? -1 : (int)(bounds.x - layout->bounds.x + (float)*layout->offset_x);
+    place[1] = (flags & NK_NAV_STOP_PANEL) ? -1 : (int)(bounds.y - layout->bounds.y + (float)*layout->offset_y);
+
+    id = nk_id_hash(place, (int)sizeof(place), layout->id);
+  }
+
+  return nk_nav_register(ctx, id, bounds, flags);
+}
+
+NK_LIB nk_bool
+nk_nav_stop(struct nk_context *ctx, struct nk_rect bounds, nk_flags flags)
+{
+  return nk_nav_stop_keyed(ctx, bounds, flags, 0);
+}
+
 NK_LIB void
 nk_nav_next_frame(struct nk_context *ctx)
 {
-  ctx->nav.current                       ^= 1;
-  ctx->nav.count[ctx->nav.current]        = 0;
-  ctx->nav.scroll_count[ctx->nav.current] = 0;
+  struct nk_nav *nav = &ctx->nav;
+  if (nav->activation.owner) {
+    nk_bool found = nk_false;
+
+    for (int i = 0; i < nav->count[nav->current]; ++i) {
+      const struct nk_nav_stop *stop = &nav->stops[nav->current][i];
+
+      if (stop->id == nav->activation.owner && (stop->flags & NK_NAV_STOP_DIRECT) && !(stop->flags & NK_NAV_STOP_HIDDEN)) {
+        found = nk_true;
+        break;
+      }
+    }
+
+    if (!found) {
+      nav->activation.owner    = 0;
+      nav->activation.pressed  = 0;
+      nav->activation.released = 0;
+      nav->activation.consumed = nk_false;
+    }
+  }
+
+  nav->current ^= 1;
+
+  nav->count[nav->current]        = 0;
+  nav->scroll_count[nav->current] = 0;
+}
+
+NK_INTERN float
+nk_nav_interval_gap(float a_min, float a_max, float b_min, float b_max)
+{
+  if (b_min > a_max) {
+    return b_min - a_max;
+  }
+
+  if (a_min > b_max) {
+    return a_min - b_max;
+  }
+
+  return 0.0f;
 }
 
 NK_INTERN int
@@ -10972,51 +11553,136 @@ nk_nav_index(const struct nk_nav_stop *stops, int count, nk_hash id)
   return -1;
 }
 
-/* the distance from f towards key, aligned ones nearer; false when c is not that way */
 NK_INTERN nk_bool
 nk_nav_score(struct nk_rect f, struct nk_rect c, int key, float *score)
 {
-  float dx = c.x + c.w * 0.5f - (f.x + f.w * 0.5f);
-  float dy = c.y + c.h * 0.5f - (f.y + f.h * 0.5f);
-  float primary, gap, reach;
+  float fx = f.x + f.w * 0.5f;
+  float fy = f.y + f.h * 0.5f;
 
-  if (key == NK_KEY_NAV_UP || key == NK_KEY_NAV_DOWN) {
-    primary = key == NK_KEY_NAV_DOWN ? dy : -dy;
-    gap     = NK_ABS(dx) <= NK_MAX(c.w, f.w) * 0.5f ? 0.0f : NK_ABS(dx);
-    reach   = f.h * 0.5f;
-  } else {
-    primary = key == NK_KEY_NAV_RIGHT ? dx : -dx;
-    gap     = NK_ABS(dy) <= NK_MAX(c.h, f.h) * 0.5f ? 0.0f : NK_ABS(dy);
-    reach   = f.w * 0.5f;
+  float cx = c.x + c.w * 0.5f;
+  float cy = c.y + c.h * 0.5f;
+
+  float primary;
+  float forward_gap;
+  float perpendicular_gap;
+  float perpendicular_center;
+
+  switch (key) {
+    case NK_KEY_NAV_RIGHT:
+      primary              = cx - fx;
+      forward_gap          = c.x - (f.x + f.w);
+      perpendicular_gap    = nk_nav_interval_gap(f.y, f.y + f.h, c.y, c.y + c.h);
+      perpendicular_center = NK_ABS(cy - fy);
+      break;
+
+    case NK_KEY_NAV_LEFT:
+      primary              = fx - cx;
+      forward_gap          = f.x - (c.x + c.w);
+      perpendicular_gap    = nk_nav_interval_gap(f.y, f.y + f.h, c.y, c.y + c.h);
+      perpendicular_center = NK_ABS(cy - fy);
+      break;
+
+    case NK_KEY_NAV_DOWN:
+      primary              = cy - fy;
+      forward_gap          = c.y - (f.y + f.h);
+      perpendicular_gap    = nk_nav_interval_gap(f.x, f.x + f.w, c.x, c.x + c.w);
+      perpendicular_center = NK_ABS(cx - fx);
+      break;
+
+    case NK_KEY_NAV_UP:
+      primary              = fy - cy;
+      forward_gap          = f.y - (c.y + c.h);
+      perpendicular_gap    = nk_nav_interval_gap(f.x, f.x + f.w, c.x, c.x + c.w);
+      perpendicular_center = NK_ABS(cx - fx);
+      break;
+
+    default:
+      return nk_false;
   }
 
-  if (primary <= reach) {
+  /* candidate must be ahead of the focused center */
+  if (primary <= 0.0f) {
     return nk_false;
   }
 
-  *score = primary + gap * 4.0f;
+  forward_gap = NK_MAX(0.0f, forward_gap);
+
+  *score =
+    forward_gap +
+    perpendicular_gap * 4.0f +
+    perpendicular_center * 0.10f +
+    primary * 0.05f;
+
   return nk_true;
 }
 
-/* -1 when there is none */
+NK_INTERN nk_bool
+nk_nav_aligned(struct nk_rect f, struct nk_rect c, int key)
+{
+  if (key == NK_KEY_NAV_UP || key == NK_KEY_NAV_DOWN) {
+
+    return nk_nav_interval_gap(f.x, f.x + f.w, c.x, c.x + c.w) == 0.0f;
+  }
+
+  return nk_nav_interval_gap(f.y, f.y + f.h, c.y, c.y + c.h) == 0.0f;
+}
+
 NK_INTERN int
 nk_nav_find(const struct nk_nav_stop *stops, int count, int from, int key)
 {
-  float best  = 0;
-  int   found = -1;
-  int   i;
+  const struct nk_nav_stop *origin = &stops[from];
 
-  for (i = 0; i < count; ++i) {
+  float best_score = 0.0f;
+  int   best_rank  = 0;
+  int   found      = -1;
+
+  for (int i = 0; i < count; ++i) {
+    const struct nk_nav_stop *candidate = &stops[i];
+
+    nk_bool same_scope;
+    nk_bool aligned;
+    nk_bool hidden;
+
     float score;
+    int   rank;
 
-    if (i != from && stops[i].window == stops[from].window && nk_nav_score(stops[from].bounds, stops[i].bounds, key, &score) &&
-        (found < 0 || score < best)) {
-      best  = score;
+    if (i == from || candidate->id == origin->id || candidate->window != origin->window || candidate->popup != origin->popup) {
+      continue;
+    }
+
+    if (candidate->flags & NK_NAV_STOP_PANEL) {
+      continue;
+    }
+
+    same_scope = candidate->scope == origin->scope;
+    aligned    = nk_nav_aligned(origin->bounds, candidate->bounds, key);
+    hidden     = (candidate->flags & NK_NAV_STOP_HIDDEN) != 0;
+
+    /* do not jump to invisible controls in unrelated scrollable panels */
+    if (hidden && !same_scope) {
+      continue;
+    }
+
+    if (!nk_nav_score(origin->bounds, candidate->bounds, key, &score)) {
+      continue;
+    }
+
+    if (aligned) {
+      rank = same_scope ? 0 : 1;
+    } else {
+      rank = same_scope ? 2 : 3;
+    }
+
+    if (found < 0 || rank < best_rank || (rank == best_rank && score < best_score)) {
       found = i;
+      best_rank = rank;
+      best_score = score;
     }
   }
+
   return found;
 }
+
 
 NK_INTERN struct nk_vec2
 nk_nav_scroll_into_view(const struct nk_nav_stop *stop)
@@ -11051,26 +11717,64 @@ nk_nav_scroll_into_view(const struct nk_nav_stop *stop)
   return delta;
 }
 
-/* top-most, then left-most, visible ones first */
+NK_INTERN nk_bool
+nk_nav_is_utility(const struct nk_nav_stop *stop)
+{
+  return (stop->flags & (NK_NAV_STOP_ADJUST | NK_NAV_STOP_CAPTURE | NK_NAV_STOP_PANEL | NK_NAV_STOP_NO_DEFAULT)) != 0;
+}
+
+NK_INTERN int
+nk_nav_default_rank(const struct nk_nav_stop *stop)
+{
+  nk_bool hidden = (stop->flags & NK_NAV_STOP_HIDDEN) != 0;
+
+  if (stop->flags & NK_NAV_STOP_NO_DEFAULT) {
+    return hidden ? 7 : 6;
+  }
+
+  if (stop->flags & NK_NAV_STOP_DEFAULT) {
+    return hidden ? 3 : 0;
+  }
+
+  if (stop->flags & NK_NAV_STOP_PANEL) {
+    return hidden ? 7 : 6;
+  }
+
+  if (!nk_nav_is_utility(stop)) {
+    return hidden ? 4 : 1;
+  }
+
+  return hidden ? 5 : 2;
+}
+
 NK_INTERN int
 nk_nav_first(const struct nk_nav_stop *stops, int count, nk_hash window)
 {
-  int found = -1;
-  int pass, i;
+  int found     = -1;
+  int best_rank = 0;
 
-  /* a splitter or a slider is not where a window starts: visible plain stops first, then visible ones, then any */
-  for (pass = 0; pass < 3 && found < 0; ++pass) {
-    for (i = 0; i < count; ++i) {
-      if (stops[i].window == window && (pass > 1 || !(stops[i].flags & NK_NAV_STOP_HIDDEN)) &&
-          (pass > 0 || !(stops[i].flags & NK_NAV_STOP_ADJUST)) &&
-          (found < 0 || stops[i].bounds.y < stops[found].bounds.y ||
-           (stops[i].bounds.y == stops[found].bounds.y && stops[i].bounds.x < stops[found].bounds.x))) {
-        found = i;
-      }
+  for (int i = 0; i < count; ++i) {
+    const struct nk_nav_stop *stop = &stops[i];
+    int rank;
+
+    if (stop->window != window) {
+      continue;
+    }
+
+    rank = nk_nav_default_rank(stop);
+
+    if (found < 0 || rank < best_rank ||
+        (rank == best_rank &&
+         (stop->bounds.y < stops[found].bounds.y ||
+          (stop->bounds.y == stops[found].bounds.y && stop->bounds.x < stops[found].bounds.x)))) {
+      found = i;
+      best_rank = rank;
     }
   }
+
   return found;
 }
+
 
 NK_INTERN struct nk_window *
 nk_nav_find_window(struct nk_context *ctx, nk_hash name)
@@ -11176,7 +11880,8 @@ nk_nav_button(struct nk_context *ctx, nk_bool *state, nk_bool down, enum nk_butt
 
   if (*state != down) {
     *state = down;
-    nk_input_button(ctx, button, (int)in->mouse.pos.x, (int)in->mouse.pos.y, down);
+
+    nk_input_button_internal(ctx, button, (int)in->mouse.pos.x, (int)in->mouse.pos.y, down);
   }
 }
 
@@ -11231,13 +11936,13 @@ nk_nav_window_menu(struct nk_context *ctx, struct nk_window *win)
   }
 
   if (!max && (f & NK_WINDOW_MOVABLE) && nk_button_label(ctx, "Move")) {
-    nav->window_mode = 1;
+    nav->window_mode = NK_NAV_WINDOW_MODE_MOVE;
     nav->mode_window = win->name;
     done             = nk_true;
   }
 
   if (!max && (f & NK_WINDOW_SCALABLE) && nk_button_label(ctx, "Resize")) {
-    nav->window_mode = 2;
+    nav->window_mode = NK_NAV_WINDOW_MODE_RESIZE;
     nav->mode_window = win->name;
     done             = nk_true;
   }
@@ -11253,12 +11958,418 @@ nk_nav_window_menu(struct nk_context *ctx, struct nk_window *win)
   }
 
   nk_popup_end(ctx);
+
+  if (done && nav->window_mode != NK_NAV_WINDOW_MODE_NONE && nav->mode_window == win->name) {
+    nav->active       = nk_true;
+    nav->captured     = nk_false;
+    nav->click_focus  = nk_false;
+    nav->deferred     = 0;
+    nav->focus_window = win->name;
+
+    if (nav->return_focus) {
+      nav->focus = nav->return_focus;
+      nav->return_focus = 0;
+    } else {
+      nav->focus = 0;
+    }
+  }
+
   win->layout->flags = (win->layout->flags & ~(nk_flags)(NK_WINDOW_MAXIMIZED | NK_WINDOW_MINIMIZED)) |
                        (win->flags & (NK_WINDOW_MAXIMIZED | NK_WINDOW_MINIMIZED));
 }
 
 NK_INTERN void
 nk_osk_input(struct nk_context *ctx);
+
+NK_INTERN void
+nk_nav_activation_begin_frame(struct nk_context *ctx)
+{
+  struct nk_nav_activation *a = &ctx->nav.activation;
+
+  a->pressed  = 0;
+  a->released = 0;
+  a->consumed = nk_false;
+}
+
+NK_INTERN void
+nk_nav_activation_cancel(struct nk_context *ctx)
+{
+  struct nk_nav_activation *a = &ctx->nav.activation;
+
+  a->owner    = 0;
+  a->pressed  = 0;
+  a->released = 0;
+  a->consumed = nk_false;
+}
+
+NK_INTERN void
+nk_nav_activation_press(struct nk_context *ctx, nk_hash id)
+{
+  struct nk_nav_activation *a = &ctx->nav.activation;
+  if (!id || a->owner) {
+    return;
+  }
+
+  a->owner   = id;
+  a->pressed = id;
+}
+
+NK_INTERN void
+nk_nav_activation_release(struct nk_context *ctx)
+{
+  struct nk_nav_activation *a = &ctx->nav.activation;
+  if (!a->owner) {
+    return;
+  }
+
+  a->released = a->owner;
+  a->owner    = 0;
+}
+
+NK_INTERN nk_bool
+nk_nav_activation_consume(struct nk_context *ctx, nk_hash id, enum nk_button_behavior behavior)
+{
+  struct nk_nav_activation *a = &ctx->nav.activation;
+  nk_bool result;
+
+  if (!id || a->consumed) {
+    return nk_false;
+  }
+
+  if (behavior == NK_BUTTON_REPEATER) {
+    result = a->owner == id;
+  } else {
+#ifdef NK_BUTTON_TRIGGER_ON_RELEASE
+    result = a->released == id;
+#else
+    result = a->pressed == id;
+#endif
+  }
+
+  if (result) {
+    a->consumed = nk_true;
+  }
+
+  return result;
+}
+
+NK_INTERN int
+nk_nav_recover(const struct nk_nav_stop *stops, int count, nk_hash window, nk_hash scope, struct nk_rect previous_bounds)
+{
+  int   found         = -1;
+  int   best_rank     = 0;
+  float best_distance = 0.0f;
+
+  float x = previous_bounds.x + previous_bounds.w * 0.5f;
+  float y = previous_bounds.y + previous_bounds.h * 0.5f;
+
+  for (int i = 0; i < count; ++i) {
+    const struct nk_nav_stop *stop = &stops[i];
+
+    float dx;
+    float dy;
+    float distance;
+
+    int rank;
+
+    if (stop->window != window || stop->popup || (stop->flags & NK_NAV_STOP_HIDDEN)) {
+      continue;
+    }
+
+    /*
+     * Recovery priority:
+     *
+     * 0: ordinary control in the same scope
+     * 1: utility control in the same scope
+     * 2: ordinary control in another scope
+     * 3: utility control in another scope
+     */
+
+    rank = stop->scope == scope ? 0 : 2;
+    if (nk_nav_is_utility(stop)) {
+      rank += 1;
+    }
+
+    /* panel fallback stops should only win when no real controls are available */
+    if (stop->flags & NK_NAV_STOP_PANEL) {
+      rank += 4;
+    }
+
+    dx = stop->bounds.x + stop->bounds.w * 0.5f - x;
+    dy = stop->bounds.y + stop->bounds.h * 0.5f - y;
+
+    distance = dx * dx + dy * dy;
+
+    if (found < 0 || rank < best_rank || (rank == best_rank && distance < best_distance)) {
+      found         = i;
+      best_rank     = rank;
+      best_distance = distance;
+    }
+  }
+  return found;
+}
+
+NK_INTERN int
+nk_nav_recover_hidden(const struct nk_nav_stop *stops, int count, int from, int key)
+{
+  const struct nk_nav_stop *origin = &stops[from];
+
+  int   found      = -1;
+  int   best_rank  = 0;
+  float best_score = 0.0f;
+
+  nk_bool above = origin->bounds.y + origin->bounds.h <= origin->clip.y;
+  nk_bool below = origin->bounds.y >= origin->clip.y + origin->clip.h;
+
+  for (int i = 0; i < count; ++i) {
+    const struct nk_nav_stop *stop = &stops[i];
+
+    float score;
+    int   rank;
+
+    if (i == from || stop->window != origin->window || stop->scope != origin->scope || stop->popup != origin->popup ||
+        (stop->flags & (NK_NAV_STOP_HIDDEN | NK_NAV_STOP_PANEL))) {
+      continue;
+    }
+
+    rank = nk_nav_is_utility(stop) ? 1 : 0;
+
+    if (above) {
+      /*
+       * Focus was scrolled above the viewport.
+       * Recover to its topmost visible control.
+       */
+      score = stop->bounds.y;
+    } else if (below) {
+      /*
+       * Focus was scrolled below the viewport.
+       * Recover to its bottommost visible control.
+       */
+      score = -(stop->bounds.y + stop->bounds.h);
+    } else {
+      float dx = stop->bounds.x + stop->bounds.w * 0.5f - (origin->bounds.x + origin->bounds.w * 0.5f);
+      float dy = stop->bounds.y + stop->bounds.h * 0.5f - (origin->bounds.y + origin->bounds.h * 0.5f);
+
+      score = dx * dx + dy * dy;
+    }
+
+    if (found < 0 || rank < best_rank || (rank == best_rank && score < best_score)) {
+      found      = i;
+      best_rank  = rank;
+      best_score = score;
+    }
+  }
+
+  (void)key;
+
+  return found;
+}
+
+NK_API struct nk_nav_bookmark
+nk_nav_save_focus(const struct nk_context *ctx)
+{
+  struct nk_nav_bookmark result = {0};
+
+  if (!ctx || !ctx->nav.enabled || !ctx->nav.active || !ctx->nav.focus) {
+    return result;
+  }
+
+  result.id     = ctx->nav.focus;
+  result.window = ctx->nav.focus_window;
+  result.scope  = ctx->nav.focus_scope;
+  result.bounds = ctx->nav.focus_bounds;
+
+  return result;
+}
+
+NK_API void
+nk_nav_restore_focus(struct nk_context *ctx, struct nk_nav_bookmark bookmark)
+{
+  if (!ctx || !ctx->nav.enabled || !bookmark.id || !bookmark.window) {
+    return;
+  }
+  ctx->nav.restore_request = bookmark;
+}
+
+NK_INTERN int
+nk_nav_restore(const struct nk_nav *nav, const struct nk_nav_stop *stops, int count, nk_hash window)
+{
+  int remembered = nk_nav_index(stops, count, nk_nav_recall(nav, window));
+  if (remembered >= 0 && stops[remembered].window == window &&
+      !(stops[remembered].flags & (NK_NAV_STOP_HIDDEN | NK_NAV_STOP_NO_DEFAULT | NK_NAV_STOP_PANEL))) {
+    return remembered;
+  }
+  return nk_nav_first(stops, count, window);
+}
+
+NK_INTERN int
+nk_nav_resolve_bookmark(const struct nk_nav_stop *stops, int count, const struct nk_nav_bookmark *bookmark)
+{
+  int focus;
+
+  /* first choice: the exact original widget */
+  focus = nk_nav_index(stops, count, bookmark->id);
+  if (focus >= 0 && stops[focus].window == bookmark->window && !stops[focus].popup) {
+    return focus;
+  }
+
+  /* second choice: recover near the original widget, preferring its panel scope */
+  focus = nk_nav_recover(stops, count, bookmark->window, bookmark->scope, bookmark->bounds);
+  if (focus >= 0) {
+    return focus;
+  }
+
+  /* last choice: the window's default focus */
+  return nk_nav_first(stops, count, bookmark->window);
+}
+
+NK_INTERN void
+nk_nav_end_window_mode(struct nk_context *ctx)
+{
+  ctx->nav.window_mode = NK_NAV_WINDOW_MODE_NONE;
+  ctx->nav.mode_window = 0;
+  ctx->nav.analog      = nk_vec2(0, 0);
+  ctx->nav.deferred    = 0;
+}
+
+NK_INTERN struct nk_vec2
+nk_nav_window_delta(struct nk_context *ctx, int key, float speed)
+{
+  struct nk_vec2 delta;
+  float          dt;
+
+  /* avoid enormous jumps after a breakpoint or a long rendering stall */
+  dt = NK_CLAMP(0.0f, ctx->delta_time_seconds, 0.1f);
+
+  delta.x = ctx->nav.analog.x * speed * dt;
+  delta.y = ctx->nav.analog.y * speed * dt;
+
+  switch (key) {
+    case NK_KEY_NAV_LEFT:
+      delta.x -= NK_NAV_WINDOW_DIGITAL_STEP;
+      break;
+
+    case NK_KEY_NAV_RIGHT:
+      delta.x += NK_NAV_WINDOW_DIGITAL_STEP;
+      break;
+
+    case NK_KEY_NAV_UP:
+      delta.y -= NK_NAV_WINDOW_DIGITAL_STEP;
+      break;
+
+    case NK_KEY_NAV_DOWN:
+      delta.y += NK_NAV_WINDOW_DIGITAL_STEP;
+      break;
+
+    default:
+      break;
+  }
+
+  return delta;
+}
+
+NK_INTERN void
+nk_nav_move_window(struct nk_context *ctx, struct nk_window *win, struct nk_vec2 delta)
+{
+  struct nk_rect area = ctx->window_maximize_bounds;
+
+  if (!win ||
+      !(win->flags & NK_WINDOW_MOVABLE) ||
+      (win->flags & (
+        NK_WINDOW_MAXIMIZED |
+        NK_WINDOW_MINIMIZED |
+        NK_WINDOW_HIDDEN |
+        NK_WINDOW_CLOSED |
+        (enum nk_window_flags)NK_WINDOW_NO_INPUT))) {
+    return;
+  }
+
+  win->bounds.x += delta.x;
+  win->bounds.y += delta.y;
+
+  if (area.w > 0.0f && area.h > 0.0f) {
+    win->bounds.x = NK_CLAMP(area.x - win->bounds.w + 32.0f, win->bounds.x, area.x + area.w - 32.0f);
+    win->bounds.y = NK_CLAMP(area.y,                         win->bounds.y, area.y + area.h - 32.0f);
+  }
+}
+
+NK_INTERN void
+nk_nav_resize_window(struct nk_context *ctx, struct nk_window *win, struct nk_vec2 delta)
+{
+  struct nk_vec2 min = ctx->style.window.min_size;
+
+  if (!win ||
+      !(win->flags & NK_WINDOW_SCALABLE) ||
+      (win->flags & (
+        NK_WINDOW_MAXIMIZED |
+        NK_WINDOW_MINIMIZED |
+        NK_WINDOW_HIDDEN |
+        NK_WINDOW_CLOSED |
+        (enum nk_window_flags)NK_WINDOW_NO_INPUT))) {
+    return;
+  }
+
+  win->bounds.w = NK_MAX(min.x, win->bounds.w + delta.x);
+  win->bounds.h = NK_MAX(min.y, win->bounds.h + delta.y);
+}
+
+NK_INTERN void
+nk_nav_adjust_reset(struct nk_nav *nav)
+{
+  nav->adjust_owner     = 0;
+  nav->adjust_direction = nk_vec2(0, 0);
+  nav->adjust_hold_time = 0.0f;
+  nav->adjust_delta     = nk_vec2(0, 0);
+}
+
+NK_INTERN void
+nk_nav_adjust_continuous(struct nk_context *ctx, nk_hash id)
+{
+  struct nk_nav         *nav = &ctx->nav;
+  const struct nk_input *in  = &ctx->input;
+  struct nk_vec2         direction;
+
+  float dt;
+  float t;
+  float speed;
+
+  direction.x =
+    (float)!!in->keyboard.keys[NK_KEY_NAV_RIGHT].down -
+    (float)!!in->keyboard.keys[NK_KEY_NAV_LEFT].down;
+
+  /*
+   * Match the existing adjustment convention:
+   * positive Y means up/increase.
+   */
+  direction.y =
+    (float)!!in->keyboard.keys[NK_KEY_NAV_UP].down -
+    (float)!!in->keyboard.keys[NK_KEY_NAV_DOWN].down;
+
+  if (direction.x == 0.0f && direction.y == 0.0f) {
+    nk_nav_adjust_reset(nav);
+    return;
+  }
+
+  if (nav->adjust_owner != id || nav->adjust_direction.x != direction.x || nav->adjust_direction.y != direction.y) {
+    nav->adjust_owner     = id;
+    nav->adjust_direction = direction;
+    nav->adjust_hold_time = 0.0f;
+  }
+
+  dt = NK_CLAMP(0.0f, ctx->delta_time_seconds, 0.1f);
+  t  = NK_CLAMP(0.0f, nav->adjust_hold_time / NK_NAV_ADJUST_ACCEL_TIME, 1.0f);
+
+  /* Smoothstep. */
+  t = t * t * (3.0f - 2.0f * t);
+
+  speed = NK_NAV_ADJUST_MIN_SPEED + (NK_NAV_ADJUST_MAX_SPEED - NK_NAV_ADJUST_MIN_SPEED) * t;
+
+  nav->adjust_delta.x   = direction.x * speed * dt;
+  nav->adjust_delta.y   = direction.y * speed * dt;
+  nav->adjust_hold_time = NK_MIN(nav->adjust_hold_time + dt, NK_NAV_ADJUST_ACCEL_TIME);
+
+  ctx->animating = nk_true;
+}
 
 NK_LIB void
 nk_nav_update(struct nk_context *ctx)
@@ -11283,8 +12394,11 @@ nk_nav_update(struct nk_context *ctx)
   nk_hash                   scope = 0;
   int                       i;
 
+  nk_nav_activation_begin_frame(ctx);
+
   nav->adjust       = 0;
   nav->adjust_y     = 0;
+  nav->adjust_delta = nk_vec2(0, 0);
   nav->leave        = nk_false;
   nav->editing_last = editing;
   nav->editing      = nk_false;
@@ -11330,18 +12444,39 @@ nk_nav_update(struct nk_context *ctx)
   }
 
   nav->cancel = nk_nav_pressed(in, NK_KEY_NAV_CANCEL);
+  if (!nav->enabled || nav->cancel) {
+    nk_nav_activation_cancel(ctx);
+  }
+
+  if (nav->activation.owner) {
+    int owner = nk_nav_index(stops, count, nav->activation.owner);
+
+    if (owner < 0 || !(stops[owner].flags & NK_NAV_STOP_DIRECT) || (stops[owner].flags & NK_NAV_STOP_HIDDEN)) {
+      nk_nav_activation_cancel(ctx);
+    } else if (!in->keyboard.keys[NK_KEY_NAV_ACTIVATE].down) {
+      nk_nav_activation_release(ctx);
+    }
+  }
 
   if (!nav->enabled) {
     return;
   }
 
-  if (nav->active && (in->mouse.delta.x != 0 || in->mouse.delta.y != 0 || in->mouse.buttons[NK_BUTTON_LEFT].clicked ||
-                      in->mouse.buttons[NK_BUTTON_RIGHT].clicked)) {
-    nav->active     = nk_false;
-    nav->activate   = nk_false;
-    nav->menu       = nk_false;
-    nav->captured   = nk_false;
-    nav->repeat_key = 0;
+  if (nav->active &&
+      (ctx->pointer.delta.x != 0.0f ||
+      ctx->pointer.delta.y != 0.0f ||
+      ctx->pointer.physical_pressed ||
+      ctx->pointer.physical_released ||
+      in->mouse.buttons[NK_BUTTON_RIGHT].clicked)) {
+    nk_nav_activation_cancel(ctx);
+    nav->active      = nk_false;
+    nav->activate    = nk_false;
+    nav->menu        = nk_false;
+    nav->captured    = nk_false;
+    nav->window_mode = NK_NAV_WINDOW_MODE_NONE;
+    nav->mode_window = 0;
+    nav->repeat_key  = 0;
+    nk_nav_adjust_reset(nav);
     return;
   }
 
@@ -11441,22 +12576,60 @@ nk_nav_update(struct nk_context *ctx)
     scope = nav->osk.name;
   }
 
+  if (nav->window_mode != NK_NAV_WINDOW_MODE_NONE) {
+    struct nk_window *win     = nk_nav_find_window(ctx, nav->mode_window);
+    nk_bool           invalid = !win || popup || editing || nav->osk.open ||
+                                (win->flags & (
+                                  NK_WINDOW_HIDDEN |
+                                  NK_WINDOW_CLOSED |
+                                  NK_WINDOW_MINIMIZED |
+                                  NK_WINDOW_MAXIMIZED |
+                                  (enum nk_window_flags)NK_WINDOW_NO_INPUT));
+
+    if (!invalid) {
+      if (nav->window_mode == NK_NAV_WINDOW_MODE_MOVE) {
+        invalid = !(win->flags & NK_WINDOW_MOVABLE);
+      } else {
+        invalid = !(win->flags & NK_WINDOW_SCALABLE);
+      }
+    }
+
+    if (invalid || nk_nav_pressed(in, NK_KEY_NAV_ACTIVATE) || nav->cancel) {
+      nk_nav_end_window_mode(ctx);
+
+      nav->cancel  = nk_false;
+      nav->captured = nk_false;
+
+      key      = 0;
+      click    = nk_false;
+      cycle    = 0;
+      tab      = 0;
+      scroll   = 0;
+      towards  = 0;
+      maximize = nk_false;
+
+      /* do not interpret the mode-ending input * as a widget interaction */
+      return;
+    } else {
+      scope = nav->mode_window;
+
+      cycle    = 0;
+      tab      = 0;
+      scroll   = 0;
+      towards  = 0;
+      maximize = nk_false;
+
+      nav->focus_request = 0;
+      nav->captured      = nk_false;
+    }
+  }
+
   focus = nk_nav_index(stops, count, nav->focus);
 
   if (focus < 0 && nav->focus && !popup && nk_nav_index(stops, count, nav->return_focus) < 0) {
-    /* the focus is gone: the nearest stop of its window */
-    float best = 0;
-
-    for (i = 0; i < count; ++i) {
-      if (stops[i].window == nav->focus_window && !(stops[i].flags & NK_NAV_STOP_HIDDEN)) {
-        float dx = stops[i].bounds.x - nav->focus_bounds.x, dy = stops[i].bounds.y - nav->focus_bounds.y;
-        float d  = dx * dx + dy * dy;
-
-        if (focus < 0 || d < best) {
-          best  = d;
-          focus = i;
-        }
-      }
+    focus = nk_nav_recover(stops, count, nav->focus_window, nav->focus_scope, nav->focus_bounds);
+    if (focus >= 0) {
+      key = 0;
     }
   }
 
@@ -11464,7 +12637,7 @@ nk_nav_update(struct nk_context *ctx)
     int under = -1;
 
     for (i = 0; i < count; ++i) {
-      if ((!scope || stops[i].window == scope) && !(stops[i].flags & (NK_NAV_STOP_HIDDEN | NK_NAV_STOP_ADJUST)) &&
+      if ((!scope || stops[i].window == scope) && nk_nav_default_rank(&stops[i]) <= 1 &&
           NK_INBOX(in->mouse.pos.x, in->mouse.pos.y, stops[i].bounds.x, stops[i].bounds.y, stops[i].bounds.w, stops[i].bounds.h)) {
         under = i;
       }
@@ -11474,13 +12647,8 @@ nk_nav_update(struct nk_context *ctx)
       focus = under;
     } else if (!popup && ctx->active && nk_nav_first(stops, count, ctx->active->name) >= 0 &&
                (focus < 0 || stops[focus].window != ctx->active->name)) {
-      focus = nk_nav_index(stops, count, nk_nav_recall(nav, ctx->active->name));
-
-      if (focus < 0) {
-        focus = nk_nav_first(stops, count, ctx->active->name);
-      }
-
-      key = 0;
+      focus = nk_nav_restore(nav, stops, count, ctx->active->name);
+      key   = 0;
     }
   }
 
@@ -11498,14 +12666,49 @@ nk_nav_update(struct nk_context *ctx)
         nk_nav_remember(nav, stops[focus].window, stops[focus].id);
       }
 
-      focus = nk_nav_index(stops, count, nk_nav_recall(nav, want));
-
-      if (focus < 0) {
-        focus = first;
-      }
-
+      focus = nk_nav_restore(nav, stops, count, want);
       key   = 0;
       moved = nk_true;
+    }
+  }
+
+  if (nav->restore_request.id && !popup && !nav->osk.open && nav->window_mode == NK_NAV_WINDOW_MODE_NONE) {
+    struct nk_nav_bookmark bookmark = nav->restore_request;
+    int                    restored = nk_nav_resolve_bookmark( stops, count, &bookmark);
+    if (restored >= 0) {
+      focus = restored;
+      scope = stops[restored].window;
+
+      /* explicit restoration takes precedence over other focus requests */
+      nav->focus_request = 0;
+      nav->return_focus  = 0;
+
+      nav->captured    = nk_false;
+      nav->click_focus = nk_false;
+      nav->deferred    = 0;
+
+      nk_nav_activation_cancel(ctx);
+      nk_nav_adjust_reset(nav);
+
+      /*
+      * Do not interpret the input that closed
+      * the previous window as an interaction
+      * with the restored widget.
+      */
+      key      = 0;
+      cycle    = 0;
+      tab      = 0;
+      scroll   = 0;
+      towards  = 0;
+      maximize = nk_false;
+      click    = nk_false;
+
+      moved = nk_true;
+
+      nk_zero(&nav->restore_request, sizeof(nav->restore_request));
+    } else if (!nk_nav_find_window(ctx, bookmark.window)) {
+      /* the destination window no longer exists */
+      nk_zero(&nav->restore_request, sizeof(nav->restore_request));
     }
   }
 
@@ -11559,14 +12762,9 @@ nk_nav_update(struct nk_context *ctx)
       }
 
       ctx->active = best;
-      scope       = best->name;
-      focus       = nk_nav_index(stops, count, nk_nav_recall(nav, best->name));
-
-      if (focus < 0) {
-        focus = nk_nav_first(stops, count, best->name);
-      }
-
-      key = 0;
+      scope = best->name;
+      focus = nk_nav_restore(nav, stops, count, best->name);
+      key   = 0;
     }
   }
 
@@ -11578,9 +12776,9 @@ nk_nav_update(struct nk_context *ctx)
     struct nk_window *w;
 
     /* ends moving / resizing: the menu opens on the window again */
-    if (nav->window_mode) {
-      scope            = nav->mode_window;
-      nav->window_mode = 0;
+    if (nav->window_mode != NK_NAV_WINDOW_MODE_NONE) {
+      scope = nav->mode_window;
+      nk_nav_end_window_mode(ctx);
     }
 
     w = nk_nav_find_window(ctx, scope);
@@ -11594,53 +12792,38 @@ nk_nav_update(struct nk_context *ctx)
     key = 0;
   }
 
-  if (nav->window_mode) {
-    if (!nk_nav_find_window(ctx, nav->mode_window) || nk_nav_pressed(in, NK_KEY_NAV_ACTIVATE) || nav->cancel) {
-      nav->window_mode = 0;
-      nav->cancel      = nk_false;
-      click            = nk_false;
-      key              = 0;
-    } else {
-      scope = nav->mode_window;
-    }
-  }
+  if (!popup && !editing && !nav->osk.open) {
+    enum nk_nav_window_mode mode = nav->window_mode;
 
-  if (key && (in->keyboard.keys[NK_KEY_NAV_WINDOW_MOVE].down || nav->window_mode == 1) && !popup) {
-    struct nk_window *w = nk_nav_find_window(ctx, scope);
-
-    if (w && (w->flags & NK_WINDOW_MOVABLE) && !(w->flags & NK_WINDOW_MAXIMIZED)) {
-      struct nk_rect area = ctx->window_maximize_bounds;
-      float          dx   = key == NK_KEY_NAV_LEFT ? -16.0f : key == NK_KEY_NAV_RIGHT ? 16.0f : 0.0f;
-      float          dy   = key == NK_KEY_NAV_UP ? -16.0f : key == NK_KEY_NAV_DOWN ? 16.0f : 0.0f;
-
-      w->bounds.x += dx;
-      w->bounds.y += dy;
-
-      if (area.w > 0 && area.h > 0) {
-        w->bounds.x = NK_CLAMP(area.x - w->bounds.w + 32.0f, w->bounds.x, area.x + area.w - 32.0f);
-        w->bounds.y = NK_CLAMP(area.y, w->bounds.y, area.y + area.h - 32.0f);
+    /* persistent window-menu modes take priority over temporary keyboard chords */
+    if (mode == NK_NAV_WINDOW_MODE_NONE) {
+      if (in->keyboard.keys[NK_KEY_NAV_WINDOW_MOVE].down) {
+        mode = NK_NAV_WINDOW_MODE_MOVE;
+      } else if (in->keyboard.keys[NK_KEY_NAV_WINDOW_SIZE].down) {
+        mode = NK_NAV_WINDOW_MODE_RESIZE;
       }
     }
 
-    key = 0;
-  }
+    if (mode != NK_NAV_WINDOW_MODE_NONE) {
+      struct nk_window *win   = nk_nav_find_window(ctx, scope);
+      float             speed = mode == NK_NAV_WINDOW_MODE_MOVE ? NK_NAV_WINDOW_MOVE_SPEED : NK_NAV_WINDOW_RESIZE_SPEED;
+      struct nk_vec2    delta = nk_nav_window_delta(ctx, key, speed);
 
-  if (key && (in->keyboard.keys[NK_KEY_NAV_WINDOW_SIZE].down || nav->window_mode == 2) && !popup) {
-    /* right and down grow */
-    struct nk_window *w    = nk_nav_find_window(ctx, scope);
-    float             step = 16.0f; /* Shift is part of the resize chord */
+      if (delta.x != 0.0f || delta.y != 0.0f) {
+        if (mode == NK_NAV_WINDOW_MODE_MOVE) {
+          nk_nav_move_window(ctx, win, delta);
+        } else {
+          nk_nav_resize_window(ctx, win, delta);
+        }
 
-    if (w && (w->flags & NK_WINDOW_SCALABLE) && !(w->flags & NK_WINDOW_MAXIMIZED)) {
-      struct nk_vec2 min = ctx->style.window.min_size;
-
-      if (key == NK_KEY_NAV_RIGHT || key == NK_KEY_NAV_LEFT) {
-        w->bounds.w = NK_MAX(min.x, w->bounds.w + (key == NK_KEY_NAV_RIGHT ? step : -step));
-      } else {
-        w->bounds.h = NK_MAX(min.y, w->bounds.h + (key == NK_KEY_NAV_DOWN ? step : -step));
+        /* continuous input requires subsequent frames even when no new events arrive */
+        ctx->animating = nk_true;
       }
-    }
 
-    key = 0;
+      /* directions are consumed by the window mode */
+      key   = 0;
+      click = nk_false;
+    }
   }
 
   if (cycle && !popup && !nav->osk.open) {
@@ -11662,13 +12845,8 @@ nk_nav_update(struct nk_context *ctx)
       }
 
       scope = next;
-      focus = nk_nav_index(stops, count, nk_nav_recall(nav, next));
-
-      if (focus < 0) {
-        focus = nk_nav_first(stops, count, next);
-      }
-
-      key = 0;
+      focus = nk_nav_restore(nav, stops, count, next);
+      key   = 0;
     }
   }
 
@@ -11683,13 +12861,8 @@ nk_nav_update(struct nk_context *ctx)
         nav->return_focus = nav->focus;
       }
 
-      focus = nk_nav_index(stops, count, nk_nav_recall(nav, scope));
-
-      if (focus < 0 || stops[focus].window != scope) {
-        focus = nk_nav_first(stops, count, scope);
-      }
-
-      key = 0;
+      focus = nk_nav_restore(nav, stops, count, scope);
+      key   = 0;
     }
   }
 
@@ -11726,30 +12899,55 @@ nk_nav_update(struct nk_context *ctx)
     nav->captured = nk_false;
   }
 
-  if (focus >= 0 && (stops[focus].flags & (NK_NAV_STOP_ADJUST | NK_NAV_STOP_CAPTURE))) {
+  if (nav->window_mode == NK_NAV_WINDOW_MODE_NONE &&
+      focus >= 0 &&
+      (stops[focus].flags & (NK_NAV_STOP_ADJUST | NK_NAV_STOP_CAPTURE))) {
+
     click = nk_false;
 
     if (nk_nav_pressed(in, NK_KEY_NAV_ACTIVATE) && !editing) {
       nav->captured = !nav->captured;
+      nk_nav_adjust_reset(nav);
     } else if (nav->captured && nav->cancel) {
       nav->captured = nk_false;
       nav->cancel   = nk_false;
+
+      nk_nav_adjust_reset(nav);
     }
 
-    if (nav->captured && key) {
-      int step = nav->repeat_key && nav->repeat_time >= NK_NAV_FAST_DELAY ? 10 : 1;
-      int dx   = key == NK_KEY_NAV_LEFT ? -step : key == NK_KEY_NAV_RIGHT ? step : 0;
-      int dy   = key == NK_KEY_NAV_DOWN ? -step : key == NK_KEY_NAV_UP ? step : 0;
+    if (nav->captured) {
+      if (stops[focus].flags & NK_NAV_STOP_CONTINUOUS) {
 
-      if (stops[focus].flags & NK_NAV_STOP_CAPTURE) {
-        nav->adjust   = dx;
-        nav->adjust_y = dy;
+        nk_nav_adjust_continuous(ctx, stops[focus].id);
+
+        /*
+        * Continuous controls consume held
+        * directions independently of key repeat.
+        */
+        key = 0;
       } else {
-        nav->adjust = dx ? dx : dy; /* up is more */
-      }
+        nk_nav_adjust_reset(nav);
 
-      key = 0;
+        if (key) {
+          int step = nav->repeat_key && nav->repeat_time >= NK_NAV_FAST_DELAY ? 10 : 1;
+          int dx   = key == NK_KEY_NAV_LEFT ? -step : key == NK_KEY_NAV_RIGHT ? step : 0;
+          int dy   = key == NK_KEY_NAV_DOWN ? -step : key == NK_KEY_NAV_UP ? step : 0;
+
+          if (stops[focus].flags & NK_NAV_STOP_CAPTURE) {
+            nav->adjust   = dx;
+            nav->adjust_y = dy;
+          } else {
+            nav->adjust = dx ? dx : dy;
+          }
+
+          key = 0;
+        }
+      }
+    } else {
+      nk_nav_adjust_reset(nav);
     }
+  } else {
+    nk_nav_adjust_reset(nav);
   }
 
   if (focus >= 0 && (stops[focus].flags & (NK_NAV_STOP_NO_CLICK | NK_NAV_STOP_PANEL))) {
@@ -11757,34 +12955,14 @@ nk_nav_update(struct nk_context *ctx)
   }
 
   if (key && focus >= 0 && (stops[focus].flags & NK_NAV_STOP_HIDDEN)) {
-    /* the focus was scrolled away: start again from the visible stop nearest to it, in its own scroll area first */
-    const struct nk_nav_stop *from = &stops[focus];
-    int                       j, pass, pick = -1;
-    float                     best = 0;
-
-    for (pass = 0; pass < 4 && pick < 0; ++pass) {
-      for (j = 0; j < count; ++j) {
-        const struct nk_rect b = stops[j].bounds, c = stops[j].clip;
-        nk_bool whole          = b.y >= c.y && b.y + b.h <= c.y + c.h;
-        nk_bool same           = !from->scroll_y || stops[j].scroll_y == from->scroll_y;
-        float   dx             = (b.x + b.w * 0.5f) - (from->bounds.x + from->bounds.w * 0.5f);
-        float   dy             = (b.y + b.h * 0.5f) - (from->bounds.y + from->bounds.h * 0.5f);
-
-        if (stops[j].window != from->window || (stops[j].flags & NK_NAV_STOP_HIDDEN) || (!whole && !(pass & 1)) || (!same && pass < 2)) {
-          continue;
-        }
-
-        if (pick < 0 || dx * dx + dy * dy < best) {
-          pick = j;
-          best = dx * dx + dy * dy;
-        }
-      }
-    }
-
+    int pick = nk_nav_recover_hidden(stops, count, focus, key);
     if (pick >= 0) {
       focus = pick;
-      key   = 0;
+      moved = nk_true;
     }
+
+    /* recovery consumes the directional event, even when no visible candidate exists */
+    key = 0;
   }
 
   if (key && focus >= 0) {
@@ -11805,6 +12983,7 @@ nk_nav_update(struct nk_context *ctx)
   if (stops[focus].id != nav->focus) {
     nav->focus        = stops[focus].id;
     nav->focus_bounds = stops[focus].bounds;
+    nav->focus_scope  = stops[focus].scope;
 
     {
       struct nk_vec2 moved = nk_nav_scroll_into_view(&stops[focus]);
@@ -11889,11 +13068,24 @@ nk_nav_update(struct nk_context *ctx)
   in->mouse.delta.x = 0;
   in->mouse.delta.y = 0;
 
-  if (nav->click_focus) {
+  if (nav->activate) {
+    nk_nav_button(ctx, &nav->activate, in->keyboard.keys[NK_KEY_NAV_ACTIVATE].down, NK_BUTTON_LEFT);
+  } else if (nav->activation.owner || nav->activation.released) {
+    /* a direct gesture already owns this activation; do not start a second gesture */
+  } else if (stops[focus].flags & NK_NAV_STOP_DIRECT) {
+    nk_bool pressed = nk_nav_pressed(in, NK_KEY_NAV_ACTIVATE);
+    if (!nav->cancel && !(stops[focus].flags & NK_NAV_STOP_HIDDEN) &&
+        click && (!editing || nav->osk.open) && (pressed || nav->click_focus)) {
+      nk_nav_activation_press(ctx, stops[focus].id);
+    }
+
     nav->click_focus = nk_false;
+  } else if (nav->click_focus) {
+    nav->click_focus = nk_false;
+
     nk_nav_button(ctx, &nav->activate, nk_true, NK_BUTTON_LEFT);
   } else {
-    nk_nav_button(ctx, &nav->activate, nav->activate ? in->keyboard.keys[NK_KEY_NAV_ACTIVATE].down : nk_nav_pressed(in, NK_KEY_NAV_ACTIVATE) && (!editing || nav->osk.open) && click, NK_BUTTON_LEFT);
+    nk_nav_button(ctx, &nav->activate, !nav->cancel && nk_nav_pressed(in, NK_KEY_NAV_ACTIVATE) && (!editing || nav->osk.open) && click, NK_BUTTON_LEFT);
   }
 
   nk_nav_button(ctx, &nav->menu, nav->menu ? in->keyboard.keys[NK_KEY_NAV_MENU].down : nk_nav_pressed(in, NK_KEY_NAV_MENU) && !editing && !nav->osk.open, NK_BUTTON_RIGHT);
@@ -13563,6 +14755,7 @@ nk_clear(struct nk_context *ctx)
   }
 
   nk_nav_next_frame(ctx);
+  nk_pointer_next_frame(ctx);
   ctx->build               = 0;
   ctx->memory.calls        = 0;
   ctx->last_widget_state   = 0;
@@ -14190,7 +15383,7 @@ nk_text_selection_panel_load(struct nk_context *ctx, struct nk_panel *panel)
   panel->text_selection_loaded = nk_true;
 
   for (i = 0; i < NK_TEXT_SELECTION_STORAGE_COUNT; ++i) {
-    value[i] = nk_find_value(win, nk_text_selection_storage_key(panel->text_selection_scope, i));
+    value[i] = nk_find_value(win, nk_text_selection_storage_key(panel->id, i));
 
     if (!value[i]) {
       return;
@@ -14234,7 +15427,7 @@ nk_text_selection_panel_save(struct nk_context *ctx, struct nk_panel *panel)
   value[NK_TEXT_SELECTION_STORAGE_FRAME]         = panel->text_selection.frame;
 
   for (i = 0; i < NK_TEXT_SELECTION_STORAGE_COUNT; ++i) {
-    nk_hash  key   = nk_text_selection_storage_key(panel->text_selection_scope, i);
+    nk_hash  key   = nk_text_selection_storage_key(panel->id, i);
     nk_uint *entry = nk_find_value(win, key);
 
     if (!entry) {
@@ -14422,10 +15615,22 @@ nk_panel_begin(struct nk_context *ctx, const char *title, enum nk_panel_type pan
   out    = &win->buffer;
   in     = (win->flags & NK_WINDOW_NO_INPUT) ? 0 : &ctx->input;
 
+  layout->id_stack.count = 0;
+
   if (panel_type == NK_PANEL_WINDOW) {
+    layout->id                   = nk_id_hash_domain(&win->name, (int)sizeof(win->name), 0, NK_ID_DOMAIN_WINDOW);
     layout->text_selection_scope = nk_murmur_hash(&win->name, sizeof(win->name), (nk_hash)panel_type);
   } else {
-    layout->text_selection_scope = nk_murmur_hash(title, title ? (int)nk_strlen(title) : 0, win->name ^ (nk_hash)panel_type);
+    nk_hash seed = win->name;
+
+    if (win->parent && win->parent->layout) {
+      seed = nk_id_seed_from_panel(win->parent->layout);
+    }
+
+    seed = nk_id_hash_domain(&panel_type, (int)sizeof(panel_type), seed, NK_ID_DOMAIN_PANEL);
+
+    layout->id                   = nk_id_hash(title ? title : "", title ? (int)nk_strlen(title) : 0, seed);
+    layout->text_selection_scope = nk_murmur_hash(title ? title : "", title ? (int)nk_strlen(title) : 0, win->name ^ (nk_hash)panel_type);
   }
 #ifdef NK_INCLUDE_COMMAND_USERDATA
   win->buffer.userdata = ctx->userdata;
@@ -14847,6 +16052,19 @@ nk_panel_end(struct nk_context *ctx)
     float          h_scroll_target;
     float          h_max_offset;
 
+    struct nk_rect scrollbar_clip = window->bounds;
+
+    if (layout->parent) {
+      nk_unify(
+        &scrollbar_clip,
+        &layout->parent->clip,
+        window->bounds.x,
+        window->bounds.y,
+        window->bounds.x + window->bounds.w,
+        window->bounds.y + window->bounds.h
+      );
+    }
+
     /* mouse wheel scrolling */
     if (nk_panel_is_sub(layout->type)) {
       /* sub-window mouse wheel scrolling */
@@ -14924,8 +16142,21 @@ nk_panel_end(struct nk_context *ctx)
       has_y_wheel_input = input_scroll_y != 0.0f && !can_shift_scroll_h;
       before_offset_y   = *layout->offset_y;
 
-      scroll_offset = nk_do_scrollbarv(
-        &state, out, scroll, scroll_has_scrolling && !can_shift_scroll_h, scroll_offset, scroll_target, scroll_step, scroll_inc, &ctx->style.scrollv, in, style->font);
+      scroll_offset = nk_do_scrollbarv_id(
+        &state,
+        out,
+        scroll,
+        scroll_has_scrolling && !can_shift_scroll_h,
+        scroll_offset,
+        scroll_target,
+        scroll_step,
+        scroll_inc,
+        &ctx->style.scrollv,
+        in,
+        style->font,
+        nk_scrollbar_id(layout->id, NK_VERTICAL),
+        scrollbar_clip
+      );
 
       after_offset_y = (nk_uint)scroll_offset;
       y_consumed     = has_y_wheel_input && after_offset_y != before_offset_y;
@@ -14992,7 +16223,21 @@ nk_panel_end(struct nk_context *ctx)
       has_x_wheel_input = input_scroll_x != 0.0f;
       before_offset_x   = *layout->offset_x;
 
-      scroll_offset = nk_do_scrollbarh(&state, out, scroll, scroll_has_scrolling, scroll_offset, scroll_target, scroll_step, scroll_inc, &ctx->style.scrollh, in, style->font);
+      scroll_offset = nk_do_scrollbarh_id(
+        &state,
+        out,
+        scroll,
+        scroll_has_scrolling,
+        scroll_offset,
+        scroll_target,
+        scroll_step,
+        scroll_inc,
+        &ctx->style.scrollh,
+        in,
+        style->font,
+        nk_scrollbar_id(layout->id, NK_HORIZONTAL),
+        scrollbar_clip
+      );
 
       after_offset_x = (nk_uint)scroll_offset;
       x_consumed     = has_x_wheel_input && after_offset_x != before_offset_x;
@@ -15045,11 +16290,21 @@ nk_panel_end(struct nk_context *ctx)
   }
 
   {
-    nk_bool navigated = layout->type == NK_PANEL_WINDOW && ctx->nav.enabled && ctx->nav.active && ctx->nav.focus &&
-                        window->name == ctx->nav.focus_window;
+    nk_bool moving =
+      layout->type == NK_PANEL_WINDOW &&
+      ctx->nav.enabled &&
+      ctx->nav.active &&
+      ctx->nav.window_mode != NK_NAV_WINDOW_MODE_NONE &&
+      ctx->nav.mode_window == window->name;
 
-    if ((layout->flags & NK_WINDOW_BORDER) || navigated) {
-      nk_bool         moving = ctx->nav.window_mode && ctx->nav.mode_window == window->name;
+    nk_bool navigated =
+      layout->type == NK_PANEL_WINDOW &&
+      ctx->nav.enabled &&
+      ctx->nav.active &&
+      ctx->nav.focus &&
+      window->name == ctx->nav.focus_window;
+
+    if ((layout->flags & NK_WINDOW_BORDER) || navigated || moving) {
       struct nk_color border_color = moving      ? ctx->style.nav_active
                                      : navigated ? ctx->style.nav_highlight
                                                  : nk_panel_get_border_color(style, layout->type);
@@ -15059,7 +16314,7 @@ nk_panel_end(struct nk_context *ctx)
       struct nk_rect  b = window->bounds;
 
       b.h = padding_y - window->bounds.y;
-      nk_stroke_rect(out, b, style->window.rounding, navigated ? NK_MAX(layout->border, 2.0f) : layout->border, border_color);
+      nk_stroke_rect(out, b, style->window.rounding, (navigated || moving) ? NK_MAX(layout->border, 2.0f) : layout->border, border_color);
     }
   }
 
@@ -16465,6 +17720,27 @@ nk_popup_end(struct nk_context *ctx)
 
   if (popup->flags & NK_WINDOW_HIDDEN) {
     struct nk_panel *root;
+    struct nk_nav   *nav = &ctx->nav;
+
+    int buffer = nav->current;
+    int write  = 0;
+
+    nk_hash popup_scope = popup->layout->id;
+
+    for (int read = 0; read < nav->count[buffer]; ++read) {
+      struct nk_nav_stop *stop = &nav->stops[buffer][read];
+      if (stop->popup && stop->scope == popup_scope) {
+        continue;
+      }
+
+      if (write != read) {
+        nav->stops[buffer][write] = *stop;
+      }
+
+      write += 1;
+    }
+
+    nav->count[buffer] = write;
 
     root = win->layout;
 
@@ -18804,9 +20080,17 @@ nk_tree_element_pop(struct nk_context *ctx)
  *                          GROUP
  *
  * ===============================================================*/
-NK_API nk_bool
-nk_group_scrolled_offset_begin(
-  struct nk_context *ctx, nk_uint *x_offset, nk_uint *y_offset, nk_uint *prev_max_x, nk_uint *prev_max_y, nk_uint *scroll_flags, const char *title, nk_flags flags)
+
+NK_INTERN nk_bool
+nk_group_scrolled_offset_begin_id(struct nk_context *ctx,
+                                  nk_uint *x_offset,
+                                  nk_uint *y_offset,
+                                  nk_uint *prev_max_x,
+                                  nk_uint *prev_max_y,
+                                  nk_uint *scroll_flags,
+                                  const char *title,
+                                  nk_flags flags,
+                                  nk_hash id)
 {
   struct nk_rect    bounds;
   struct nk_window  panel;
@@ -18846,7 +20130,8 @@ nk_group_scrolled_offset_begin(
   panel.layout->prev_max_y           = prev_max_y;
   panel.layout->scroll_flags         = scroll_flags;
   panel.layout->parent               = win->layout;
-  panel.layout->text_selection_scope = nk_murmur_hash(title, title ? (int)nk_strlen(title) : 0, win->layout->text_selection_scope);
+  panel.layout->id                   = id;
+  panel.layout->text_selection_scope = nk_murmur_hash(title ? title : "", title ? (int)nk_strlen(title) : 0, win->layout->text_selection_scope);
   win->layout                        = panel.layout;
 
   ctx->current = win;
@@ -18865,6 +20150,31 @@ nk_group_scrolled_offset_begin(
     }
   }
   return 1;
+}
+
+NK_API nk_bool
+nk_group_scrolled_offset_begin(struct nk_context *ctx,
+                               nk_uint *x_offset,
+                               nk_uint *y_offset,
+                               nk_uint *prev_max_x,
+                               nk_uint *prev_max_y,
+                               nk_uint *scroll_flags,
+                               const char *title,
+                               nk_flags flags)
+{
+  nk_hash id = nk_group_id(ctx, title ? title : "");
+
+  return nk_group_scrolled_offset_begin_id(
+    ctx,
+    x_offset,
+    y_offset,
+    prev_max_x,
+    prev_max_y,
+    scroll_flags,
+    title,
+    flags,
+    id
+  );
 }
 
 NK_API void
@@ -18949,68 +20259,86 @@ nk_group_scrolled_end(struct nk_context *ctx)
   return;
 }
 
+enum nk_group_storage_field {
+  NK_GROUP_STORAGE_OFFSET_X,
+  NK_GROUP_STORAGE_OFFSET_Y,
+  NK_GROUP_STORAGE_MAX_X,
+  NK_GROUP_STORAGE_MAX_Y,
+  NK_GROUP_STORAGE_FLAGS
+};
+
+NK_INTERN nk_hash
+nk_group_storage_key(nk_hash id, enum nk_group_storage_field field)
+{
+  nk_uint value = (nk_uint)field;
+  return nk_id_hash_domain(&value, (int)sizeof(value), id, NK_ID_DOMAIN_STORAGE);
+}
+
+NK_INTERN nk_uint *
+nk_group_storage_get(struct nk_context *ctx, struct nk_window *win, nk_hash id, enum nk_group_storage_field field)
+{
+  nk_hash  key   = nk_group_storage_key(id, field);
+  nk_uint *value = nk_find_value(win, key);
+  if (!value) {
+    value = nk_add_value(ctx, win, key, 0);
+  }
+  return value;
+}
+
 NK_API nk_bool
 nk_group_scrolled_begin(struct nk_context *ctx, struct nk_scroll *scroll, const char *title, nk_flags flags)
 {
   return nk_group_scrolled_offset_begin(ctx, &scroll->x, &scroll->y, &scroll->prev_max_x, &scroll->prev_max_y, &scroll->flags, title, flags);
 }
 
+
 NK_API nk_bool
 nk_group_begin_titled(struct nk_context *ctx, const char *id, const char *title, nk_flags flags)
 {
-  int               id_len;
   nk_hash           id_hash;
   struct nk_window *win;
-  nk_uint          *x_offset;
-  nk_uint          *y_offset;
-  nk_uint          *prev_max_x;
-  nk_uint          *prev_max_y;
-  nk_uint          *scroll_flags;
+
+  nk_uint *x_offset;
+  nk_uint *y_offset;
+  nk_uint *prev_max_x;
+  nk_uint *prev_max_y;
+  nk_uint *scroll_flags;
 
   NK_ASSERT(ctx);
   NK_ASSERT(id);
-  NK_ASSERT(ctx->current);
-  NK_ASSERT(ctx->current->layout);
+  NK_ASSERT(ctx && ctx->current);
+  NK_ASSERT(ctx && ctx->current && ctx->current->layout);
 
   if (!ctx || !ctx->current || !ctx->current->layout || !id) {
     return 0;
   }
 
-  /* find persistent group scrollbar value */
-  win          = ctx->current;
-  id_len       = (int)nk_strlen(id);
-  id_hash      = nk_murmur_hash(id, (int)id_len, NK_PANEL_GROUP);
-  x_offset     = nk_find_value(win, id_hash + 0);
-  y_offset     = nk_find_value(win, id_hash + 1);
-  prev_max_x   = nk_find_value(win, id_hash + 2);
-  prev_max_y   = nk_find_value(win, id_hash + 3);
-  scroll_flags = nk_find_value(win, id_hash + 4);
+  win     = ctx->current;
+  id_hash = nk_group_id(ctx, id);
 
-  if (!x_offset) {
-    x_offset = nk_add_value(ctx, win, id_hash + 0, 0);
-  }
+  x_offset = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_OFFSET_X);
+  y_offset = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_OFFSET_Y);
 
-  if (!y_offset) {
-    y_offset = nk_add_value(ctx, win, id_hash + 1, 0);
-  }
+  prev_max_x = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_MAX_X);
+  prev_max_y = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_MAX_Y);
 
-  if (!prev_max_x) {
-    prev_max_x = nk_add_value(ctx, win, id_hash + 2, 0);
-  }
-
-  if (!prev_max_y) {
-    prev_max_y = nk_add_value(ctx, win, id_hash + 3, 0);
-  }
-
-  if (!scroll_flags) {
-    scroll_flags = nk_add_value(ctx, win, id_hash + 4, 0);
-  }
+  scroll_flags = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_FLAGS);
 
   if (!x_offset || !y_offset || !prev_max_x || !prev_max_y || !scroll_flags) {
     return 0;
   }
 
-  return nk_group_scrolled_offset_begin(ctx, x_offset, y_offset, prev_max_x, prev_max_y, scroll_flags, title, flags);
+  return nk_group_scrolled_offset_begin_id(
+    ctx,
+    x_offset,
+    y_offset,
+    prev_max_x,
+    prev_max_y,
+    scroll_flags,
+    title,
+    flags,
+    id_hash
+  );
 }
 
 NK_API nk_bool
@@ -19025,124 +20353,76 @@ nk_group_end(struct nk_context *ctx)
   nk_group_scrolled_end(ctx);
 }
 
+
 NK_API void
-nk_group_get_scroll(struct nk_context *ctx, const char *id, nk_uint *x_offset, nk_uint *y_offset, nk_uint *prev_max_x, nk_uint *prev_max_y, nk_uint *scroll_flags)
+nk_group_get_scroll(struct nk_context *ctx,
+                    const char *id,
+                    nk_uint *x_offset,
+                    nk_uint *y_offset,
+                    nk_uint *prev_max_x,
+                    nk_uint *prev_max_y,
+                    nk_uint *scroll_flags)
 {
-  int               id_len;
-  nk_hash           id_hash;
+  nk_hash id_hash;
   struct nk_window *win;
-  nk_uint          *x_offset_ptr;
-  nk_uint          *y_offset_ptr;
-  nk_uint          *prev_max_x_ptr;
-  nk_uint          *prev_max_y_ptr;
-  nk_uint          *scroll_flags_ptr;
 
   NK_ASSERT(ctx);
   NK_ASSERT(id);
-  NK_ASSERT(ctx->current);
-  NK_ASSERT(ctx->current->layout);
+  NK_ASSERT(ctx && ctx->current);
+  NK_ASSERT(ctx && ctx->current && ctx->current->layout);
 
   if (!ctx || !ctx->current || !ctx->current->layout || !id) {
     return;
   }
 
-  /* find persistent group scrollbar value */
   win     = ctx->current;
-  id_len  = (int)nk_strlen(id);
-  id_hash = nk_murmur_hash(id, (int)id_len, NK_PANEL_GROUP);
+  id_hash = nk_group_id(ctx, id);
 
-  x_offset_ptr     = nk_find_value(win, id_hash + 0);
-  y_offset_ptr     = nk_find_value(win, id_hash + 1);
-  prev_max_x_ptr   = nk_find_value(win, id_hash + 2);
-  prev_max_y_ptr   = nk_find_value(win, id_hash + 3);
-  scroll_flags_ptr = nk_find_value(win, id_hash + 4);
+  nk_uint *x     = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_OFFSET_X);
+  nk_uint *y     = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_OFFSET_Y);
+  nk_uint *max_x = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_MAX_X);
+  nk_uint *max_y = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_MAX_Y);
+  nk_uint *flags = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_FLAGS);
 
-  if (!x_offset_ptr) {
-    x_offset_ptr = nk_add_value(ctx, win, id_hash + 0, 0);
-  }
-
-  if (!y_offset_ptr) {
-    y_offset_ptr = nk_add_value(ctx, win, id_hash + 1, 0);
-  }
-
-  if (!prev_max_x_ptr) {
-    prev_max_x_ptr = nk_add_value(ctx, win, id_hash + 2, 0);
-  }
-
-  if (!prev_max_y_ptr) {
-    prev_max_y_ptr = nk_add_value(ctx, win, id_hash + 3, 0);
-  }
-
-  if (!scroll_flags_ptr) {
-    scroll_flags_ptr = nk_add_value(ctx, win, id_hash + 4, 0);
-  }
-
-  if (!x_offset_ptr || !y_offset_ptr || !prev_max_x_ptr || !prev_max_y_ptr || !scroll_flags_ptr) {
+  if (!x || !y || !max_x || !max_y || !flags) {
     return;
   }
 
-  if (x_offset) {
-    *x_offset = *x_offset_ptr;
-  }
-
-  if (y_offset) {
-    *y_offset = *y_offset_ptr;
-  }
-
-  if (prev_max_x) {
-    *prev_max_x = *prev_max_x_ptr;
-  }
-
-  if (prev_max_y) {
-    *prev_max_y = *prev_max_y_ptr;
-  }
-
-  if (scroll_flags) {
-    *scroll_flags = *scroll_flags_ptr;
-  }
+  if (x_offset)     *x_offset     = *x;
+  if (y_offset)     *y_offset     = *y;
+  if (prev_max_x)   *prev_max_x   = *max_x;
+  if (prev_max_y)   *prev_max_y   = *max_y;
+  if (scroll_flags) *scroll_flags = *flags;
 }
 
 NK_API void
 nk_group_set_scroll(struct nk_context *ctx, const char *id, nk_uint x_offset, nk_uint y_offset)
 {
-  int               id_len;
-  nk_hash           id_hash;
+  nk_hash id_hash;
   struct nk_window *win;
-  nk_uint          *x_offset_ptr;
-  nk_uint          *y_offset_ptr;
 
   NK_ASSERT(ctx);
   NK_ASSERT(id);
-  NK_ASSERT(ctx->current);
-  NK_ASSERT(ctx->current->layout);
+  NK_ASSERT(ctx && ctx->current);
+  NK_ASSERT(ctx && ctx->current && ctx->current->layout);
 
   if (!ctx || !ctx->current || !ctx->current->layout || !id) {
     return;
   }
 
-  /* find persistent group scrollbar value */
   win     = ctx->current;
-  id_len  = (int)nk_strlen(id);
-  id_hash = nk_murmur_hash(id, (int)id_len, NK_PANEL_GROUP);
+  id_hash = nk_group_id(ctx, id);
 
-  x_offset_ptr = nk_find_value(win, id_hash + 0);
-  y_offset_ptr = nk_find_value(win, id_hash + 1);
-
-  if (!x_offset_ptr) {
-    x_offset_ptr = nk_add_value(ctx, win, id_hash + 0, 0);
-  }
-
-  if (!y_offset_ptr) {
-    y_offset_ptr = nk_add_value(ctx, win, id_hash + 1, 0);
-  }
-
-  if (!x_offset_ptr || !y_offset_ptr) {
+  nk_uint *x = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_OFFSET_X);
+  nk_uint *y = nk_group_storage_get(ctx, win, id_hash, NK_GROUP_STORAGE_OFFSET_Y);
+  if (!x || !y) {
     return;
   }
 
-  *x_offset_ptr = x_offset;
-  *y_offset_ptr = y_offset;
+  *x = x_offset;
+  *y = y_offset;
 }
+
 
 /* ===============================================================
  *
@@ -19152,7 +20432,6 @@ nk_group_set_scroll(struct nk_context *ctx, const char *id, nk_uint x_offset, nk
 NK_API nk_bool
 nk_list_view_begin(struct nk_context *ctx, struct nk_list_view *view, const char *title, nk_flags flags, int row_height, int row_count)
 {
-  int      title_len;
   nk_hash  title_hash;
   nk_uint *x_offset;
   nk_uint *y_offset;
@@ -19180,14 +20459,13 @@ nk_list_view_begin(struct nk_context *ctx, struct nk_list_view *view, const char
   row_height  += NK_MAX(0, (int)item_spacing.y);
 
   /* find persistent list view scrollbar offset */
-  title_len  = (int)nk_strlen(title);
-  title_hash = nk_murmur_hash(title, (int)title_len, NK_PANEL_GROUP);
+  title_hash = nk_group_id(ctx, title);
 
-  x_offset     = nk_find_value(win, title_hash + 0);
-  y_offset     = nk_find_value(win, title_hash + 1);
-  prev_max_x   = nk_find_value(win, title_hash + 2);
-  prev_max_y   = nk_find_value(win, title_hash + 3);
-  scroll_flags = nk_find_value(win, title_hash + 4);
+  x_offset     = nk_group_storage_get(ctx, win, title_hash, NK_GROUP_STORAGE_OFFSET_X);
+  y_offset     = nk_group_storage_get(ctx, win, title_hash, NK_GROUP_STORAGE_OFFSET_Y);
+  prev_max_x   = nk_group_storage_get(ctx, win, title_hash, NK_GROUP_STORAGE_MAX_X);
+  prev_max_y   = nk_group_storage_get(ctx, win, title_hash, NK_GROUP_STORAGE_MAX_Y);
+  scroll_flags = nk_group_storage_get(ctx, win, title_hash, NK_GROUP_STORAGE_FLAGS);
 
   if (!x_offset) {
     x_offset = nk_add_value(ctx, win, title_hash + 0, 0);
@@ -19220,7 +20498,7 @@ nk_list_view_begin(struct nk_context *ctx, struct nk_list_view *view, const char
   view->prev_flags_pointer = scroll_flags;
 
   *y_offset = 0;
-  result    = nk_group_scrolled_offset_begin(ctx, x_offset, y_offset, NULL, NULL, NULL, title, flags);
+  result    = nk_group_scrolled_offset_begin_id(ctx, x_offset, y_offset, NULL, NULL, NULL, title, flags, title_hash);
   win       = ctx->current;
   layout    = win->layout;
 
@@ -19522,6 +20800,246 @@ nk_widget_nav(struct nk_rect *bounds, struct nk_context *ctx)
     nk_nav_stop(ctx, *bounds, NK_NAV_STOP_HIDDEN);
   }
   return state;
+}
+
+NK_INTERN enum nk_widget_layout_states
+nk_widget_begin_interactive(struct nk_context *ctx, nk_hash id, struct nk_rect *bounds, nk_flags nav_flags, struct nk_vec2 touch_padding)
+{
+  enum nk_widget_layout_states state;
+  struct nk_rect hit_bounds;
+
+  state = nk_widget(bounds, ctx);
+
+  if (state == NK_WIDGET_DISABLED || ctx->current->widgets_disabled) {
+    ctx->current->layout->next_nav_flags = 0;
+    return state;
+  }
+
+  if (state == NK_WIDGET_INVALID) {
+    nav_flags |= NK_NAV_STOP_HIDDEN;
+  }
+
+  nk_nav_register(ctx, id, *bounds, nav_flags);
+
+  hit_bounds.x = bounds->x - touch_padding.x;
+  hit_bounds.y = bounds->y - touch_padding.y;
+  hit_bounds.w = bounds->w + 2.0f * touch_padding.x;
+  hit_bounds.h = bounds->h + 2.0f * touch_padding.y;
+
+  nk_pointer_register_current(ctx, id, hit_bounds, ctx->current->layout->clip, NK_POINTER_PRIORITY_CONTROL);
+  return state;
+}
+
+NK_API nk_bool
+nk_interaction_begin(
+  struct nk_context *ctx,
+  struct nk_interaction *interaction,
+  nk_hash key,
+  nk_flags nav_flags,
+  struct nk_vec2 touch_padding,
+  nk_bool enabled)
+{
+  struct nk_panel *panel;
+
+  NK_ASSERT(ctx);
+  NK_ASSERT(interaction);
+
+  if (!ctx || !interaction || !ctx->current || !ctx->current->layout) {
+    return nk_false;
+  }
+
+  panel = ctx->current->layout;
+
+  nk_zero(interaction, sizeof(*interaction));
+
+  interaction->id      = nk_id_hash_domain(&key, (int)sizeof(key), nk_id_seed(ctx), NK_ID_DOMAIN_CUSTOM_WIDGET);
+  interaction->enabled = enabled;
+
+  if (enabled) {
+    interaction->layout_state = nk_widget_begin_interactive(ctx, interaction->id, &interaction->bounds, nav_flags, touch_padding);
+  } else {
+    /* disabled controls still occupy layout space, but must not register interactive targets */
+    interaction->layout_state = nk_widget(&interaction->bounds, ctx);
+    panel->next_nav_flags = 0;
+  }
+
+  if (interaction->layout_state == NK_WIDGET_DISABLED || ctx->current->widgets_disabled) {
+    interaction->enabled = nk_false;
+  }
+
+  interaction->hit_bounds    = interaction->bounds;
+  interaction->hit_bounds.x -= touch_padding.x;
+  interaction->hit_bounds.y -= touch_padding.y;
+  interaction->hit_bounds.w += touch_padding.x * 2.0f;
+  interaction->hit_bounds.h += touch_padding.y * 2.0f;
+
+  nk_interaction_get(ctx, interaction);
+
+  return interaction->layout_state != NK_WIDGET_INVALID;
+}
+
+NK_API void
+nk_interaction_get(struct nk_context *ctx, struct nk_interaction *interaction)
+{
+  const struct nk_pointer *p;
+  const struct nk_nav     *nav;
+  const struct nk_panel  *panel;
+
+  struct nk_rect bounds;
+  struct nk_rect clip;
+
+  nk_bool previous_hover;
+
+  NK_ASSERT(ctx);
+  NK_ASSERT(interaction);
+
+  if (!ctx || !interaction || !ctx->current || !ctx->current->layout) {
+    return;
+  }
+
+  p     = &ctx->pointer;
+  nav   = &ctx->nav;
+  panel = ctx->current->layout;
+
+  bounds = interaction->hit_bounds;
+  clip   = panel->clip;
+
+  nk_widget_state_reset(&interaction->state);
+
+  interaction->focused = nk_false;
+  interaction->hovered = nk_false;
+
+  interaction->pointer_pressed  = nk_false;
+  interaction->pointer_released = nk_false;
+  interaction->pointer_captured = nk_false;
+
+  interaction->nav_pressed  = nk_false;
+  interaction->nav_released = nk_false;
+  interaction->nav_held     = nk_false;
+
+  interaction->nav_adjust       = 0;
+  interaction->nav_adjust_y     = 0;
+  interaction->nav_adjust_delta = nk_vec2(0, 0);
+
+  interaction->pointer_position = p->position;
+  interaction->pointer_origin   = p->press_position;
+  interaction->pointer_delta    = p->delta;
+
+  if (!interaction->enabled || ctx->current->widgets_disabled || (panel->flags & (NK_WINDOW_ROM | (enum nk_window_flags)NK_WINDOW_NO_INPUT))) {
+    return;
+  }
+
+  interaction->focused = nav->enabled && nav->active && nav->focus == interaction->id;
+  interaction->hovered = p->hot == interaction->id &&
+    bounds.w > 0.0f &&
+    bounds.h > 0.0f &&
+    clip.w > 0.0f &&
+    clip.h > 0.0f &&
+    NK_INBOX(p->position.x, p->position.y, bounds.x, bounds.y, bounds.w, bounds.h) &&
+    NK_INBOX(p->position.x, p->position.y, clip.x,   clip.y,   clip.w,   clip.h);
+
+  previous_hover                = p->previous_hot == interaction->id;
+  interaction->pointer_pressed  = nk_pointer_pressed(ctx, interaction->id);
+  interaction->pointer_released = nk_pointer_released(ctx, interaction->id);
+  interaction->pointer_captured = nk_pointer_owns(ctx, interaction->id);
+
+  if (nav->enabled && nav->active) {
+    interaction->nav_pressed  = nav->activation.pressed == interaction->id;
+    interaction->nav_released = nav->activation.released == interaction->id;
+    interaction->nav_held     = nav->activation.owner == interaction->id;
+
+    if (interaction->focused) {
+      interaction->nav_adjust   = nav->adjust;
+      interaction->nav_adjust_y = nav->adjust_y;
+
+      if (nav->adjust_owner == interaction->id) {
+        interaction->nav_adjust_delta = nav->adjust_delta;
+      }
+    }
+  }
+
+  if (interaction->hovered) {
+    interaction->state = NK_WIDGET_STATE_HOVERED;
+  }
+
+  if (interaction->pointer_captured || interaction->nav_held || (interaction->focused && nav->captured)) {
+    interaction->state = NK_WIDGET_STATE_ACTIVE;
+  }
+
+  if (interaction->hovered && !previous_hover) {
+    interaction->state |= NK_WIDGET_STATE_ENTERED;
+  } else if (!interaction->hovered && previous_hover) {
+    interaction->state |= NK_WIDGET_STATE_LEFT;
+  }
+
+  ctx->last_widget_state = interaction->state;
+}
+
+NK_API nk_bool
+nk_interaction_activate(struct nk_context *ctx, const struct nk_interaction *interaction, enum nk_activation_policy policy)
+{
+  struct nk_nav_activation *activation;
+
+  nk_bool pointer_result = nk_false;
+  nk_bool nav_result     = nk_false;
+
+  NK_ASSERT(ctx);
+  NK_ASSERT(interaction);
+
+  if (!ctx || !interaction ||
+      !interaction->enabled ||
+      !ctx->current ||
+      !ctx->current->layout) {
+    return nk_false;
+  }
+
+  if (interaction->layout_state == NK_WIDGET_INVALID ||
+      interaction->layout_state == NK_WIDGET_DISABLED) {
+    return nk_false;
+  }
+
+  activation = &ctx->nav.activation;
+
+  switch (policy) {
+    case NK_ACTIVATE_ON_PRESS:
+      pointer_result = interaction->pointer_pressed;
+
+      if (pointer_result) {
+        const struct nk_vec2 p      = interaction->pointer_origin;
+        const struct nk_rect bounds = interaction->hit_bounds;
+        const struct nk_rect clip   = ctx->current->layout->clip;
+
+        pointer_result =
+          NK_INBOX(p.x, p.y, bounds.x, bounds.y, bounds.w, bounds.h) &&
+          NK_INBOX(p.x, p.y, clip.x,   clip.y,   clip.w,   clip.h);
+      }
+
+      nav_result = interaction->nav_pressed;
+      break;
+
+    case NK_ACTIVATE_ON_RELEASE:
+      pointer_result = interaction->pointer_released && interaction->hovered;
+      nav_result     = interaction->nav_released;
+      break;
+
+    case NK_ACTIVATE_WHILE_HELD:
+      pointer_result = interaction->pointer_captured && interaction->hovered;
+      nav_result     = interaction->nav_held;
+      break;
+
+    default:
+      return nk_false;
+  }
+
+  if (nav_result) {
+    if (activation->consumed) {
+      nav_result = nk_false;
+    } else {
+      activation->consumed = nk_true;
+    }
+  }
+
+  return pointer_result || nav_result;
 }
 
 NK_API enum nk_widget_layout_states
@@ -20289,6 +21807,9 @@ NK_INTERN unsigned int
 nk_text_selection_widget_begin(struct nk_context *ctx, struct nk_text_selection_context *context)
 {
   if (context->frame != ctx->seq) {
+    struct nk_edit_state *edit;
+    nk_hash id;
+
     context->widget_count = context->widget_index;
     context->frame        = ctx->seq;
     context->widget_index = 0;
@@ -20296,16 +21817,25 @@ nk_text_selection_widget_begin(struct nk_context *ctx, struct nk_text_selection_
     context->copy_last    = 0;
     context->copy_length  = 0;
 
-    /* one selection at a time: a field's own selection ends this one */
-    struct nk_edit_state *edit = &nk_text_selection_storage_window(ctx->current)->edit;
+    id   = nk_text_selection_id(ctx, context);
+    edit = &nk_text_selection_storage_window(ctx->current)->edit;
 
-    if (nk_input_is_mouse_pressed(&ctx->input, NK_BUTTON_LEFT) || (edit->active && edit->sel_start != edit->sel_end)) {
+    /*
+     * A new physical press ends the previous selection.
+     * Synthetic navigation clicks are not physical presses.
+     *
+     * A press belonging to a selection context will
+     * initialize a new selection during widget submission.
+     */
+    if (ctx->pointer.physical_pressed || (edit->active && edit->sel_start != edit->sel_end)) {
       context->selection.active   = nk_false;
       context->selection.dragging = nk_false;
-    } else if (!ctx->input.mouse.buttons[NK_BUTTON_LEFT].down && !nk_input_is_mouse_released(&ctx->input, NK_BUTTON_LEFT)) {
+    } else if (!nk_pointer_owns(ctx, id) && !nk_pointer_released(ctx, id)) {
+      /* no capture and no pending release: the gesture ended or was cancelled  */
       context->selection.dragging = nk_false;
     }
   }
+
   return ++context->widget_index;
 }
 
@@ -20482,6 +22012,39 @@ nk_text_selection_keyboard(struct nk_context *ctx, const struct nk_text_shape *s
   }
 }
 
+struct nk_text_pointer_event {
+  struct nk_vec2 position;
+
+  nk_bool pressed;
+  nk_bool released;
+  nk_bool dragging;
+
+  nk_bool pressed_on_widget;
+  nk_bool on_widget;
+};
+
+NK_INTERN struct nk_text_pointer_event
+nk_text_selection_pointer_event(struct nk_context *ctx, nk_hash id, struct nk_rect bounds)
+{
+  struct nk_text_pointer_event event = {0};
+  struct nk_pointer            *p    = &ctx->pointer;
+  struct nk_rect                clip = ctx->current->layout->clip;
+
+  event.pressed  = nk_pointer_pressed(ctx, id);
+  event.released = nk_pointer_released(ctx, id);
+  event.dragging = nk_pointer_owns(ctx, id);
+
+  event.position = event.pressed ? p->press_position : p->position;
+
+  event.on_widget =
+    NK_INBOX(event.position.x, event.position.y, bounds.x, bounds.y, bounds.w, bounds.h) &&
+    NK_INBOX(event.position.x, event.position.y, clip.x, clip.y, clip.w, clip.h);
+
+  event.pressed_on_widget = event.pressed && event.on_widget;
+
+  return event;
+}
+
 NK_INTERN nk_bool
 nk_text_selection_panel_accepts_input(struct nk_context *ctx, enum nk_widget_layout_states widget_state)
 {
@@ -20490,6 +22053,16 @@ nk_text_selection_panel_accepts_input(struct nk_context *ctx, enum nk_widget_lay
          !(ctx->current->layout->flags & NK_WINDOW_ROM) &&
          !(ctx->current->layout->flags & NK_WINDOW_NO_INPUT) &&
          !ctx->current->widgets_disabled;
+}
+
+NK_INTERN void
+nk_text_selection_register(struct nk_context *ctx, nk_hash id, struct nk_rect bounds, enum nk_widget_layout_states state)
+{
+  if (state == NK_WIDGET_DISABLED || ctx->current->widgets_disabled) {
+    return;
+  }
+
+  nk_pointer_register_current(ctx, id, bounds, ctx->current->layout->clip, NK_POINTER_PRIORITY_CONTENT);
 }
 
 NK_INTERN nk_bool
@@ -20511,6 +22084,7 @@ nk_text_selectable_widget(struct nk_context *ctx, const char *str, int len, nk_f
   int                           selected_end   = 0;
   int                           old_anchor;
   int                           old_cursor;
+  nk_hash                       selection_id;
 
   widget            = nk_text_selection_widget_begin(ctx, selection_context);
   selection         = &selection_context->selection;
@@ -20522,6 +22096,10 @@ nk_text_selectable_widget(struct nk_context *ctx, const char *str, int len, nk_f
   win             = ctx->current;
   style           = &ctx->style;
   widget_state    = nk_widget(&bounds, ctx);
+  selection_id    = nk_text_selection_id(ctx, selection_context);
+
+  nk_text_selection_register(ctx, selection_id, bounds, widget_state);
+
   text.padding    = style->text.padding;
   text.background = style->window.background;
   text.text       = nk_rgb_factor(color, style->text.color_factor);
@@ -20532,37 +22110,37 @@ nk_text_selectable_widget(struct nk_context *ctx, const char *str, int len, nk_f
   nk_text_selection_clamp(selection_context, widget, shape, len);
 
   if (widget_state != NK_WIDGET_INVALID) {
-    struct nk_input *input             = &ctx->input;
-    nk_bool          pressed           = nk_input_is_mouse_pressed(input, NK_BUTTON_LEFT);
-    nk_bool          released          = nk_input_is_mouse_released(input, NK_BUTTON_LEFT);
-    struct nk_vec2   position          = released ? input->mouse.buttons[NK_BUTTON_LEFT].clicked_pos : input->mouse.pos;
-    nk_bool          pressed_on_widget = pressed && nk_input_has_mouse_click_down_in_rect(input, NK_BUTTON_LEFT, bounds, nk_true);
-    nk_bool          on_widget         = NK_INBOX(position.x, position.y, bounds.x, bounds.y, bounds.w, bounds.h);
-    nk_bool          panel_input       = nk_text_selection_panel_accepts_input(ctx, widget_state);
+    struct nk_text_pointer_event event       = nk_text_selection_pointer_event(ctx, selection_id, bounds);
+    nk_bool                      panel_input = nk_text_selection_panel_accepts_input(ctx, widget_state);
 
-    if (pressed_on_widget && panel_input && shape) {
+    if (event.pressed_on_widget && panel_input && shape) {
       struct nk_text_cursor cursor;
 
-      cursor                           = nk_text_shape_hit_test(shape, input->mouse.buttons[NK_BUTTON_LEFT].clicked_pos.x - label.x);
+      cursor                           = nk_text_shape_hit_test(shape, event.position.x - label.x);
       selection->anchor                = cursor.source_offset;
       selection->cursor                = cursor.source_offset;
       selection->affinity              = (unsigned char)cursor.affinity;
       selection->anchor_affinity       = (unsigned char)cursor.affinity;
       selection->active                = nk_true;
-      selection->dragging              = nk_true;
+      selection->dragging              = event.dragging;
       selection_context->anchor_widget = widget;
       selection_context->cursor_widget = widget;
     }
 
-    if (!pressed && selection->active && selection->dragging && panel_input && on_widget && (input->mouse.buttons[NK_BUTTON_LEFT].down || released) && shape) {
+    if (!event.pressed &&
+        selection->active &&
+        selection->dragging &&
+        panel_input &&
+        event.on_widget &&
+        (event.dragging || event.released) && shape) {
       struct nk_text_cursor cursor;
 
-      cursor                           = nk_text_shape_hit_test(shape, position.x - label.x);
+      cursor                           = nk_text_shape_hit_test(shape, event.position.x - label.x);
       selection_context->cursor_widget = widget;
       selection->cursor                = cursor.source_offset;
       selection->affinity              = (unsigned char)cursor.affinity;
 
-      if (released) {
+      if (event.released) {
         selection->dragging = nk_false;
       }
     }
@@ -20767,6 +22345,7 @@ nk_text_selectable_wrap_widget(struct nk_context *ctx, const char *str, int len,
   int                          selected_end   = 0;
   int                          old_anchor;
   int                          old_cursor;
+  nk_hash                      selection_id;
 
   widget            = nk_text_selection_widget_begin(ctx, selection_context);
   old_anchor_widget = selection_context->anchor_widget;
@@ -20774,45 +22353,58 @@ nk_text_selectable_wrap_widget(struct nk_context *ctx, const char *str, int len,
   old_anchor        = selection->anchor;
   old_cursor        = selection->cursor;
   widget_state      = nk_widget(&bounds, ctx);
+  selection_id      = nk_text_selection_id(ctx, selection_context);
+
+  nk_text_selection_register(ctx, selection_id, bounds, widget_state);
+
   shape             = nk_text_shape_build_default(ctx, style->font, style->font_size, str, len);
   shape_cached      = shape && nk_text_shape_is_stable(ctx, shape);
 
   nk_text_selection_clamp(selection_context, widget, shape, len);
 
   if (widget_state != NK_WIDGET_INVALID && shape) {
-    struct nk_input *input             = &ctx->input;
-    nk_bool          pressed           = nk_input_is_mouse_pressed(input, NK_BUTTON_LEFT);
-    nk_bool          released          = nk_input_is_mouse_released(input, NK_BUTTON_LEFT);
-    struct nk_vec2   position          = released ? input->mouse.buttons[NK_BUTTON_LEFT].clicked_pos : input->mouse.pos;
-    nk_bool          pressed_on_widget = pressed && nk_input_has_mouse_click_down_in_rect(input, NK_BUTTON_LEFT, bounds, nk_true);
-    nk_bool          on_widget         = NK_INBOX(position.x, position.y, bounds.x, bounds.y, bounds.w, bounds.h);
-    nk_bool          panel_input       = nk_text_selection_panel_accepts_input(ctx, widget_state);
+    struct nk_text_pointer_event event       = nk_text_selection_pointer_event(ctx, selection_id, bounds);
+    nk_bool                      panel_input = nk_text_selection_panel_accepts_input(ctx, widget_state);
 
-    if (pressed_on_widget && panel_input) {
+    if (event.pressed_on_widget && panel_input) {
       struct nk_text_cursor cursor;
 
-      nk_text_selectable_wrap_hit_test(ctx, shape, str, bounds, input->mouse.buttons[NK_BUTTON_LEFT].clicked_pos, &cursor);
-      shape_invalidated                = nk_true;
-      selection->anchor                = cursor.source_offset;
-      selection->cursor                = cursor.source_offset;
-      selection->affinity              = (unsigned char)cursor.affinity;
-      selection->anchor_affinity       = (unsigned char)cursor.affinity;
-      selection->active                = nk_true;
-      selection->dragging              = nk_true;
+      nk_text_selectable_wrap_hit_test(ctx, shape, str, bounds, event.position, &cursor);
+
+      shape_invalidated = nk_true;
+
+      selection->anchor = cursor.source_offset;
+      selection->cursor = cursor.source_offset;
+
+      selection->affinity        = (unsigned char)cursor.affinity;
+      selection->anchor_affinity = (unsigned char)cursor.affinity;
+
+      selection->active   = nk_true;
+      selection->dragging = event.dragging;
+
       selection_context->anchor_widget = widget;
       selection_context->cursor_widget = widget;
     }
 
-    if (!pressed && selection->active && selection->dragging && panel_input && on_widget && (input->mouse.buttons[NK_BUTTON_LEFT].down || released)) {
+    if (!event.pressed &&
+        selection->active &&
+        selection->dragging &&
+        panel_input &&
+        event.on_widget &&
+        (event.dragging || event.released)) {
+
       struct nk_text_cursor cursor;
 
-      nk_text_selectable_wrap_hit_test(ctx, shape, str, bounds, position, &cursor);
-      shape_invalidated                = nk_true;
-      selection_context->cursor_widget = widget;
-      selection->cursor                = cursor.source_offset;
-      selection->affinity              = (unsigned char)cursor.affinity;
+      nk_text_selectable_wrap_hit_test(ctx, shape, str, bounds, event.position, &cursor);
 
-      if (released) {
+      shape_invalidated = nk_true;
+
+      selection_context->cursor_widget = widget;
+
+      selection->cursor   = cursor.source_offset;
+      selection->affinity = (unsigned char)cursor.affinity;
+
+      if (event.released) {
         selection->dragging = nk_false;
       }
     }
@@ -20826,6 +22418,7 @@ nk_text_selectable_wrap_widget(struct nk_context *ctx, const char *str, int len,
       nk_text_selection_keyboard(ctx, shape, selection_context, widget);
     }
   }
+
 
   selected_widget = nk_text_selection_copy(ctx, selection_context, widget, str, len, bounds, &selected_begin, &selected_end);
 
@@ -21808,6 +23401,62 @@ nk_button_behavior(nk_flags *state, struct nk_rect r, const struct nk_input *i, 
   return ret;
 }
 
+NK_INTERN nk_bool
+nk_button_behavior_owned(struct nk_context *ctx, nk_flags *state, nk_hash id, struct nk_rect bounds, enum nk_button_behavior behavior)
+{
+  const struct nk_pointer *p     = &ctx->pointer;
+  const struct nk_panel   *panel = ctx->current->layout;
+
+  nk_bool hovered;
+  nk_bool previously_hovered;
+  nk_bool owned;
+  nk_bool pressed;
+  nk_bool released;
+
+  nk_widget_state_reset(state);
+
+  if (!id || ctx->current->widgets_disabled || (panel->flags & (NK_WINDOW_ROM | (enum nk_window_flags)NK_WINDOW_NO_INPUT))) {
+    return nk_false;
+  }
+
+  /* validate previous-frame hit resolution against current-frame geometry */
+  hovered = p->hot == id && NK_INBOX(p->position.x, p->position.y, bounds.x, bounds.y, bounds.w, bounds.h) &&
+                            NK_INBOX(p->position.x, p->position.y, panel->clip.x, panel->clip.y, panel->clip.w, panel->clip.h);
+
+  previously_hovered = p->previous_hot == id;
+
+  owned    = nk_pointer_owns(ctx, id);
+  pressed  = nk_pointer_pressed(ctx, id);
+  released = nk_pointer_released(ctx, id);
+
+  if (hovered) {
+    *state = NK_WIDGET_STATE_HOVERED;
+  }
+
+  if (owned && hovered) {
+    *state = NK_WIDGET_STATE_ACTIVE;
+  }
+
+  if (hovered && !previously_hovered) {
+    *state |= NK_WIDGET_STATE_ENTERED;
+  } else if (!hovered && previously_hovered) {
+    *state |= NK_WIDGET_STATE_LEFT;
+  }
+
+  if (behavior == NK_BUTTON_REPEATER) {
+    return owned && hovered;
+  }
+
+#ifdef NK_BUTTON_TRIGGER_ON_RELEASE
+  (void)pressed;
+  return released && hovered;
+#else
+  return pressed &&
+    NK_INBOX(p->press_position.x, p->press_position.y, bounds.x,      bounds.y,      bounds.w,      bounds.h) &&
+    NK_INBOX(p->press_position.x, p->press_position.y, panel->clip.x, panel->clip.y, panel->clip.w, panel->clip.h);
+#endif
+}
+
 NK_LIB const struct nk_style_item *
 nk_draw_button(struct nk_command_buffer *out, const struct nk_rect *bounds, nk_flags state, const struct nk_style_button *style)
 {
@@ -21838,14 +23487,28 @@ nk_draw_button(struct nk_command_buffer *out, const struct nk_rect *bounds, nk_f
   return background;
 }
 
-NK_LIB nk_bool
-nk_do_button(nk_flags                     *state,
-             struct nk_command_buffer     *out,
-             struct nk_rect                r,
-             const struct nk_style_button *style,
-             const struct nk_input        *in,
-             enum nk_button_behavior       behavior,
-             struct nk_rect               *content)
+NK_INTERN void
+nk_button_content_bounds(struct nk_rect *content, struct nk_rect r, const struct nk_style_button *style)
+{
+  float pad_x = style->padding.x + style->border + style->rounding;
+  float pad_y = style->padding.y + style->border + style->rounding;
+
+  content->x = r.x + pad_x;
+  content->y = r.y + pad_y;
+  content->w = r.w - 2.0f * pad_x;
+  content->h = r.h - 2.0f * pad_y;
+}
+
+NK_INTERN nk_bool
+nk_do_button_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect r,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  enum nk_button_behavior behavior,
+  struct nk_rect *content,
+  nk_hash id)
 {
   struct nk_rect bounds;
 
@@ -21857,20 +23520,59 @@ nk_do_button(nk_flags                     *state,
     return nk_false;
   }
 
-  nk_nav_stop(out->context, r, 0);
+  if (!id) {
+    nk_nav_stop(out->context, r, 0);
+  }
 
   /* calculate button content space */
-  content->x = r.x + style->padding.x + style->border + style->rounding;
-  content->y = r.y + style->padding.y + style->border + style->rounding;
-  content->w = r.w - (2 * (style->padding.x + style->border + style->rounding));
-  content->h = r.h - (2 * (style->padding.y + style->border + style->rounding));
+  nk_button_content_bounds(content, r, style);
 
   /* execute button behavior */
   bounds.x = r.x - style->touch_padding.x;
   bounds.y = r.y - style->touch_padding.y;
   bounds.w = r.w + 2 * style->touch_padding.x;
   bounds.h = r.h + 2 * style->touch_padding.y;
-  return nk_button_behavior(state, bounds, in, behavior);
+
+  {
+    struct nk_context *ctx = out->context;
+    nk_bool activated;
+
+    if (id && ctx) {
+      activated = nk_button_behavior_owned(ctx, state, id, bounds, behavior);
+    } else {
+      activated = nk_button_behavior(state, bounds, in, behavior);
+    }
+
+    if (id && ctx && ctx->nav.active && ctx->current &&
+        !ctx->current->widgets_disabled &&
+        !(ctx->current->flags & NK_WINDOW_NO_INPUT) &&
+        !(ctx->current->layout->flags & NK_WINDOW_ROM)) {
+
+      if (ctx->nav.activation.owner == id) {
+        *state = NK_WIDGET_STATE_ACTIVE;
+      }
+
+      if (nk_nav_activation_consume(ctx, id, behavior)) {
+        activated = nk_true;
+      }
+    }
+
+    return activated;
+  }
+}
+
+
+NK_LIB nk_bool
+nk_do_button(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect r,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  enum nk_button_behavior behavior,
+  struct nk_rect *content)
+{
+  return nk_do_button_internal(state, out, r, style, in, behavior, content, 0);
 }
 
 NK_LIB void
@@ -21910,17 +23612,20 @@ nk_draw_button_text(struct nk_command_buffer     *out,
   nk_widget_text(out, *content, txt, len, &text, text_alignment, font);
 }
 
-NK_LIB nk_bool
-nk_do_button_text(nk_flags                     *state,
-                  struct nk_command_buffer     *out,
-                  struct nk_rect                bounds,
-                  const char                   *string,
-                  int                           len,
-                  nk_flags                      align,
-                  enum nk_button_behavior       behavior,
-                  const struct nk_style_button *style,
-                  const struct nk_input        *in,
-                  const struct nk_user_font    *font)
+
+NK_INTERN nk_bool
+nk_do_button_text_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  const char *string,
+  int len,
+  nk_flags align,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  const struct nk_user_font *font,
+  nk_hash id)
 {
   struct nk_rect content;
   int            ret = nk_false;
@@ -21935,7 +23640,7 @@ nk_do_button_text(nk_flags                     *state,
     return nk_false;
   }
 
-  ret = nk_do_button(state, out, bounds, style, in, behavior, &content);
+  ret = nk_do_button_internal(state, out, bounds, style, in, behavior, &content, id);
 
   if (style->draw_begin) {
     style->draw_begin(out, style->userdata);
@@ -21947,6 +23652,22 @@ nk_do_button_text(nk_flags                     *state,
     style->draw_end(out, style->userdata);
   }
   return ret;
+}
+
+NK_LIB nk_bool
+nk_do_button_text(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  const char *string,
+  int len,
+  nk_flags align,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  const struct nk_user_font *font)
+{
+  return nk_do_button_text_internal(state, out, bounds, string, len, align, behavior, style, in, font, 0);
 }
 
 NK_LIB void
@@ -21982,15 +23703,17 @@ nk_draw_button_symbol(struct nk_command_buffer     *out,
   nk_draw_symbol(out, type, *content, bg, sym, 1, font);
 }
 
-NK_LIB nk_bool
-nk_do_button_symbol(nk_flags                     *state,
-                    struct nk_command_buffer     *out,
-                    struct nk_rect                bounds,
-                    enum nk_symbol_type           symbol,
-                    enum nk_button_behavior       behavior,
-                    const struct nk_style_button *style,
-                    const struct nk_input        *in,
-                    const struct nk_user_font    *font)
+NK_INTERN nk_bool
+nk_do_button_symbol_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  enum nk_symbol_type symbol,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  const struct nk_user_font *font,
+  nk_hash id)
 {
   int            ret;
   struct nk_rect content;
@@ -22004,7 +23727,7 @@ nk_do_button_symbol(nk_flags                     *state,
     return nk_false;
   }
 
-  ret = nk_do_button(state, out, bounds, style, in, behavior, &content);
+  ret = nk_do_button_internal(state, out, bounds, style, in, behavior, &content, id);
 
   if (style->draw_begin) {
     style->draw_begin(out, style->userdata);
@@ -22018,22 +23741,43 @@ nk_do_button_symbol(nk_flags                     *state,
   return ret;
 }
 
+NK_LIB nk_bool
+nk_do_button_symbol(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  enum nk_symbol_type symbol,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  const struct nk_user_font *font)
+{
+  return nk_do_button_symbol_internal(state, out, bounds, symbol, behavior, style, in, font, 0);
+}
+
 NK_LIB void
 nk_draw_button_image(
-  struct nk_command_buffer *out, const struct nk_rect *bounds, const struct nk_rect *content, nk_flags state, const struct nk_style_button *style, const struct nk_image *img)
+  struct nk_command_buffer *out,
+  const struct nk_rect *bounds,
+  const struct nk_rect *content,
+  nk_flags state,
+  const struct nk_style_button *style,
+  const struct nk_image *img)
 {
   nk_draw_button(out, bounds, state, style);
   nk_draw_image(out, *content, img, nk_rgb_factor(nk_white, style->color_factor_background));
 }
 
-NK_LIB nk_bool
-nk_do_button_image(nk_flags                     *state,
-                   struct nk_command_buffer     *out,
-                   struct nk_rect                bounds,
-                   struct nk_image               img,
-                   enum nk_button_behavior       b,
-                   const struct nk_style_button *style,
-                   const struct nk_input        *in)
+NK_INTERN nk_bool
+nk_do_button_image_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  struct nk_image img,
+  enum nk_button_behavior b,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  nk_hash id)
 {
   int            ret;
   struct nk_rect content;
@@ -22046,7 +23790,7 @@ nk_do_button_image(nk_flags                     *state,
     return nk_false;
   }
 
-  ret        = nk_do_button(state, out, bounds, style, in, b, &content);
+  ret        = nk_do_button_internal(state, out, bounds, style, in, b, &content, id);
   content.x += style->image_padding.x;
   content.y += style->image_padding.y;
   content.w -= 2 * style->image_padding.x;
@@ -22062,6 +23806,19 @@ nk_do_button_image(nk_flags                     *state,
     style->draw_end(out, style->userdata);
   }
   return ret;
+}
+
+NK_LIB nk_bool
+nk_do_button_image(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  struct nk_image img,
+  enum nk_button_behavior b,
+  const struct nk_style_button *style,
+  const struct nk_input *in)
+{
+  return nk_do_button_image_internal(state, out, bounds, img, b, style, in, 0);
 }
 
 NK_LIB void
@@ -22108,18 +23865,20 @@ nk_draw_button_text_symbol(struct nk_command_buffer     *out,
   nk_widget_text(out, *label, str, len, &text, NK_TEXT_CENTERED, font);
 }
 
-NK_LIB nk_bool
-nk_do_button_text_symbol(nk_flags                     *state,
-                         struct nk_command_buffer     *out,
-                         struct nk_rect                bounds,
-                         enum nk_symbol_type           symbol,
-                         const char                   *str,
-                         int                           len,
-                         nk_flags                      align,
-                         enum nk_button_behavior       behavior,
-                         const struct nk_style_button *style,
-                         const struct nk_user_font    *font,
-                         const struct nk_input        *in)
+NK_INTERN nk_bool
+nk_do_button_text_symbol_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  enum nk_symbol_type symbol,
+  const char *str,
+  int len,
+  nk_flags align,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_user_font *font,
+  const struct nk_input *in,
+  nk_hash id)
 {
   int            ret;
   struct nk_rect tri = {0, 0, 0, 0};
@@ -22133,7 +23892,7 @@ nk_do_button_text_symbol(nk_flags                     *state,
     return nk_false;
   }
 
-  ret   = nk_do_button(state, out, bounds, style, in, behavior, &content);
+  ret   = nk_do_button_internal(state, out, bounds, style, in, behavior, &content, id);
   tri.y = content.y + (content.h / 2) - out->context->style.font_size / 2;
   tri.w = out->context->style.font_size;
   tri.h = out->context->style.font_size;
@@ -22156,6 +23915,23 @@ nk_do_button_text_symbol(nk_flags                     *state,
     style->draw_end(out, style->userdata);
   }
   return ret;
+}
+
+NK_LIB nk_bool
+nk_do_button_text_symbol(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  enum nk_symbol_type symbol,
+  const char *str,
+  int len,
+  nk_flags align,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_user_font *font,
+  const struct nk_input *in)
+{
+  return nk_do_button_text_symbol_internal(state, out, bounds, symbol, str, len, align, behavior, style, font, in, 0);
 }
 
 NK_LIB void
@@ -22196,18 +23972,20 @@ nk_draw_button_text_image(struct nk_command_buffer     *out,
   nk_draw_image(out, *image, img, nk_rgb_factor(nk_white, style->color_factor_background));
 }
 
-NK_LIB nk_bool
-nk_do_button_text_image(nk_flags                     *state,
-                        struct nk_command_buffer     *out,
-                        struct nk_rect                bounds,
-                        struct nk_image               img,
-                        const char                   *str,
-                        int                           len,
-                        nk_flags                      align,
-                        enum nk_button_behavior       behavior,
-                        const struct nk_style_button *style,
-                        const struct nk_user_font    *font,
-                        const struct nk_input        *in)
+NK_INTERN nk_bool
+nk_do_button_text_image_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  struct nk_image img,
+  const char *str,
+  int len,
+  nk_flags align,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_user_font *font,
+  const struct nk_input *in,
+  nk_hash id)
 {
   int            ret;
   struct nk_rect icon;
@@ -22222,7 +24000,7 @@ nk_do_button_text_image(nk_flags                     *state,
     return nk_false;
   }
 
-  ret    = nk_do_button(state, out, bounds, style, in, behavior, &content);
+  ret    = nk_do_button_internal(state, out, bounds, style, in, behavior, &content, id);
   icon.y = bounds.y + style->padding.y;
   icon.w = icon.h = bounds.h - 2 * style->padding.y;
 
@@ -22248,6 +24026,23 @@ nk_do_button_text_image(nk_flags                     *state,
     style->draw_end(out, style->userdata);
   }
   return ret;
+}
+
+NK_LIB nk_bool
+nk_do_button_text_image(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  struct nk_image img,
+  const char *str,
+  int len,
+  nk_flags align,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_user_font *font,
+  const struct nk_input *in)
+{
+  return nk_do_button_text_image_internal(state, out, bounds, img, str, len, align, behavior, style, font, in, 0);
 }
 
 NK_API void
@@ -22315,6 +24110,7 @@ nk_button_pop_behavior(struct nk_context *ctx)
 NK_API nk_bool
 nk_button_text_styled(struct nk_context *ctx, const struct nk_style_button *style, const char *title, int len)
 {
+  nk_hash                id;
   struct nk_window      *win;
   struct nk_panel       *layout;
   const struct nk_input *in;
@@ -22333,14 +24129,28 @@ nk_button_text_styled(struct nk_context *ctx, const struct nk_style_button *styl
 
   win    = ctx->current;
   layout = win->layout;
-  state  = nk_widget_nav(&bounds, ctx);
+
+  id    = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_BUTTON);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->touch_padding);
 
   if (!state) {
     return 0;
   }
 
   in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  return nk_do_button_text(&ctx->last_widget_state, &win->buffer, bounds, title, len, style->text_alignment, ctx->button_behavior, style, in, ctx->style.font);
+  return nk_do_button_text_internal(
+    &ctx->last_widget_state,
+    &win->buffer,
+    bounds,
+    title,
+    len,
+    style->text_alignment,
+    ctx->button_behavior,
+    style,
+    in,
+    ctx->style.font,
+    id
+  );
 }
 
 NK_API nk_bool
@@ -22366,6 +24176,7 @@ nk_button_label(struct nk_context *ctx, const char *title)
   return nk_button_text(ctx, title, nk_strlen(title));
 }
 
+
 NK_API nk_bool
 nk_button_color(struct nk_context *ctx, struct nk_color color)
 {
@@ -22374,35 +24185,41 @@ nk_button_color(struct nk_context *ctx, struct nk_color color)
   const struct nk_input *in;
   struct nk_style_button button;
 
-  int                          ret = 0;
-  struct nk_rect               bounds;
-  struct nk_rect               content;
+  nk_hash id;
+  nk_bool ret;
+
+  struct nk_rect bounds;
+  struct nk_rect content;
+
   enum nk_widget_layout_states state;
 
   NK_ASSERT(ctx);
-  NK_ASSERT(ctx->current);
-  NK_ASSERT(ctx->current->layout);
+  NK_ASSERT(ctx && ctx->current);
+  NK_ASSERT(ctx && ctx->current && ctx->current->layout);
 
   if (!ctx || !ctx->current || !ctx->current->layout) {
-    return 0;
+    return nk_false;
   }
 
   win    = ctx->current;
   layout = win->layout;
 
-  state = nk_widget_nav(&bounds, ctx);
+  id    = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_BUTTON);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, ctx->style.button.touch_padding);
 
-  if (!state) {
-    return 0;
+  if (state == NK_WIDGET_INVALID) {
+    return nk_false;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? NULL : &ctx->input;
 
   button        = ctx->style.button;
   button.normal = nk_style_item_color(color);
   button.hover  = nk_style_item_color(color);
   button.active = nk_style_item_color(color);
-  ret           = nk_do_button(&ctx->last_widget_state, &win->buffer, bounds, &button, in, ctx->button_behavior, &content);
+
+  ret = nk_do_button_internal(&ctx->last_widget_state, &win->buffer, bounds, &button, in, ctx->button_behavior, &content, id);
+
   nk_draw_button(&win->buffer, &bounds, ctx->last_widget_state, &button);
   return ret;
 }
@@ -22410,6 +24227,7 @@ nk_button_color(struct nk_context *ctx, struct nk_color color)
 NK_API nk_bool
 nk_button_symbol_styled(struct nk_context *ctx, const struct nk_style_button *style, enum nk_symbol_type symbol)
 {
+  nk_hash                id;
   struct nk_window      *win;
   struct nk_panel       *layout;
   const struct nk_input *in;
@@ -22427,14 +24245,26 @@ nk_button_symbol_styled(struct nk_context *ctx, const struct nk_style_button *st
 
   win    = ctx->current;
   layout = win->layout;
-  state  = nk_widget_nav(&bounds, ctx);
+
+  id    = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_BUTTON);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->touch_padding);
 
   if (!state) {
     return 0;
   }
 
   in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  return nk_do_button_symbol(&ctx->last_widget_state, &win->buffer, bounds, symbol, ctx->button_behavior, style, in, ctx->style.font);
+  return nk_do_button_symbol_internal(
+    &ctx->last_widget_state,
+    &win->buffer,
+    bounds,
+    symbol,
+    ctx->button_behavior,
+    style,
+    in,
+    ctx->style.font,
+    id
+  );
 }
 
 NK_API nk_bool
@@ -22451,6 +24281,7 @@ nk_button_symbol(struct nk_context *ctx, enum nk_symbol_type symbol)
 NK_API nk_bool
 nk_button_image_styled(struct nk_context *ctx, const struct nk_style_button *style, struct nk_image img)
 {
+  nk_hash                id;
   struct nk_window      *win;
   struct nk_panel       *layout;
   const struct nk_input *in;
@@ -22469,14 +24300,24 @@ nk_button_image_styled(struct nk_context *ctx, const struct nk_style_button *sty
   win    = ctx->current;
   layout = win->layout;
 
-  state = nk_widget_nav(&bounds, ctx);
+  id    = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_BUTTON);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->touch_padding);
 
   if (!state) {
     return 0;
   }
 
   in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  return nk_do_button_image(&ctx->last_widget_state, &win->buffer, bounds, img, ctx->button_behavior, style, in);
+  return nk_do_button_image_internal(
+    &ctx->last_widget_state,
+    &win->buffer,
+    bounds,
+    img,
+    ctx->button_behavior,
+    style,
+    in,
+    id
+  );
 }
 
 NK_API nk_bool
@@ -22493,6 +24334,7 @@ nk_button_image(struct nk_context *ctx, struct nk_image img)
 NK_API nk_bool
 nk_button_symbol_text_styled(struct nk_context *ctx, const struct nk_style_button *style, enum nk_symbol_type symbol, const char *text, int len, nk_flags align)
 {
+  nk_hash                id;
   struct nk_window      *win;
   struct nk_panel       *layout;
   const struct nk_input *in;
@@ -22511,14 +24353,28 @@ nk_button_symbol_text_styled(struct nk_context *ctx, const struct nk_style_butto
   win    = ctx->current;
   layout = win->layout;
 
-  state = nk_widget_nav(&bounds, ctx);
+  id    = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_BUTTON);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->touch_padding);
 
   if (!state) {
     return 0;
   }
 
   in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  return nk_do_button_text_symbol(&ctx->last_widget_state, &win->buffer, bounds, symbol, text, len, align, ctx->button_behavior, style, ctx->style.font, in);
+  return nk_do_button_text_symbol_internal(
+    &ctx->last_widget_state,
+    &win->buffer,
+    bounds,
+    symbol,
+    text,
+    len,
+    align,
+    ctx->button_behavior,
+    style,
+    ctx->style.font,
+    in,
+    id
+  );
 }
 
 NK_API nk_bool
@@ -22547,6 +24403,7 @@ nk_button_symbol_label_styled(struct nk_context *ctx, const struct nk_style_butt
 NK_API nk_bool
 nk_button_image_text_styled(struct nk_context *ctx, const struct nk_style_button *style, struct nk_image img, const char *text, int len, nk_flags align)
 {
+  nk_hash                id;
   struct nk_window      *win;
   struct nk_panel       *layout;
   const struct nk_input *in;
@@ -22565,14 +24422,28 @@ nk_button_image_text_styled(struct nk_context *ctx, const struct nk_style_button
   win    = ctx->current;
   layout = win->layout;
 
-  state = nk_widget_nav(&bounds, ctx);
+  id    = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_BUTTON);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->touch_padding);
 
   if (!state) {
     return 0;
   }
 
   in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  return nk_do_button_text_image(&ctx->last_widget_state, &win->buffer, bounds, img, text, len, align, ctx->button_behavior, style, ctx->style.font, in);
+  return nk_do_button_text_image_internal(
+    &ctx->last_widget_state,
+    &win->buffer,
+    bounds,
+    img,
+    text,
+    len,
+    align,
+    ctx->button_behavior,
+    style,
+    ctx->style.font,
+    in,
+    id
+  );
 }
 
 NK_API nk_bool
@@ -24486,6 +26357,122 @@ nk_scrollbar_behavior(nk_flags             *state,
   return scroll_offset;
 }
 
+
+NK_INTERN float
+nk_scrollbar_behavior_owned(
+  struct nk_context *ctx,
+  nk_hash id,
+  nk_flags *state,
+  const struct nk_input *in,
+  int has_scrolling,
+  const struct nk_rect *scroll,
+  const struct nk_rect *cursor,
+  const struct nk_rect *empty0,
+  const struct nk_rect *empty1,
+  struct nk_rect clip,
+  float scroll_offset,
+  float max_offset,
+  float scroll_step,
+  float cursor_travel,
+  enum nk_orientation o)
+{
+  struct nk_pointer *p = &ctx->pointer;
+
+  nk_hash thumb_id = nk_scrollbar_part_id(id, NK_SCROLLBAR_PART_THUMB);
+  nk_hash prev_id  = nk_scrollbar_part_id(id, NK_SCROLLBAR_PART_PAGE_PREV);
+  nk_hash next_id  = nk_scrollbar_part_id(id, NK_SCROLLBAR_PART_PAGE_NEXT);
+
+  float scroll_delta;
+  float page_size;
+
+  nk_bool shift_down;
+  nk_bool page_prev;
+  nk_bool page_next;
+
+  nk_widget_state_reset(state);
+
+  /* register independently of current input eligibility */
+
+  nk_pointer_register_current(ctx, thumb_id, *cursor, clip, NK_POINTER_PRIORITY_CHROME);
+  nk_pointer_register_current(ctx, prev_id,  *empty0, clip, NK_POINTER_PRIORITY_CHROME);
+  nk_pointer_register_current(ctx, next_id,  *empty1, clip, NK_POINTER_PRIORITY_CHROME);
+
+  if (!in) {
+    return scroll_offset;
+  }
+
+  if (p->hot == thumb_id || p->hot == prev_id || p->hot == next_id) {
+    *state = NK_WIDGET_STATE_HOVERED;
+  }
+
+  /* A captured thumb exclusively owns its drag.
+   * Neither hover nor the original click rectangle
+   * determines whether dragging continues. */
+  if (nk_pointer_owns(ctx, thumb_id) || nk_pointer_released(ctx, thumb_id)) {
+    float pixel = o == NK_VERTICAL ? p->delta.y : p->delta.x;
+    if (nk_pointer_owns(ctx, thumb_id)) {
+      *state = NK_WIDGET_STATE_ACTIVE;
+    }
+
+    /* do not apply movement preceding the press */
+    if (!nk_pointer_pressed(ctx, thumb_id) && cursor_travel > 0.0f && max_offset > 0.0f) {
+      float delta = (pixel / cursor_travel) * max_offset;
+
+      scroll_offset = NK_CLAMP(0.0f, scroll_offset + delta, max_offset);
+    }
+
+    return scroll_offset;
+  }
+
+  page_size = o == NK_VERTICAL ? scroll->h : scroll->w;
+
+  /* track clicks are addressed to the part that received the original press */
+#ifdef NK_BUTTON_TRIGGER_ON_RELEASE
+  page_prev = nk_pointer_released(ctx, prev_id) && p->hot == prev_id;
+  page_next = nk_pointer_released(ctx, next_id) && p->hot == next_id;
+#else
+  page_prev = nk_pointer_pressed(ctx, prev_id);
+  page_next = nk_pointer_pressed(ctx, next_id);
+#endif
+
+  if (has_scrolling && o == NK_VERTICAL) {
+    page_prev |= nk_input_is_key_pressed(in, NK_KEY_SCROLL_UP);
+    page_next |= nk_input_is_key_pressed(in, NK_KEY_SCROLL_DOWN);
+  }
+
+  if (page_prev) {
+    return NK_CLAMP(0.0f, scroll_offset - page_size, max_offset);
+  }
+
+  if (page_next) {
+    return NK_CLAMP(0.0f, scroll_offset + page_size, max_offset);
+  }
+
+  if (has_scrolling) {
+    shift_down = nk_input_is_key_down(in, NK_KEY_SHIFT);
+
+    if (o == NK_VERTICAL) {
+      scroll_delta = shift_down ? 0.0f : in->mouse.scroll_delta.y;
+    } else {
+      scroll_delta = in->mouse.scroll_delta.x;
+
+      if (scroll_delta == 0.0f && shift_down) {
+        scroll_delta = in->mouse.scroll_delta.y;
+      }
+    }
+
+    if (scroll_delta != 0.0f && max_offset > 0.0f) {
+      scroll_offset = NK_CLAMP(0.0f, scroll_offset - scroll_step * scroll_delta, max_offset);
+    } else if (nk_input_is_key_pressed( in, NK_KEY_SCROLL_START)) {
+      scroll_offset = 0.0f;
+    } else if (nk_input_is_key_pressed( in, NK_KEY_SCROLL_END)) {
+      scroll_offset = max_offset;
+    }
+  }
+
+  return scroll_offset;
+}
+
 NK_LIB void
 nk_draw_scrollbar(struct nk_command_buffer *out, nk_flags state, const struct nk_style_scrollbar *style, const struct nk_rect *bounds, const struct nk_rect *scroll)
 {
@@ -24564,18 +26551,61 @@ nk_scrollbar_cursor_pos(float track_pos, float track_size, float cursor_size, fl
   return track_pos + (offset / max_offset) * travel;
 }
 
+NK_INTERN nk_bool
+nk_scrollbar_arrow_owned(
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  struct nk_rect clip,
+  nk_hash id,
+  enum nk_symbol_type symbol,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  const struct nk_user_font *font)
+{
+  struct nk_context *ctx = out->context;
+
+  nk_flags state = 0;
+  struct nk_rect content;
+
+  nk_bool active;
+
+  nk_pointer_register_current(ctx, id, bounds, clip, NK_POINTER_PRIORITY_CHROME);
+  nk_button_content_bounds(&content, bounds, style);
+
+  active = in && nk_pointer_owns(ctx, id);
+  if (active) {
+    state = NK_WIDGET_STATE_ACTIVE;
+  } else if (in && ctx->pointer.hot == id) {
+    state = NK_WIDGET_STATE_HOVERED;
+  }
+
+  if (style->draw_begin) {
+    style->draw_begin(out, style->userdata);
+  }
+
+  nk_draw_button_symbol(out, &bounds, &content, state, style, symbol, font);
+  if (style->draw_end) {
+    style->draw_end(out, style->userdata);
+  }
+
+  return active;
+}
+
 NK_LIB float
-nk_do_scrollbarv(nk_flags                        *state,
-                 struct nk_command_buffer        *out,
-                 struct nk_rect                   scroll,
-                 int                              has_scrolling,
-                 float                            offset,
-                 float                            target,
-                 float                            step,
-                 float                            button_pixel_inc,
-                 const struct nk_style_scrollbar *style,
-                 struct nk_input                 *in,
-                 const struct nk_user_font       *font)
+nk_do_scrollbarv_id(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect scroll,
+  int has_scrolling,
+  float offset,
+  float target,
+  float step,
+  float button_pixel_inc,
+  const struct nk_style_scrollbar *style,
+  struct nk_input *in,
+  const struct nk_user_font *font,
+  nk_hash id,
+  struct nk_rect clip)
 {
   struct nk_rect empty_north;
   struct nk_rect empty_south;
@@ -24619,15 +26649,17 @@ nk_do_scrollbarv(nk_flags                        *state,
     /* decrement button */
     button.y = scroll.y;
 
-    if (nk_do_button_symbol(&ws, out, button, style->dec_symbol, NK_BUTTON_REPEATER, &style->dec_button, in, font)) {
-      offset = offset - scroll_step;
+    if (id ? nk_scrollbar_arrow_owned(out, button, clip, nk_scrollbar_part_id(id, NK_SCROLLBAR_PART_BUTTON_PREV), style->dec_symbol, &style->dec_button, in, font)
+           : nk_do_button_symbol(&ws, out, button, style->dec_symbol, NK_BUTTON_REPEATER, &style->dec_button, in, font)) {
+      offset -= scroll_step;
     }
 
     /* increment button */
     button.y = scroll.y + scroll.h - button.h;
 
-    if (nk_do_button_symbol(&ws, out, button, style->inc_symbol, NK_BUTTON_REPEATER, &style->inc_button, in, font)) {
-      offset = offset + scroll_step;
+    if (id ? nk_scrollbar_arrow_owned(out, button, clip, nk_scrollbar_part_id(id, NK_SCROLLBAR_PART_BUTTON_NEXT), style->inc_symbol, &style->inc_button, in, font)
+           : nk_do_button_symbol(&ws, out, button, style->inc_symbol, NK_BUTTON_REPEATER, &style->inc_button, in, font)) {
+      offset += scroll_step;
     }
 
     scroll.y = scroll.y + button.h;
@@ -24659,8 +26691,34 @@ nk_do_scrollbarv(nk_flags                        *state,
   empty_south.h = NK_MAX((scroll.y + scroll.h) - (cursor.y + cursor.h), 0);
 
   /* update scrollbar */
-  scroll_offset = nk_scrollbar_behavior(
-    state, in, has_scrolling, &scroll, &cursor, &empty_north, &empty_south, scroll_offset, max_offset, scroll_step, NK_MAX(track_h - cursor.h, 0.0f), NK_VERTICAL);
+  if (id) {
+    scroll_offset = nk_scrollbar_behavior_owned(
+      out->context,
+      id,
+      state,
+      in,
+      has_scrolling,
+      &scroll,
+      &cursor,
+      &empty_north,
+      &empty_south,
+      clip,
+      scroll_offset,
+      max_offset,
+      scroll_step,
+      NK_MAX(track_h - cursor.h, 0.0f),
+      NK_VERTICAL
+    );
+  } else {
+    scroll_offset = nk_scrollbar_behavior(
+      state, in, has_scrolling,
+      &scroll, &cursor,
+      &empty_north, &empty_south,
+      scroll_offset, max_offset, scroll_step,
+      NK_MAX(track_h - cursor.h, 0.0f),
+      NK_VERTICAL
+    );
+  }
   cursor.y = nk_scrollbar_cursor_pos(track_y, track_h, cursor.h, scroll_offset, max_offset);
 
   /* draw scrollbar */
@@ -24677,17 +26735,37 @@ nk_do_scrollbarv(nk_flags                        *state,
 }
 
 NK_LIB float
-nk_do_scrollbarh(nk_flags                        *state,
-                 struct nk_command_buffer        *out,
-                 struct nk_rect                   scroll,
-                 int                              has_scrolling,
-                 float                            offset,
-                 float                            target,
-                 float                            step,
-                 float                            button_pixel_inc,
-                 const struct nk_style_scrollbar *style,
-                 struct nk_input                 *in,
-                 const struct nk_user_font       *font)
+nk_do_scrollbarv(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect scroll,
+  int has_scrolling,
+  float offset,
+  float target,
+  float step,
+  float button_pixel_inc,
+  const struct nk_style_scrollbar *style,
+  struct nk_input *in,
+  const struct nk_user_font *font)
+{
+  return nk_do_scrollbarv_id(state, out, scroll, has_scrolling, offset, target, step, button_pixel_inc, style, in, font, 0, scroll);
+}
+
+NK_LIB float
+nk_do_scrollbarh_id(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect scroll,
+  int has_scrolling,
+  float offset,
+  float target,
+  float step,
+  float button_pixel_inc,
+  const struct nk_style_scrollbar *style,
+  struct nk_input *in,
+  const struct nk_user_font *font,
+  nk_hash id,
+  struct nk_rect clip)
 {
   struct nk_rect cursor;
   struct nk_rect empty_west;
@@ -24731,15 +26809,17 @@ nk_do_scrollbarh(nk_flags                        *state,
     /* decrement button */
     button.x = scroll.x;
 
-    if (nk_do_button_symbol(&ws, out, button, style->dec_symbol, NK_BUTTON_REPEATER, &style->dec_button, in, font)) {
-      offset = offset - scroll_step;
+    if (id ? nk_scrollbar_arrow_owned(out, button, clip, nk_scrollbar_part_id(id, NK_SCROLLBAR_PART_BUTTON_PREV), style->dec_symbol, &style->dec_button, in, font)
+           : nk_do_button_symbol(&ws, out, button, style->dec_symbol, NK_BUTTON_REPEATER, &style->dec_button, in, font)) {
+      offset -= scroll_step;
     }
 
     /* increment button */
     button.x = scroll.x + scroll.w - button.w;
 
-    if (nk_do_button_symbol(&ws, out, button, style->inc_symbol, NK_BUTTON_REPEATER, &style->inc_button, in, font)) {
-      offset = offset + scroll_step;
+    if (id ? nk_scrollbar_arrow_owned(out, button, clip, nk_scrollbar_part_id(id, NK_SCROLLBAR_PART_BUTTON_NEXT), style->inc_symbol, &style->inc_button, in, font)
+           : nk_do_button_symbol(&ws, out, button, style->inc_symbol, NK_BUTTON_REPEATER, &style->inc_button, in, font)) {
+      offset += scroll_step;
     }
 
     scroll.x = scroll.x + button.w;
@@ -24771,8 +26851,34 @@ nk_do_scrollbarh(nk_flags                        *state,
   empty_east.h = scroll.h;
 
   /* update scrollbar */
-  scroll_offset = nk_scrollbar_behavior(
-    state, in, has_scrolling, &scroll, &cursor, &empty_west, &empty_east, scroll_offset, max_offset, scroll_step, NK_MAX(track_w - cursor.w, 0.0f), NK_HORIZONTAL);
+  if (id) {
+    scroll_offset = nk_scrollbar_behavior_owned(
+      out->context,
+      id,
+      state,
+      in,
+      has_scrolling,
+      &scroll,
+      &cursor,
+      &empty_west,
+      &empty_east,
+      clip,
+      scroll_offset,
+      max_offset,
+      scroll_step,
+      NK_MAX(track_w - cursor.w, 0.0f),
+      NK_HORIZONTAL
+    );
+  } else {
+    scroll_offset = nk_scrollbar_behavior(
+      state, in, has_scrolling,
+      &scroll, &cursor,
+      &empty_west, &empty_east,
+      scroll_offset, max_offset, scroll_step,
+      NK_MAX(track_w - cursor.w, 0.0f),
+      NK_HORIZONTAL
+    );
+  }
   cursor.x = nk_scrollbar_cursor_pos(track_x, track_w, cursor.w, scroll_offset, max_offset);
 
   /* draw scrollbar */
@@ -24786,6 +26892,23 @@ nk_do_scrollbarh(nk_flags                        *state,
     style->draw_end(out, style->userdata);
   }
   return scroll_offset;
+}
+
+NK_LIB float
+nk_do_scrollbarh(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect scroll,
+  int has_scrolling,
+  float offset,
+  float target,
+  float step,
+  float button_pixel_inc,
+  const struct nk_style_scrollbar *style,
+  struct nk_input *in,
+  const struct nk_user_font *font)
+{
+  return nk_do_scrollbarh_id(state, out, scroll, has_scrolling, offset, target, step, button_pixel_inc, style, in, font, 0, scroll);
 }
 
 /* ===============================================================

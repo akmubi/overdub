@@ -34,6 +34,8 @@ struct ui_manager_s {
   bool  nav_down[INPUT_KEY_MAX];
   float right_x;
   float right_y;
+  float left_x;
+  float left_y;
 
   unsigned int vw;
   unsigned int vh;

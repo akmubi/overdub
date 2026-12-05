@@ -263,6 +263,7 @@ struct ui_nk_select_row_opts_s {
   struct nk_color dot_color;
   float           pad_x;
   float           dot_d;
+  nk_hash         key;
 };
 
 bool

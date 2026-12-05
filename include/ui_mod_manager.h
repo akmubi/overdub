@@ -25,6 +25,8 @@ struct ui_dialog_state_s {
   ui_dialog_kind_t   kind;
   ui_dialog_window_t config_win;
   ui_dialog_window_t reorder_win;
+
+  struct nk_nav_bookmark return_focus;
 };
 
 typedef struct ui_reorder_state_s ui_reorder_state_t;
