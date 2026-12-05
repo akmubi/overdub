@@ -3732,8 +3732,6 @@ nk_buffer_realloc(struct nk_buffer *b, nk_size capacity, nk_size *size)
 
   buffer_size = b->memory.size;
   temp        = b->pool.alloc(b->pool.userdata, b->memory.ptr, capacity);
-  NK_ASSERT(temp);
-
   if (!temp) {
     return 0;
   }
@@ -3778,45 +3776,75 @@ nk_buffer_alloc(struct nk_buffer *b, enum nk_buffer_allocation_type type, nk_siz
     return 0;
   }
 
+  const nk_size max_size = (nk_size)-1;
+  if (size > max_size - b->needed) {
+    b->needed = max_size;
+    return 0;
+  }
   b->needed += size;
 
-  /* calculate total size with needed alignment + size */
-  if (type == NK_BUFFER_FRONT) {
-    unaligned = nk_ptr_add(void, b->memory.ptr, b->allocated);
-  } else {
-    unaligned = nk_ptr_add(void, b->memory.ptr, b->size - size);
+  if (!b->memory.ptr || b->allocated > b->size || b->size > b->memory.size) {
+    return 0;
   }
 
-  memory = nk_buffer_align(unaligned, align, &alignment, type);
+  alignment = 0;
+  memory = 0;
+  full = size > b->size - b->allocated;
+  if (!full) {
+    if (type == NK_BUFFER_FRONT) {
+      unaligned = nk_ptr_add(void, b->memory.ptr, b->allocated);
+    } else {
+      unaligned = nk_ptr_add(void, b->memory.ptr, b->size - size);
+    }
 
-  /* check if buffer has enough memory*/
-  if (type == NK_BUFFER_FRONT) {
-    full = ((b->allocated + size + alignment) > b->size);
-  } else {
-    full = ((b->size - NK_MIN(b->size, (size + alignment))) <= b->allocated);
+    memory = nk_buffer_align(unaligned, align, &alignment, type);
+    full = type == NK_BUFFER_FRONT
+         ? alignment > b->size - b->allocated - size
+         : alignment >= b->size - b->allocated - size;
   }
 
   if (full) {
-    nk_size capacity;
+    nk_size capacity, required;
+    nk_size back_size = b->memory.size - b->size;
+    nk_size padding = align ? align - 1 : 0;
+    void *temp;
 
     if (b->type != NK_BUFFER_DYNAMIC) {
       return 0;
     }
 
     NK_ASSERT(b->pool.alloc && b->pool.free);
-
-    if (b->type != NK_BUFFER_DYNAMIC || !b->pool.alloc || !b->pool.free) {
+    if (!b->pool.alloc || !b->pool.free) {
       return 0;
     }
 
-    /* buffer is full so allocate bigger buffer if dynamic */
-    capacity      = (nk_size)((float)b->memory.size * b->grow_factor);
-    capacity      = NK_MAX(capacity, nk_round_up_pow2((nk_uint)(b->allocated + size)));
-    b->memory.ptr = nk_buffer_realloc(b, capacity, &b->memory.size);
-
-    if (!b->memory.ptr) {
+    if (type != NK_BUFFER_FRONT) {
+      if (padding == max_size) {
+        return 0;
+      }
+      ++padding;
+    }
+    required = b->allocated + back_size; /* <= memory.size */
+    if (size > max_size - required || padding > max_size - required - size) {
       return 0;
     }
+    required += size + padding;
+
+    {
+      double grown = (double)b->memory.size * (double)b->grow_factor;
+      capacity = grown >= (double)max_size ? max_size
+               : grown > 0.0 ? (nk_size)grown : 0;
+    }
+    capacity = NK_MAX(capacity, required);
+
+    temp = nk_buffer_realloc(b, capacity, &b->memory.size);
+    if (!temp && capacity != required) {
+      temp = nk_buffer_realloc(b, required, &b->memory.size);
+    }
+    if (!temp) {
+      return 0;
+    }
+    b->memory.ptr = temp;
 
     /* align newly allocated pointer */
     if (type == NK_BUFFER_FRONT) {
@@ -3834,7 +3862,7 @@ nk_buffer_alloc(struct nk_buffer *b, enum nk_buffer_allocation_type type, nk_siz
     b->size -= (size + alignment);
   }
 
-  b->needed += alignment;
+  b->needed = alignment > max_size - b->needed ? max_size : b->needed + alignment;
   b->calls++;
   return memory;
 }

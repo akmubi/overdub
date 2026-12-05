@@ -57,12 +57,88 @@ struct nk_d3d12_frame_s {
   uint64_t                    fence_value;
 };
 
+#define NK_D3D12_SNAPSHOT_COUNT (3)
+
+/* Initial element counts; the existing CONFIG_*_MAX_* values are hard limits. */
+#define NK_D3D12_INITIAL_VERTICES  (32 * KB)
+#define NK_D3D12_INITIAL_INDICES   (64 * KB)
+#define NK_D3D12_INITIAL_DRAW_CMDS (128)
+#define NK_D3D12_GEOM_COMMIT_SIZE  (64 * KB)
+
+typedef struct nk_d3d12_geom_storage_s {
+  arena_t     arena;
+  void       *memory;
+  uint64_t    capacity; /* bytes */
+  uint64_t    limit;    /* bytes */
+  const char *name;
+  int         slot;
+  bool        failed;
+} nk_d3d12_geom_storage_t;
+
+typedef struct nk_d3d12_snapshot_storage_s {
+  nk_d3d12_geom_storage_t vertices;
+  nk_d3d12_geom_storage_t indices;
+  nk_d3d12_geom_storage_t commands;
+} nk_d3d12_snapshot_storage_t;
+
+typedef struct nk_d3d12_geom_nk_allocator_s {
+  nk_d3d12_geom_storage_t *storage;
+  struct nk_buffer        *buffer;
+} nk_d3d12_geom_nk_allocator_t;
+
+typedef enum nk_d3d12_snapshot_state_e {
+  NK_D3D12_SNAPSHOT_FREE = 0,
+  NK_D3D12_SNAPSHOT_WRITING,
+  NK_D3D12_SNAPSHOT_READY,
+  NK_D3D12_SNAPSHOT_READING,
+} nk_d3d12_snapshot_state_t;
+
+typedef struct nk_d3d12_geom_buffer_stats_s {
+  uint64_t used;
+  uint64_t peak_used;
+  uint64_t needed;
+  uint64_t peak_needed;
+  uint64_t capacity;
+} nk_d3d12_geom_buffer_stats_t;
+
+typedef struct nk_d3d12_geom_stats_s {
+  uint64_t attempts;
+  uint64_t published;
+  uint64_t rejected;
+
+  uint64_t invalid_param;
+  uint64_t command_buffer_full;
+  uint64_t vertex_buffer_full;
+  uint64_t index_buffer_full;
+  uint64_t draw_command_overflow;
+  uint64_t invalid_geometry;
+  uint64_t allocation_failures;
+
+  uint64_t vertices;
+  uint64_t indices;
+  uint64_t commands;
+  uint64_t command_capacity; /* elements in the last attempted slot */
+
+  uint64_t peak_vertices;
+  uint64_t peak_indices;
+  uint64_t peak_commands;
+
+  nk_d3d12_geom_buffer_stats_t vertex_buffer;
+  nk_d3d12_geom_buffer_stats_t index_buffer;
+  nk_d3d12_geom_buffer_stats_t command_buffer;
+
+  uint64_t last_report_ms;
+  uint64_t last_report_rejected;
+  uint64_t no_free_snapshot;
+} nk_d3d12_geom_stats_t;
+
 struct nk_d3d12_state {
   arena_t     arena;
   allocator_t backing;
   bool        init_failed;
   bool        context_inited;
   bool        gpu_work_pending;
+  bool        render_failed;
 
   void *cmd_buf;
   void *nk_mem;
@@ -94,6 +170,8 @@ struct nk_d3d12_state {
   ID3D12Resource *ib_upload[CONFIG_NK_D3D12_MAX_BACK_BUFFERS];
   void           *vb_mapped[CONFIG_NK_D3D12_MAX_BACK_BUFFERS];
   void           *ib_mapped[CONFIG_NK_D3D12_MAX_BACK_BUFFERS];
+  uint64_t        vb_capacity[CONFIG_NK_D3D12_MAX_BACK_BUFFERS];
+  uint64_t        ib_capacity[CONFIG_NK_D3D12_MAX_BACK_BUFFERS];
 
   /* constant buffer (projection matrix) - one per back buffer */
   ID3D12Resource *cb_upload[CONFIG_NK_D3D12_MAX_BACK_BUFFERS];
@@ -129,20 +207,182 @@ struct nk_d3d12_state {
   struct nk_kb_text_backend   kb_backend;
   struct nk_text_backend      text_backend;
 
-  /* double-buffered snapshots */
-  nk_d3d12_snapshot_t snap[2];
-  volatile LONG       snap_read_idx;  // render thread reads this
-  int                 snap_write_idx; // game thread's private write slot
+  /* snapshot ownership */
+  SRWLOCK                     snap_lock;
+  nk_d3d12_snapshot_t         snap[NK_D3D12_SNAPSHOT_COUNT];
+  nk_d3d12_snapshot_storage_t snap_storage[NK_D3D12_SNAPSHOT_COUNT];
+  nk_d3d12_snapshot_state_t   snap_states[NK_D3D12_SNAPSHOT_COUNT];
+  int                         snap_latest_idx;
 
   struct nk_draw_null_texture null_tex;
 
   unsigned int width;
   unsigned int height;
   bool         inited;
+
+  nk_d3d12_geom_stats_t geom_stats;
 };
 
 static struct nk_d3d12_state *g_nk           = NULL;
 static SRWLOCK                g_nk_font_lock = SRWLOCK_INIT;
+
+static bool
+nk_d3d12_geom_storage_init(nk_d3d12_geom_storage_t *storage, int slot, const char *name, uint64_t initial, uint64_t limit)
+{
+  if (!limit || !initial || limit > UINT32_MAX || limit > UINT64_MAX - NK_D3D12_GEOM_COMMIT_SIZE) {
+    return false;
+  }
+
+  initial = initial > limit ? limit : initial;
+  storage->slot  = slot;
+  storage->name  = name;
+  storage->limit = limit;
+
+  storage->arena = arena_new_dynamic(limit + NK_D3D12_GEOM_COMMIT_SIZE, NK_D3D12_GEOM_COMMIT_SIZE);
+  if (!storage->arena.backing) {
+    return false;
+  }
+
+  storage->memory = allocator_alloc(arena_allocator(&storage->arena), initial, 16);
+  if (!storage->memory) {
+    return false;
+  }
+
+  storage->capacity = initial;
+  return true;
+}
+
+static bool
+nk_d3d12_geom_storage_grow(nk_d3d12_geom_storage_t *storage, uint64_t size)
+{
+  if (!storage->memory || size > storage->limit) {
+    return false;
+  }
+
+  if (size <= storage->capacity) {
+    return true;
+  }
+
+  uint64_t old_capacity  = storage->capacity;
+  uint64_t old_committed = storage->arena.committed;
+  void *memory = allocator_resize(arena_allocator(&storage->arena), storage->memory, old_capacity, size, 16);
+  if (!memory) {
+    return false;
+  }
+
+  ASSERT(memory == storage->memory);
+  if (memory != storage->memory) {
+    return false;
+  }
+
+  storage->capacity = size;
+  if (storage->arena.committed != old_committed) {
+    LOG_DEBUG("CPU geometry[%d] %s: grew %llu -> %llu bytes (committed=%llu)",
+              storage->slot, storage->name, old_capacity, size, storage->arena.committed);
+  }
+  return true;
+}
+
+static void
+nk_d3d12_geom_set_growth_factor(nk_d3d12_geom_nk_allocator_t *adapter)
+{
+  const nk_d3d12_geom_storage_t *storage = adapter->storage;
+  if (storage->capacity <= storage->limit / 2) {
+    adapter->buffer->grow_factor = 2.0f;
+  } else {
+    uint64_t ratio = (storage->limit * 65536) / storage->capacity;
+    adapter->buffer->grow_factor = (float)ratio / 65536.0f;
+  }
+}
+
+static void *
+nk_d3d12_geom_nk_alloc(nk_handle handle, void *old, nk_size size)
+{
+  nk_d3d12_geom_nk_allocator_t *adapter = (nk_d3d12_geom_nk_allocator_t *)handle.ptr;
+  nk_d3d12_geom_storage_t      *storage = adapter->storage;
+
+  if (old != storage->memory || size < storage->capacity || !nk_d3d12_geom_storage_grow(storage, (uint64_t)size)) {
+    storage->failed = true;
+    return NULL;
+  }
+
+  nk_d3d12_geom_set_growth_factor(adapter);
+  return storage->memory;
+}
+
+static void
+nk_d3d12_geom_nk_free(nk_handle handle, void *memory)
+{
+  (void)handle;
+  (void)memory;
+}
+
+static void
+nk_d3d12_geom_buffer_init(struct nk_buffer *buffer, nk_d3d12_geom_storage_t *storage, nk_d3d12_geom_nk_allocator_t *adapter)
+{
+  storage->failed  = false;
+  adapter->storage = storage;
+  adapter->buffer  = buffer;
+
+  nk_buffer_init_fixed(buffer, storage->memory, (nk_size)storage->capacity);
+  buffer->type              = NK_BUFFER_DYNAMIC;
+  buffer->pool.userdata.ptr = adapter;
+  buffer->pool.alloc        = nk_d3d12_geom_nk_alloc;
+  buffer->pool.free         = nk_d3d12_geom_nk_free;
+  nk_d3d12_geom_set_growth_factor(adapter);
+}
+
+static uint64_t
+nk_d3d12_geom_committed(void)
+{
+  uint64_t committed = 0;
+  for (int i = 0; i < NK_D3D12_SNAPSHOT_COUNT; ++i) {
+    const nk_d3d12_snapshot_storage_t *storage = &g_nk->snap_storage[i];
+    committed += storage->vertices.arena.committed;
+    committed += storage->indices.arena.committed;
+    committed += storage->commands.arena.committed;
+  }
+  return committed;
+}
+
+static bool
+nk_d3d12_geom_init(void)
+{
+  for (int i = 0; i < NK_D3D12_SNAPSHOT_COUNT; ++i) {
+    nk_d3d12_snapshot_t         *snap     = &g_nk->snap[i];
+    nk_d3d12_snapshot_storage_t *storage = &g_nk->snap_storage[i];
+
+    if (!nk_d3d12_geom_storage_init(&storage->vertices, i, "vertices",      NK_D3D12_INITIAL_VERTICES   * sizeof(nk_d3d12_vertex_t),  CONFIG_NK_D3D12_MAX_VERTICES  * sizeof(nk_d3d12_vertex_t)) ||
+        !nk_d3d12_geom_storage_init(&storage->indices,  i, "indices",       NK_D3D12_INITIAL_INDICES   * sizeof(nk_draw_index),       CONFIG_NK_D3D12_MAX_INDICES   * sizeof(nk_draw_index))     ||
+        !nk_d3d12_geom_storage_init(&storage->commands, i, "draw commands", NK_D3D12_INITIAL_DRAW_CMDS * sizeof(nk_d3d12_draw_cmd_t), CONFIG_NK_D3D12_MAX_DRAW_CMDS * sizeof(nk_d3d12_draw_cmd_t))) {
+      LOG_ERROR("Failed to initialize CPU geometry for snapshot %d", i);
+      return false;
+    }
+
+    snap->vertices = (nk_d3d12_vertex_t *)storage->vertices.memory;
+    snap->indices  = (nk_draw_index *)storage->indices.memory;
+    snap->commands = (nk_d3d12_draw_cmd_t *)storage->commands.memory;
+  }
+
+  const nk_d3d12_snapshot_storage_t *storage = &g_nk->snap_storage[0];
+  LOG_DEBUG("CPU geometry: vertex=%llu, index=%llu, commands=%llu initial bytes per snapshot",
+            storage->vertices.capacity, storage->indices.capacity, storage->commands.capacity);
+  LOG_DEBUG("CPU geometry: %d snapshots, %.2f MiB committed, %.2f MiB conversion command buffer",
+            NK_D3D12_SNAPSHOT_COUNT, (double)nk_d3d12_geom_committed() / (double)MB,
+            (double)CONFIG_NK_CMD_BUF_SIZE / (double)MB);
+  return true;
+}
+
+static void
+nk_d3d12_geom_destroy(void)
+{
+  for (int i = 0; i < NK_D3D12_SNAPSHOT_COUNT; ++i) {
+    nk_d3d12_snapshot_storage_t *storage = &g_nk->snap_storage[i];
+    arena_destroy(&storage->vertices.arena);
+    arena_destroy(&storage->indices.arena);
+    arena_destroy(&storage->commands.arena);
+  }
+}
 
 static void
 nk_d3d12_kb_allocator(void *data, kbts_allocator_op *op)
@@ -203,6 +443,97 @@ nk_d3d12_wait_idle(void)
   }
 
   return nk_d3d12_wait_for_fence(value);
+}
+
+static int
+nk_d3d12_snapshot_begin_write(void)
+{
+  int idx = -1;
+  AcquireSRWLockExclusive(&g_nk->snap_lock);
+  {
+    for (int i = 0; i < NK_D3D12_SNAPSHOT_COUNT; ++i) {
+      if (g_nk->snap_states[i] == NK_D3D12_SNAPSHOT_FREE) {
+        g_nk->snap_states[i] = NK_D3D12_SNAPSHOT_WRITING;
+        idx = i;
+        break;
+      }
+    }
+  }
+  ReleaseSRWLockExclusive(&g_nk->snap_lock);
+  return idx;
+}
+
+static void
+nk_d3d12_snapshot_publish(int idx)
+{
+  AcquireSRWLockExclusive(&g_nk->snap_lock);
+  {
+    ASSERT(idx >= 0 && idx < NK_D3D12_SNAPSHOT_COUNT);
+    ASSERT(g_nk->snap_states[idx] == NK_D3D12_SNAPSHOT_WRITING);
+
+    int prev_idx = g_nk->snap_latest_idx;
+    if (prev_idx >= 0) {
+      nk_d3d12_snapshot_state_t prev_state = g_nk->snap_states[prev_idx];
+
+      ASSERT(prev_state == NK_D3D12_SNAPSHOT_READY || prev_state == NK_D3D12_SNAPSHOT_READING);
+
+      /* reclaim the previous snapshot only if the consumer does not currently own it */
+      if (prev_state == NK_D3D12_SNAPSHOT_READY) {
+        g_nk->snap_states[prev_idx] = NK_D3D12_SNAPSHOT_FREE;
+      }
+    }
+
+    g_nk->snap_states[idx] = NK_D3D12_SNAPSHOT_READY;
+    g_nk->snap_latest_idx = idx;
+  }
+  ReleaseSRWLockExclusive(&g_nk->snap_lock);
+}
+
+static void
+nk_d3d12_snapshot_cancel_write(int idx)
+{
+  AcquireSRWLockExclusive(&g_nk->snap_lock);
+  {
+    ASSERT(idx >= 0 && idx < NK_D3D12_SNAPSHOT_COUNT);
+    ASSERT(g_nk->snap_states[idx] == NK_D3D12_SNAPSHOT_WRITING);
+
+    g_nk->snap_states[idx] = NK_D3D12_SNAPSHOT_FREE;
+  }
+  ReleaseSRWLockExclusive(&g_nk->snap_lock);
+}
+
+static int
+nk_d3d12_snapshot_begin_read(void)
+{
+  int idx = -1;
+  AcquireSRWLockExclusive(&g_nk->snap_lock);
+  {
+    int latest_idx = g_nk->snap_latest_idx;
+    if (latest_idx >= 0 && g_nk->snap_states[latest_idx] == NK_D3D12_SNAPSHOT_READY) {
+      g_nk->snap_states[latest_idx] = NK_D3D12_SNAPSHOT_READING;
+      idx = latest_idx;
+    }
+  }
+  ReleaseSRWLockExclusive(&g_nk->snap_lock);
+  return idx;
+}
+
+static void
+nk_d3d12_snapshot_end_read(int idx)
+{
+  AcquireSRWLockExclusive(&g_nk->snap_lock);
+  {
+    ASSERT(idx >= 0 && idx < NK_D3D12_SNAPSHOT_COUNT);
+    ASSERT(g_nk->snap_states[idx] == NK_D3D12_SNAPSHOT_READING);
+
+    /* keep the latest complete snapshot available for subsequent Present calls */
+    if (idx == g_nk->snap_latest_idx) {
+      g_nk->snap_states[idx] = NK_D3D12_SNAPSHOT_READY;
+    } else {
+      g_nk->snap_states[idx] = NK_D3D12_SNAPSHOT_FREE;
+    }
+  }
+  ReleaseSRWLockExclusive(&g_nk->snap_lock);
 }
 
 static HRESULT
@@ -274,6 +605,88 @@ nk_d3d12_release_upload_buffer(ID3D12Resource **resource, void **mapped)
   if (mapped) {
     *mapped = NULL;
   }
+}
+
+static uint64_t
+nk_d3d12_upload_capacity(uint64_t current, uint64_t required, uint64_t limit)
+{
+  if (!required || required > limit || current > limit) {
+    return 0;
+  }
+
+  uint64_t capacity = current ? current : required;
+  while (capacity < required) {
+    capacity = capacity > limit / 2 ? limit : capacity * 2;
+  }
+  return capacity;
+}
+
+static bool
+nk_d3d12_ensure_geometry_upload(UINT idx, uint64_t vb_required, uint64_t ib_required)
+{
+  const uint64_t vb_limit = CONFIG_NK_D3D12_MAX_VERTICES * sizeof(nk_d3d12_vertex_t);
+  const uint64_t ib_limit = CONFIG_NK_D3D12_MAX_INDICES * sizeof(nk_draw_index);
+
+  uint64_t vb_old = g_nk->vb_capacity[idx];
+  uint64_t ib_old = g_nk->ib_capacity[idx];
+  uint64_t vb_new = nk_d3d12_upload_capacity(vb_old, vb_required, vb_limit);
+  uint64_t ib_new = nk_d3d12_upload_capacity(ib_old, ib_required, ib_limit);
+
+  if (!vb_new || !ib_new || vb_required > UINT_MAX || ib_required > UINT_MAX) {
+    LOG_WARN_LIMITED(8, "GPU geometry[%u]: invalid upload size", idx);
+    return false;
+  }
+
+  if (vb_new == vb_old && ib_new == ib_old) {
+    return true;
+  }
+
+  ID3D12Resource *vb = NULL, *ib = NULL;
+  void *vb_memory = NULL, *ib_memory = NULL;
+  HRESULT hr = S_OK;
+
+  if (vb_new != vb_old) {
+    hr = nk_d3d12_create_upload_buffer(&vb, &vb_memory, vb_new);
+    if (FAILED(hr)) {
+      goto fail;
+    }
+  }
+
+  if (ib_new != ib_old) {
+    hr = nk_d3d12_create_upload_buffer(&ib, &ib_memory, ib_new);
+    if (FAILED(hr)) {
+      goto fail;
+    }
+  }
+
+  if (vb) {
+    nk_d3d12_release_upload_buffer(&g_nk->vb_upload[idx], &g_nk->vb_mapped[idx]);
+    g_nk->vb_upload[idx] = vb;
+    g_nk->vb_mapped[idx] = vb_memory;
+    g_nk->vb_capacity[idx] = vb_new;
+  }
+
+  if (ib) {
+    nk_d3d12_release_upload_buffer(&g_nk->ib_upload[idx], &g_nk->ib_mapped[idx]);
+    g_nk->ib_upload[idx] = ib;
+    g_nk->ib_mapped[idx] = ib_memory;
+    g_nk->ib_capacity[idx] = ib_new;
+  }
+
+  uint64_t total = 0;
+  for (UINT i = 0; i < CONFIG_NK_D3D12_MAX_BACK_BUFFERS; ++i) {
+    total += g_nk->vb_capacity[i] + g_nk->ib_capacity[i];
+  }
+
+  LOG_DEBUG("GPU geometry[%u]: vertex=%llu -> %llu, index=%llu -> %llu bytes; total=%.2f MiB",
+            idx, vb_old, vb_new, ib_old, ib_new, (double)total / (double)MB);
+  return true;
+
+fail:
+  nk_d3d12_release_upload_buffer(&vb, &vb_memory);
+  nk_d3d12_release_upload_buffer(&ib, &ib_memory);
+  LOG_WARN_LIMITED(8, "GPU geometry[%u]: upload growth failed: 0x%08lX", idx, hr);
+  return false;
 }
 
 static bool
@@ -631,6 +1044,9 @@ nk_d3d12_preinit(allocator_t perm)
   g_nk = ALLOCATOR_ALLOC_ZERO(perm, struct nk_d3d12_state);
   MASSERT(g_nk != NULL, "failed to allocate renderer state");
 
+  InitializeSRWLock(&g_nk->snap_lock);
+  g_nk->snap_latest_idx = -1;
+
   g_nk->arena = arena_new_dynamic(1 * GB, 64 * KB);
   MASSERT(g_nk->arena.backing != NULL, "failed to create renderer arena");
 
@@ -646,25 +1062,6 @@ nk_d3d12_preinit(allocator_t perm)
 
   g_nk->kb_context_mem = allocator_alloc(g_nk->backing, CONFIG_NK_KB_CONTEXT_SIZE, 16);
   MASSERT(g_nk->kb_context_mem != NULL, "kb_text_shape context: failed to allocate %llu bytes", CONFIG_NK_KB_CONTEXT_SIZE);
-
-  for (int i = 0; i < 2; ++i) {
-    nk_d3d12_snapshot_t *s = &g_nk->snap[i];
-
-    s->vertices = ALLOCATOR_ALLOC_ARRAY(g_nk->backing, nk_d3d12_vertex_t, CONFIG_NK_D3D12_MAX_VERTICES);
-    MASSERT(s->vertices != NULL, "vertices[%d]: failed to allocate %llu bytes", i, CONFIG_NK_D3D12_MAX_VERTICES * sizeof(nk_d3d12_vertex_t));
-
-    s->indices = ALLOCATOR_ALLOC_ARRAY(g_nk->backing, nk_draw_index, CONFIG_NK_D3D12_MAX_INDICES);
-    MASSERT(s->indices != NULL, "indices[%d]: failed to allocate %llu bytes", i, CONFIG_NK_D3D12_MAX_INDICES * sizeof(nk_draw_index));
-
-    s->commands = ALLOCATOR_ALLOC_ARRAY(g_nk->backing, nk_d3d12_draw_cmd_t, CONFIG_NK_D3D12_MAX_DRAW_CMDS);
-    MASSERT(s->commands != NULL, "commands[%d]: failed to allocate %llu bytes", i, CONFIG_NK_D3D12_MAX_DRAW_CMDS * sizeof(nk_d3d12_draw_cmd_t));
-
-    s->vertex_count  = 0;
-    s->index_count   = 0;
-    s->command_count = 0;
-    s->viewport_w    = 0;
-    s->viewport_h    = 0;
-  }
 }
 
 static bool
@@ -694,6 +1091,10 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
   }
 
   if (!g_nk->cmd_queue) {
+    return false;
+  }
+
+  if (!nk_d3d12_geom_init()) {
     return false;
   }
 
@@ -795,8 +1196,8 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
   }
 
   /* upload buffers (VB + IB + CB per back buffer) */
-  uint64_t vb_size = CONFIG_NK_D3D12_MAX_VERTICES * sizeof(nk_d3d12_vertex_t);
-  uint64_t ib_size = CONFIG_NK_D3D12_MAX_INDICES * sizeof(nk_draw_index);
+  uint64_t vb_size = MIN_VAL(NK_D3D12_INITIAL_VERTICES, CONFIG_NK_D3D12_MAX_VERTICES) * sizeof(nk_d3d12_vertex_t);
+  uint64_t ib_size = MIN_VAL(NK_D3D12_INITIAL_INDICES, CONFIG_NK_D3D12_MAX_INDICES)   * sizeof(nk_draw_index);
   uint64_t cb_size = ALIGN_UP(sizeof(float) * 16, 256); // D3D12 CBV alignment = 256
 
   for (UINT i = 0; i < g_nk->num_back_buffers; ++i) {
@@ -812,12 +1213,21 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
       return false;
     }
 
+    g_nk->vb_capacity[i] = vb_size;
+    g_nk->ib_capacity[i] = ib_size;
+
     hr = nk_d3d12_create_upload_buffer(&g_nk->cb_upload[i], &g_nk->cb_mapped[i], cb_size);
     if (FAILED(hr)) {
       LOG_ERROR("%d: nk_d3d12_create_upload_buffer[c%d]: 0x%08lX", __LINE__, i, hr);
       return false;
     }
   }
+
+  LOG_DEBUG("GPU geometry: %u back buffers, vertex=%llu, index=%llu bytes per back buffer",
+            g_nk->num_back_buffers, vb_size, ib_size);
+
+  LOG_DEBUG("GPU geometry: %.2f MiB total upload buffer capacity",
+            (double)((vb_size + ib_size) * g_nk->num_back_buffers) / (double)MB);
 
   /* root signature + PSO */
   if (!nk_d3d12_create_root_sig()) {
@@ -959,10 +1369,6 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
 
   ui_manager_init(&globals.ui_manager, &g_nk->nk_ctx, g_nk->font_faces[0], g_nk->width, g_nk->height);
 
-  /* snapshots */
-  g_nk->snap_read_idx  = -1; // no snapshot available yet
-  g_nk->snap_write_idx = 0;
-
   g_nk->inited = true;
   return true;
 }
@@ -1033,11 +1439,10 @@ nk_d3d12_cleanup(void)
     UnmapViewOfFile(g_nk->mapped_fonts[i]);
   }
 
-  uint64_t committed = g_nk->arena.committed;
+  uint64_t committed = g_nk->arena.committed + nk_d3d12_geom_committed();
 
-  /* Releases all CPU-side renderer allocations:
-   * snapshots, fonts, glyph atlas, Nuklear state,
-   * shaping context, temporary buffers, etc. */
+  /* Geometry arenas are independent of the renderer's main arena. */
+  nk_d3d12_geom_destroy();
   arena_destroy(&g_nk->arena);
 
   /* The descriptor itself belongs to globals.perm.
@@ -1045,8 +1450,8 @@ nk_d3d12_cleanup(void)
   mem_zero(g_nk, sizeof(*g_nk));
 
   /* renderer cannot be used again without preinitializing its CPU memory */
-  g_nk->init_failed   = true;
-  g_nk->snap_read_idx = -1;
+  g_nk->init_failed     = true;
+  g_nk->snap_latest_idx = -1;
 
   LOG_DEBUG("D3D12 cleanup: released %.2f MiB of committed CPU memory", (double)committed / (double)MB);
   return true;
@@ -1074,7 +1479,8 @@ nk_d3d12_init(IDXGISwapChain *swap)
   LOG_DEBUG("D3D12 renderer initialization started");
 
   if (nk_d3d12_init_impl(swap)) {
-    LOG_DEBUG("D3D12 renderer initialized: %.2f MiB CPU memory", (double)g_nk->arena.committed / (double)MB);
+    LOG_DEBUG("D3D12 renderer initialized: %.2f MiB CPU memory",
+              (double)(g_nk->arena.committed + nk_d3d12_geom_committed()) / (double)MB);
     return true;
   }
 
@@ -1090,28 +1496,164 @@ nk_d3d12_init(IDXGISwapChain *swap)
   return false;
 }
 
+static void
+nk_d3d12_geom_sample_buffer(nk_d3d12_geom_buffer_stats_t *stats, const struct nk_buffer *buffer)
+{
+  uint64_t used = (uint64_t)buffer->allocated + (uint64_t)(buffer->memory.size - buffer->size);
+
+  stats->used     = used;
+  stats->needed   = (uint64_t)buffer->needed;
+  stats->capacity = (uint64_t)buffer->memory.size;
+
+  if (stats->used > stats->peak_used) {
+    stats->peak_used = stats->used;
+  }
+
+  if (stats->needed > stats->peak_needed) {
+    stats->peak_needed = stats->needed;
+  }
+}
+
+static void
+nk_d3d12_geom_sample_counts(nk_d3d12_geom_stats_t *stats, uint64_t vertices, uint64_t indices, uint64_t commands)
+{
+  stats->vertices = vertices;
+  stats->indices  = indices;
+  stats->commands = commands;
+
+  if (vertices > stats->peak_vertices) {
+    stats->peak_vertices = vertices;
+  }
+
+  if (indices > stats->peak_indices) {
+    stats->peak_indices = indices;
+  }
+
+  if (commands > stats->peak_commands) {
+    stats->peak_commands = commands;
+  }
+}
+
+static void
+nk_d3d12_geom_sample_result(nk_d3d12_geom_stats_t *stats, nk_flags result)
+{
+  if (result & NK_CONVERT_INVALID_PARAM) {
+    stats->invalid_param += 1;
+  }
+
+  if (result & NK_CONVERT_COMMAND_BUFFER_FULL) {
+    stats->command_buffer_full += 1;
+  }
+
+  if (result & NK_CONVERT_VERTEX_BUFFER_FULL) {
+    stats->vertex_buffer_full += 1;
+  }
+
+  if (result & NK_CONVERT_ELEMENT_BUFFER_FULL) {
+    stats->index_buffer_full += 1;
+  }
+}
+
+static void
+nk_d3d12_geom_log_buffer(const char *name, const nk_d3d12_geom_buffer_stats_t *stats, uint64_t capacity)
+{
+  LOG_DEBUG("Geometry %s: used=%llu, peak=%llu, capacity=%llu, needed=%llu, peak_needed=%llu bytes",
+            name, stats->used, stats->peak_used, capacity, stats->needed, stats->peak_needed);
+}
+
+static void
+nk_d3d12_geom_report(nk_d3d12_geom_stats_t *stats)
+{
+  const uint64_t now = GetTickCount64();
+
+  const bool new_rejection = stats->rejected != stats->last_report_rejected;
+
+  /* Report regular statistics every 10 seconds. Report new failures at most once per second.  */
+  const uint64_t interval = new_rejection ? 1000 : 10000;
+
+  if (stats->attempts != 1 && now - stats->last_report_ms < interval) {
+    return;
+  }
+
+  stats->last_report_ms       = now;
+  stats->last_report_rejected = stats->rejected;
+
+  LOG_DEBUG("Geometry: attempts=%llu, published=%llu, rejected=%llu",
+            stats->attempts, stats->published, stats->rejected);
+
+  LOG_DEBUG("Geometry current: vertices=%llu, indices=%llu, draw_commands=%llu",
+            stats->vertices, stats->indices, stats->commands);
+
+  LOG_DEBUG("Geometry peak (hard limits): vertices=%llu/%llu, indices=%llu/%llu, draw_commands=%llu/%llu",
+            stats->peak_vertices, (uint64_t)CONFIG_NK_D3D12_MAX_VERTICES,
+            stats->peak_indices,  (uint64_t)CONFIG_NK_D3D12_MAX_INDICES,
+            stats->peak_commands, (uint64_t)CONFIG_NK_D3D12_MAX_DRAW_CMDS);
+
+  nk_d3d12_geom_log_buffer("vertices",            &stats->vertex_buffer,  stats->vertex_buffer.capacity);
+  nk_d3d12_geom_log_buffer("indices",             &stats->index_buffer,   stats->index_buffer.capacity);
+  nk_d3d12_geom_log_buffer("conversion commands", &stats->command_buffer, (uint64_t)CONFIG_NK_CMD_BUF_SIZE);
+
+  LOG_DEBUG("CPU geometry: %.2f MiB committed across all snapshots; draw command capacity=%llu elements",
+            (double)nk_d3d12_geom_committed() / (double)MB, stats->command_capacity);
+
+  if (new_rejection) {
+    LOG_WARN("Geometry failures: invalid_param=%llu, command_buffer_full=%llu, vertex_buffer_full=%llu, "
+             "index_buffer_full=%llu, draw_command_overflow=%llu, "
+             "invalid_geometry=%llu, allocation_failures=%llu, no_free_snapshot=%llu",
+             stats->invalid_param,
+             stats->command_buffer_full,
+             stats->vertex_buffer_full,
+             stats->index_buffer_full,
+             stats->draw_command_overflow,
+             stats->invalid_geometry,
+             stats->allocation_failures,
+             stats->no_free_snapshot);
+  }
+}
+
 void
 nk_d3d12_commit(struct nk_context *ctx)
 {
-  nk_d3d12_snapshot_t *snap = &g_nk->snap[g_nk->snap_write_idx];
-  snap->vertex_count        = 0;
-  snap->index_count         = 0;
-  snap->command_count       = 0;
-  snap->viewport_w          = g_nk->width;
-  snap->viewport_h          = g_nk->height;
+  nk_d3d12_geom_stats_t *stats = &g_nk->geom_stats;
 
-  /* configure nk_convert to output into our vertex layout */
-  static const struct nk_draw_vertex_layout_element vertex_layout[] = {
-    {NK_VERTEX_POSITION, NK_FORMAT_FLOAT, offsetof(nk_d3d12_vertex_t, pos)},
-    {NK_VERTEX_TEXCOORD, NK_FORMAT_FLOAT, offsetof(nk_d3d12_vertex_t, uv)},
-    {NK_VERTEX_COLOR, NK_FORMAT_R8G8B8A8, offsetof(nk_d3d12_vertex_t, col)},
-    {NK_VERTEX_LAYOUT_END},
-  };
+  PROF_SCOPE_BEGIN("nk_d3d12.commit", commit);
 
-  if (!snap->vertices || !snap->indices || !snap->commands) {
+  stats->attempts += 1;
+
+  int write_idx = nk_d3d12_snapshot_begin_write();
+
+  if (write_idx < 0) {
+    stats->no_free_snapshot += 1;
+    stats->rejected         += 1;
+
+    nk_clear(ctx);
+    nk_d3d12_geom_report(stats);
+
+    PROF_SCOPE_END(commit);
     return;
   }
-  PROF_SCOPE_BEGIN("nk_d3d12.commit", commit);
+
+  nk_d3d12_snapshot_t *snap = &g_nk->snap[write_idx];
+  nk_d3d12_snapshot_storage_t *storage = &g_nk->snap_storage[write_idx];
+  stats->command_capacity = storage->commands.capacity / sizeof(nk_d3d12_draw_cmd_t);
+
+  snap->vertex_count  = 0;
+  snap->index_count   = 0;
+  snap->command_count = 0;
+  snap->viewport_w    = g_nk->width;
+  snap->viewport_h    = g_nk->height;
+
+  if (!snap->vertices || !snap->indices || !snap->commands) {
+    stats->invalid_geometry += 1;
+    goto reject;
+  }
+
+  static const struct nk_draw_vertex_layout_element vertex_layout[] = {
+    {NK_VERTEX_POSITION, NK_FORMAT_FLOAT,    offsetof(nk_d3d12_vertex_t, pos)},
+    {NK_VERTEX_TEXCOORD, NK_FORMAT_FLOAT,    offsetof(nk_d3d12_vertex_t, uv) },
+    {NK_VERTEX_COLOR,    NK_FORMAT_R8G8B8A8, offsetof(nk_d3d12_vertex_t, col)},
+    {NK_VERTEX_LAYOUT_END                                                    },
+  };
 
   struct nk_convert_config cfg = {
     .vertex_layout        = vertex_layout,
@@ -1126,87 +1668,154 @@ nk_d3d12_commit(struct nk_context *ctx)
     .tex_null             = g_nk->null_tex,
   };
 
-  /* temporary nk_buffers pointing into our snapshot arrays */
   struct nk_buffer vbuf;
   struct nk_buffer ibuf;
-  nk_buffer_init_fixed(&vbuf, snap->vertices, CONFIG_NK_D3D12_MAX_VERTICES * sizeof(nk_d3d12_vertex_t));
-  nk_buffer_init_fixed(&ibuf, snap->indices, CONFIG_NK_D3D12_MAX_INDICES * sizeof(nk_draw_index));
+  nk_d3d12_geom_nk_allocator_t valloc;
+  nk_d3d12_geom_nk_allocator_t ialloc;
 
-  /* reset the command buffer for re-use */
+  nk_d3d12_geom_buffer_init(&vbuf, &storage->vertices, &valloc);
+  nk_d3d12_geom_buffer_init(&ibuf, &storage->indices, &ialloc);
+
   nk_buffer_clear(&g_nk->nk_cmds);
 
   PROF_SCOPE_BEGIN("nk_convert", convert);
+
   nk_flags convert_result = nk_convert(ctx, &g_nk->nk_cmds, &vbuf, &ibuf, &cfg);
+
   PROF_SCOPE_END(convert);
+
+  nk_d3d12_geom_sample_buffer(&stats->vertex_buffer,  &vbuf);
+  nk_d3d12_geom_sample_buffer(&stats->index_buffer,   &ibuf);
+  nk_d3d12_geom_sample_buffer(&stats->command_buffer, &g_nk->nk_cmds);
+
+  uint64_t vertex_count = vbuf.allocated / sizeof(nk_d3d12_vertex_t);
+  uint64_t index_count  = ibuf.allocated / sizeof(nk_draw_index);
+
+  uint64_t cmd_count  = 0;
+  uint64_t idx_offset = 0;
+
+  nk_d3d12_geom_sample_counts(stats, vertex_count, index_count, 0);
+
   if (convert_result != NK_CONVERT_SUCCESS) {
-    LOG_WARN("%llu: nk_convert failed: 0x%08X", globals.frame_counter, convert_result);
-    nk_clear(ctx);
-    PROF_SCOPE_END(commit);
-    return;
+    nk_d3d12_geom_sample_result(stats, convert_result);
+  }
+
+  /* A failed grow is sticky for this conversion, including temporary
+   * vertex allocations used by anti-aliased geometry. Never publish it. */
+  if (storage->vertices.failed || storage->indices.failed) {
+    stats->allocation_failures += 1;
+    goto reject;
+  }
+
+  if (convert_result != NK_CONVERT_SUCCESS) {
+    goto reject;
   }
 
   nk_d3d12_sync_font_atlas();
 
-  snap->vertex_count = (uint32_t)(vbuf.allocated / sizeof(nk_d3d12_vertex_t));
-  snap->index_count  = (uint32_t)(ibuf.allocated / sizeof(nk_draw_index));
-
-  /* walk the draw commands and flatten them into a snapshot */
-  uint32_t cmd_idx    = 0;
-  uint32_t idx_offset = 0;
-
   const struct nk_draw_command *cmd;
+  nk_draw_foreach(cmd, ctx, &g_nk->nk_cmds)
+  {
+    if (cmd->elem_count) {
+      cmd_count  += 1;
+      idx_offset += cmd->elem_count;
+    }
+  }
+
+  nk_d3d12_geom_sample_counts(stats, vertex_count, index_count, cmd_count);
+
+  if (cmd_count > CONFIG_NK_D3D12_MAX_DRAW_CMDS) {
+    stats->draw_command_overflow += 1;
+    goto reject;
+  }
+
+  /*
+   * Validate the geometry before publishing it.
+   * Every index must belong to a flattened draw command.
+   */
+  if (vbuf.allocated % sizeof(nk_d3d12_vertex_t) != 0 ||
+      ibuf.allocated % sizeof(nk_draw_index) != 0 ||
+      vertex_count > CONFIG_NK_D3D12_MAX_VERTICES ||
+      index_count  > CONFIG_NK_D3D12_MAX_INDICES ||
+      vertex_count > UINT32_MAX ||
+      index_count  > UINT32_MAX ||
+      idx_offset  != index_count ||
+      (index_count != 0 && vertex_count == 0)) {
+    stats->invalid_geometry += 1;
+    goto reject;
+  }
+
+  uint64_t command_bytes = cmd_count * sizeof(nk_d3d12_draw_cmd_t);
+  if (command_bytes > storage->commands.capacity) {
+    uint64_t new_capacity = storage->commands.capacity;
+    while (new_capacity < command_bytes) {
+      new_capacity = new_capacity > storage->commands.limit / 2
+                   ? storage->commands.limit : new_capacity * 2;
+    }
+
+    if (!nk_d3d12_geom_storage_grow(&storage->commands, new_capacity)) {
+      stats->allocation_failures += 1;
+      goto reject;
+    }
+  }
+
+  stats->command_capacity = storage->commands.capacity / sizeof(nk_d3d12_draw_cmd_t);
+
+  cmd_count  = 0;
+  idx_offset = 0;
   nk_draw_foreach(cmd, ctx, &g_nk->nk_cmds)
   {
     if (!cmd->elem_count) {
       continue;
     }
 
-    if (cmd_idx >= CONFIG_NK_D3D12_MAX_DRAW_CMDS) {
-      break;
-    }
-
-    nk_d3d12_draw_cmd_t *dc = &snap->commands[cmd_idx++];
-    dc->elem_count          = cmd->elem_count;
-    dc->idx_offset          = idx_offset;
-    dc->vtx_offset          = 0;
-    dc->clip_x              = cmd->clip_rect.x;
-    dc->clip_y              = cmd->clip_rect.y;
-    dc->clip_w              = cmd->clip_rect.w;
-    dc->clip_h              = cmd->clip_rect.h;
-    dc->has_texture         = true;
-
+    nk_d3d12_draw_cmd_t *dc = &snap->commands[cmd_count++];
+    dc->elem_count  = cmd->elem_count;
+    dc->idx_offset  = (uint32_t)idx_offset;
+    dc->vtx_offset  = 0;
+    dc->clip_x      = cmd->clip_rect.x;
+    dc->clip_y      = cmd->clip_rect.y;
+    dc->clip_w      = cmd->clip_rect.w;
+    dc->clip_h      = cmd->clip_rect.h;
+    dc->has_texture = true;
     idx_offset += cmd->elem_count;
   }
 
-  snap->command_count = cmd_idx;
+  snap->vertex_count  = (uint32_t)vertex_count;
+  snap->index_count   = (uint32_t)index_count;
+  snap->command_count = (uint32_t)cmd_count;
 
   nk_clear(ctx);
 
-  /* publish: atomically make this snapshot the one the render thread reads.
-   * the render thread reads snap_read_idx; we swap our write slot in. */
-  int prev_write = g_nk->snap_write_idx;
-  InterlockedExchange(&g_nk->snap_read_idx, (LONG)prev_write);
+  nk_d3d12_snapshot_publish(write_idx);
 
-  /* next frame we write to the OTHER slot */
-  g_nk->snap_write_idx = 1 - prev_write;
+  stats->published += 1;
+
+  nk_d3d12_geom_report(stats);
+
+  PROF_SCOPE_END(commit);
+  return;
+
+reject:
+  snap->vertex_count  = 0;
+  snap->index_count   = 0;
+  snap->command_count = 0;
+
+  nk_clear(ctx);
+
+  nk_d3d12_snapshot_cancel_write(write_idx);
+
+  stats->rejected += 1;
+
+  nk_d3d12_geom_report(stats);
+
   PROF_SCOPE_END(commit);
 }
 
-void
-nk_d3d12_render(void)
+static void
+nk_d3d12_render_snapshot(const nk_d3d12_snapshot_t *snap)
 {
-  if (!g_nk->inited) {
-    return;
-  }
-
-  /* read the latest snapshot index atomically */
-  LONG read_idx = InterlockedCompareExchange(&g_nk->snap_read_idx, -1, -1);
-  if (read_idx < 0 || read_idx > 1) {
-    return; // no snapshot committed yet
-  }
-
-  nk_d3d12_snapshot_t *snap = &g_nk->snap[read_idx];
-  if (snap->command_count == 0 || snap->vertex_count == 0) {
+  if (g_nk->render_failed || snap->command_count == 0 || snap->vertex_count == 0 || snap->index_count == 0) {
     return;
   }
 
@@ -1220,6 +1829,14 @@ nk_d3d12_render(void)
   }
 
   nk_d3d12_frame_t *frame = &g_nk->frames[back_idx];
+  if (!frame->cmd_alloc ||
+      !frame->back_buffer ||
+      !g_nk->cb_mapped[back_idx] ||
+      !g_nk->font_upload_mapped[back_idx] ||
+      !g_nk->vb_mapped[back_idx] ||
+      !g_nk->ib_mapped[back_idx]) {
+    return;
+  }
 
   PROF_SCOPE_BEGIN("nk_d3d12.render", render);
 
@@ -1230,6 +1847,14 @@ nk_d3d12_render(void)
     return;
   }
   PROF_SCOPE_END(render_wait);
+
+  const uint64_t vb_required = (uint64_t)snap->vertex_count * sizeof(nk_d3d12_vertex_t);
+  const uint64_t ib_required = (uint64_t)snap->index_count  * sizeof(nk_draw_index);
+
+  if (!nk_d3d12_ensure_geometry_upload(back_idx, vb_required, ib_required)) {
+    PROF_SCOPE_END(render);
+    return;
+  }
 
   bool update_font = InterlockedExchange(&g_nk->font_texture_dirty, 0) != 0;
   if (update_font) {
@@ -1247,8 +1872,8 @@ nk_d3d12_render(void)
   }
 
   PROF_SCOPE_BEGIN("nk_d3d12.geometry_upload", geometry_upload);
-  mem_copy(g_nk->vb_mapped[back_idx], snap->vertices, snap->vertex_count * sizeof(nk_d3d12_vertex_t));
-  mem_copy(g_nk->ib_mapped[back_idx], snap->indices,  snap->index_count  * sizeof(nk_draw_index));
+  mem_copy(g_nk->vb_mapped[back_idx], snap->vertices, vb_required);
+  mem_copy(g_nk->ib_mapped[back_idx], snap->indices,  ib_required);
   PROF_SCOPE_END(geometry_upload);
 
   /* upload projection matrix (orthographic, top-left origin) */
@@ -1356,13 +1981,13 @@ nk_d3d12_render(void)
   /* bind vertex + index buffers */
   D3D12_VERTEX_BUFFER_VIEW vbv = {
     .BufferLocation = ID3D12Resource_GetGPUVirtualAddress(g_nk->vb_upload[back_idx]),
-    .SizeInBytes    = snap->vertex_count * sizeof(nk_d3d12_vertex_t),
+    .SizeInBytes    = (UINT)vb_required,
     .StrideInBytes  = sizeof(nk_d3d12_vertex_t),
   };
 
   D3D12_INDEX_BUFFER_VIEW ibv = {
     .BufferLocation = ID3D12Resource_GetGPUVirtualAddress(g_nk->ib_upload[back_idx]),
-    .SizeInBytes    = snap->index_count * sizeof(nk_draw_index),
+    .SizeInBytes    = (UINT)ib_required,
     .Format         = DXGI_FORMAT_R32_UINT,
   };
 
@@ -1372,7 +1997,7 @@ nk_d3d12_render(void)
 
   /* issue draw commands */
   for (uint32_t i = 0; i < snap->command_count; ++i) {
-    nk_d3d12_draw_cmd_t *dc = &snap->commands[i];
+    const nk_d3d12_draw_cmd_t *dc = &snap->commands[i];
 
     /* scissor rect from nuklear's clip rect */
     LONG sx = (LONG)dc->clip_x;
@@ -1416,13 +2041,35 @@ nk_d3d12_render(void)
       (ID3D12CommandList *)g_nk->cmd_list,
     };
     ID3D12CommandQueue_ExecuteCommandLists(g_nk->cmd_queue, 1, lists);
-    g_nk->fence_counter += 1;
-    frame->fence_value   = g_nk->fence_counter;
-    ID3D12CommandQueue_Signal(g_nk->cmd_queue, g_nk->fence, g_nk->fence_counter);
+    uint64_t value = ++g_nk->fence_counter;
+    HRESULT hr = ID3D12CommandQueue_Signal(g_nk->cmd_queue, g_nk->fence, value);
+    if (FAILED(hr)) {
+      g_nk->render_failed    = true;
+      g_nk->gpu_work_pending = true;
+      LOG_ERROR("D3D12 geometry submission fence failed: 0x%08lX", hr);
+    } else {
+      frame->fence_value = value;
+    }
   }
   PROF_SCOPE_END(execute);
 
   PROF_SCOPE_END(render);
+}
+
+void
+nk_d3d12_render(void)
+{
+  if (!g_nk->inited) {
+    return;
+  }
+
+  int read_idx = nk_d3d12_snapshot_begin_read();
+  if (read_idx < 0) {
+    return;
+  }
+
+  nk_d3d12_render_snapshot(&g_nk->snap[read_idx]);
+  nk_d3d12_snapshot_end_read(read_idx);
 }
 
 void
@@ -1599,4 +2246,3 @@ resize_buffers_hook(IDXGISwapChain *self, UINT count, UINT w, UINT h, DXGI_FORMA
   }
   return hr;
 }
-
