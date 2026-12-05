@@ -31,7 +31,32 @@ overdub.log
 
 ## Linux and Steam Deck
 
-Use the same Windows release files. Copy them into the Windows game directory inside the Proton prefix. Overdub does not require a Wine DLL override or a launch option.
+Overdub uses the same release files as the Windows version.
+
+1. If you are using a Steam Deck, switch to Desktop Mode.
+2. Open Steam and select Hi-Fi RUSH in your library.
+3. Go to **Properties - Installed Files - Browse**.
+4. Navigate to `Hibiki/Binaries/Win64`.
+5. Extract `overdub.dll` and `XAPOFX1_5.dll` into this directory, next to `Hi-Fi RUSH.exe`.
+
+Your directory should look like this:
+```
+Hi-Fi RUSH/
+└── Hibiki/
+    └── Binaries/
+        └── Win64/
+            ├── Hibiki-Win64-Shipping.exe
+            ├── XAPOFX1_5.dll
+            └── overdub.dll
+```
+
+> [!IMPORTANT]
+> Install Overdub into the actual game installation directory,
+> not the Wine/Proton prefix (`steamapps/compatdata`).
+> This also applies if the game is installed on an SD card.
+
+Launch the game as usual. If you are using a Steam Deck,
+you can return to Gaming Mode.
 
 ## Update
 
