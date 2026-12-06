@@ -45,6 +45,7 @@ struct ui_manager_s {
   ui_mod_manager_t           main; // NOTE: did't come up with a better name
   mod_manager_t             *mod_manager;
   const struct nk_user_font *font_mono;
+  const struct nk_user_font *font_italic;
 };
 
 void
@@ -52,7 +53,7 @@ ui_manager_preinit(ui_manager_t *manager, mod_manager_t *mod_manager, allocator_
 void
 ui_manager_register_actions(ui_manager_t *manager, actions_t *registry);
 void
-ui_manager_init(ui_manager_t *manager, struct nk_context *ctx, struct nk_font *font, struct nk_font *font_mono, unsigned int vw, unsigned int vh);
+ui_manager_init(ui_manager_t *manager, struct nk_context *ctx, struct nk_font *font, struct nk_font *font_mono, struct nk_font *font_italic, unsigned int vw, unsigned int vh);
 void
 ui_manager_shutdown(ui_manager_t *manager);
 

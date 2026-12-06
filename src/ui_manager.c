@@ -387,7 +387,7 @@ ui_manager_register_actions(ui_manager_t *manager, actions_t *registry)
 }
 
 void
-ui_manager_init(ui_manager_t *manager, struct nk_context *ctx, struct nk_font *font, struct nk_font *font_mono, unsigned int vw, unsigned int vh)
+ui_manager_init(ui_manager_t *manager, struct nk_context *ctx, struct nk_font *font, struct nk_font *font_mono, struct nk_font *font_italic, unsigned int vw, unsigned int vh)
 {
   if (manager->inited || !ctx) {
     return;
@@ -396,11 +396,12 @@ ui_manager_init(ui_manager_t *manager, struct nk_context *ctx, struct nk_font *f
   ctx->clip.paste = nk_clipboard_paste;
   ctx->clip.copy  = nk_clipboard_copy;
 
-  manager->ctx       = ctx;
-  manager->inited    = true;
-  manager->vw        = vw;
-  manager->vh        = vh;
-  manager->font_mono = font_mono ? &font_mono->handle : &font->handle;
+  manager->ctx         = ctx;
+  manager->inited      = true;
+  manager->vw          = vw;
+  manager->vh          = vh;
+  manager->font_mono   = font_mono   ? &font_mono->handle   : &font->handle;
+  manager->font_italic = font_italic ? &font_italic->handle : &font->handle;
 
   nk_style_set_font(ctx, &font->handle);
   ui_mod_manager_init(&manager->main, &manager->keybind_capture);
@@ -414,6 +415,7 @@ ui_manager_shutdown(ui_manager_t *manager)
   manager->inited      = false;
   manager->input_begun = false;
   manager->font_mono   = NULL;
+  manager->font_italic = NULL;
 }
 
 void
@@ -782,8 +784,8 @@ feed_nav(ui_manager_t *manager, struct nk_context *ctx, input_event_t *ev)
       nk_input_key(ctx, (enum nk_keys)(NK_KEY_NAV_UP        + dir), down && ((!ctrl && !alt) || (alt && shift) || (ctrl && shift && !alt)));
       nk_input_key(ctx, (enum nk_keys)(NK_KEY_NAV_SCROLL_UP + dir), down && ctrl && !alt && !shift);
       nk_input_key(ctx, (enum nk_keys)(NK_KEY_NAV_WINDOW_UP + dir), down && alt && !shift);
-      nk_input_key(ctx, NK_KEY_NAV_WINDOW_SIZE, down && alt  && shift);
-      nk_input_key(ctx, NK_KEY_NAV_WINDOW_MOVE, down && ctrl && shift && !alt);
+      // nk_input_key(ctx, NK_KEY_NAV_WINDOW_SIZE, down && alt  && shift);
+      // nk_input_key(ctx, NK_KEY_NAV_WINDOW_MOVE, down && ctrl && shift && !alt);
       break;
     }
 
@@ -803,10 +805,10 @@ feed_nav(ui_manager_t *manager, struct nk_context *ctx, input_event_t *ev)
       break;
     }
 
-    case INPUT_KEY_M: {
-      nk_input_key(ctx, NK_KEY_NAV_WINDOW_MAXIMIZE, down && alt);
-      break;
-    }
+    // case INPUT_KEY_M: {
+    //   nk_input_key(ctx, NK_KEY_NAV_WINDOW_MAXIMIZE, down && alt);
+    //   break;
+    // }
 
     case INPUT_KEY_W: {
       nk_input_key(ctx, NK_KEY_NAV_WINDOW_MENU, down && alt);

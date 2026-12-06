@@ -160,6 +160,23 @@ detail_tab_label(detail_tab_t *tab)
   return tab->record->name;
 }
 
+static const struct nk_user_font *
+detail_tab_font(struct nk_context *ctx, detail_tab_t *tab)
+{
+  if (!tab->pinned && globals.ui_manager.font_italic) {
+    return globals.ui_manager.font_italic;
+  }
+
+  return ctx->style.font;
+}
+
+static float
+detail_tab_label_width(struct nk_context *ctx, detail_tab_t *tab)
+{
+  ui_text_span_t label = detail_tab_label(tab);
+  return nk_text_width(ctx, detail_tab_font(ctx, tab), ctx->style.font_size, (const char *)label.str.data, (int)label.str.len);
+}
+
 static detail_tab_t *
 detail_tab_find(search_tool_t *tool, record_t *record)
 {
@@ -3537,6 +3554,27 @@ draw_details_body(search_tool_t *tool, detail_tab_t *tab)
   }
 }
 
+static struct nk_style_button
+detail_tab_button_style(const struct nk_style_button *base, bool selected)
+{
+  struct nk_style_button style = *base;
+
+  style.normal = UI_ITEM(selected ? UI_C_SELECT        : UI_C_BG_PANEL);
+  style.hover  = UI_ITEM(selected ? UI_C_SELECT_HOVER  : UI_C_BG_HOVER);
+  style.active = UI_ITEM(selected ? UI_C_SELECT_ACTIVE : UI_C_BG_ACTIVE);
+
+  style.border_color = selected ? UI_C_SELECT_ACTIVE : UI_C_BORDER_SOFT;
+  style.text_normal  = selected ? UI_C_TEXT          : UI_C_TEXT_MUTED;
+
+  style.text_hover      = UI_C_TEXT;
+  style.text_active     = UI_C_TEXT;
+  style.text_background = UI_C_TRANSPARENT;
+
+  style.rounding = 0.0f;
+
+  return style;
+}
+
 void
 draw_details_panel(search_tool_t *tool, float panel_h)
 {
@@ -3578,13 +3616,13 @@ draw_details_panel(search_tool_t *tool, float panel_h)
       nk_style_push_style_item(ctx, &ctx->style.button.active, ctx->style.property.active);
       nk_style_push_color(ctx, &ctx->style.button.border_color, ctx->style.property.border_color);
 
-      float tab_h       = 18.0f;
+      float tab_h       = ctx->style.font_size + 8.0f;
       float text_pad    = 4.0f;
       float group_pad_y = ctx->style.window.group_padding.y;
       float group_pad_x = ctx->style.window.group_padding.x;
       float scroll_h    = ctx->style.window.scrollbar_size.y;
 
-      float button_pad = ctx->style.button.padding.x + ctx->style.button.border + ctx->style.button.rounding;
+      float button_pad = ctx->style.button.padding.x + ctx->style.button.border;
       float x_width    = ui_text_width(ctx, STR_LIT("X")) + 2.0f * (text_pad + button_pad);
 
       float total_width = 0.0f;
@@ -3593,8 +3631,7 @@ draw_details_panel(search_tool_t *tool, float panel_h)
         ASSERT(record_has_flag(tab->record, RECORD_FLAG_LIVE));
         ASSERT(!str_is_empty(tab->record->name.str));
 
-        ui_text_span_t label = detail_tab_label(tab);
-        total_width         += label.width + 2.0f * (text_pad + button_pad) + x_width;
+        total_width += detail_tab_label_width(ctx, tab) + 2.0f * (text_pad + button_pad) + x_width;
       }
 
       float max_content_width   = nk_window_get_content_region_size(ctx).x;
@@ -3619,55 +3656,38 @@ draw_details_panel(search_tool_t *tool, float panel_h)
 
             ui_text_span_t label = detail_tab_label(tab);
 
-            nk_layout_row_push(ctx, label.width + 2.0f * (text_pad + button_pad));
-            bool is_selected = (tool->details.selected_tab == tab);
-            bool is_preview  = !tab->pinned;
+            const bool  is_selected = tool->details.selected_tab == tab;
+            const bool  is_preview  = !tab->pinned;
+            const float label_w     = detail_tab_label_width(ctx, tab) + 2.0f * (text_pad + button_pad);
 
-            /* the preview tab is replaced by the next object looked at: darker, with dim text */
-            if (is_preview && !is_selected) {
-              nk_style_push_style_item(ctx, &ctx->style.button.normal, UI_ITEM(UI_C_BG_PANEL));
-              nk_style_push_style_item(ctx, &ctx->style.button.hover, UI_ITEM(UI_C_BG_HOVER));
-              nk_style_push_style_item(ctx, &ctx->style.button.active, UI_ITEM(UI_C_BG_ACTIVE));
-              nk_style_push_color(ctx, &ctx->style.button.border_color, UI_C_BORDER_SOFT);
+            struct nk_style_button saved_style = ctx->style.button;
+
+            ctx->style.button = detail_tab_button_style(&saved_style, is_selected);
+
+            nk_bool pushed_font = nk_false;
+            if (is_preview && globals.ui_manager.font_italic) {
+              pushed_font = nk_style_push_font(ctx, globals.ui_manager.font_italic);
             }
 
-            if (is_selected) {
-              nk_style_push_style_item(ctx, &ctx->style.button.normal, UI_ITEM(UI_C_ACCENT));
-              nk_style_push_style_item(ctx, &ctx->style.button.hover, UI_ITEM(UI_C_ACCENT_HOVER));
-              nk_style_push_style_item(ctx, &ctx->style.button.active, UI_ITEM(UI_C_ACCENT_ACTIVE));
-              nk_style_push_color(ctx, &ctx->style.button.border_color, UI_C_BORDER_FOCUS);
-            }
-
-            if (is_preview) {
-              nk_style_push_color(ctx, &ctx->style.button.text_normal, is_selected ? UI_C_TEXT_DIM : UI_C_TEXT_DISABLED);
-              nk_style_push_color(ctx, &ctx->style.button.text_hover,  UI_C_TEXT_DIM);
-              nk_style_push_color(ctx, &ctx->style.button.text_active, UI_C_TEXT_DIM);
-            }
+            nk_layout_row_push(ctx, label_w);
 
             if (ui_button_str(ctx, label.str)) {
               tool->details.selected_tab = tab;
               detail_tab_pin(tool, tab);
             }
 
+            if (pushed_font) {
+              nk_style_pop_font(ctx);
+            }
+
             nk_layout_row_push(ctx, x_width);
+
             if (nk_button_symbol(ctx, NK_SYMBOL_X)) {
               tab_to_close = tab;
             }
 
-            if (is_preview) {
-              nk_style_pop_color(ctx);
-              nk_style_pop_color(ctx);
-              nk_style_pop_color(ctx);
-            }
-
-            if (is_selected || is_preview) {
-              nk_style_pop_color(ctx);
-              nk_style_pop_style_item(ctx);
-              nk_style_pop_style_item(ctx);
-              nk_style_pop_style_item(ctx);
-            }
-
-            tab  = next;
+            ctx->style.button = saved_style;
+            tab = next;
           }
 
           if (tab_to_close) {

@@ -562,6 +562,10 @@ ui_help_draw(struct nk_context *ctx, bool gamepad)
           "B", "Back", UI_C_RED,
         },
         {
+          NK_PROMPT_GAMEPAD_BUTTON,
+          "Y", "Keyboard", UI_C_GOLD,
+        },
+        {
           NK_PROMPT_KEY,
           "RS", "Scroll", UI_C_TEXT,
         },
@@ -571,7 +575,11 @@ ui_help_draw(struct nk_context *ctx, bool gamepad)
         },
         {
           NK_PROMPT_KEY,
-          "Menu", "Window", UI_C_TEXT,
+          "Menu", "Window Menu", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_KEY,
+          "LB / RB", "Switch Window", UI_C_TEXT,
         },
       };
       nk_input_prompts(ctx, gamepad_prompts, COUNTOF(gamepad_prompts), NK_HORIZONTAL);
@@ -609,7 +617,11 @@ ui_help_draw(struct nk_context *ctx, bool gamepad)
         },
         {
           NK_PROMPT_KEY,
-          "Alt+W", "Window", UI_C_TEXT,
+          "Alt+W", "Window Menu", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_KEY,
+          "Alt+Arrows", "Switch Window", UI_C_TEXT,
         },
       };
       nk_input_prompts(ctx, keyboard_prompts, COUNTOF(keyboard_prompts), NK_HORIZONTAL);
