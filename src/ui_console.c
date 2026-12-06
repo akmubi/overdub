@@ -958,7 +958,9 @@ void
 ui_console_close(ui_console_t *console)
 {
   if (console) {
-    console->closed = true;
+    console->closed        = true;
+    console->drag.dragging = false;
+    console->drag.hovering = false;
   }
 }
 
@@ -972,92 +974,80 @@ ui_console_is_open(ui_console_t *console)
 }
 
 static void
-ui_console_draw_handle(ui_console_t *console, struct nk_context *ctx, float viewport_h)
+ui_console_draw_handle(ui_console_t *console, struct nk_context *ctx, float viewport_h, float window_y, float window_h)
 {
-  struct nk_rect               r  = {0};
-  enum nk_widget_layout_states ws = nk_widget(&r, ctx);
-  if (ws == NK_WIDGET_INVALID) {
-    return;
-  }
+  struct nk_interaction item = {0};
 
-  /* navigation: activate, then up and down resize; keyed because resizing moves it */
   nk_hash key = nk_murmur_hash(&console, (int)sizeof(console), NK_FLAG(29));
 
-  if (nk_nav_stop_keyed(ctx, r, NK_NAV_STOP_ADJUST | NK_NAV_STOP_NO_CLICK, key) && ctx->nav.adjust) {
-    float step = 16.0f * (float)ctx->nav.adjust / NK_MAX(viewport_h, 1.0f);
+  bool visible = nk_interaction_begin(
+    ctx,
+    &item,
+    key,
+    NK_NAV_STOP_ADJUST |
+    NK_NAV_STOP_NO_CLICK |
+    NK_NAV_STOP_NO_DEFAULT |
+    NK_NAV_STOP_CONTINUOUS,
+    nk_vec2(0, 0),
+    viewport_h > 0.0f);
 
-    /* adjust is positive for up: the handle moves up */
-    console->drag.height_ratio += console->cfg.position == UI_CONSOLE_POSITION_BOTTOM ? step : -step;
-    console->drag.height_ratio  = NK_CLAMP(CONFIG_NK_CONSOLE_MIN_HEIGHT / NK_MAX(viewport_h, 1.0f), console->drag.height_ratio, 1.0f);
+  console->drag.hovering = item.hovered;
+  console->drag.dragging = item.enabled && item.pointer_captured;
+
+  if (item.enabled) {
+    float pixels = item.nav_adjust_delta.y;
+    if (console->cfg.position == UI_CONSOLE_POSITION_TOP) {
+      pixels = -pixels;
+    }
+
+    console->drag.height_ratio += pixels / NK_MAX(viewport_h, 1.0f);
+
+    if (visible && item.pointer_pressed && item.pointer_captured) {
+      console->drag.drag_offset_y = item.pointer_origin.y - item.bounds.y;
+    }
+
+    if ((item.pointer_captured || item.pointer_released) && !(item.pointer_pressed && item.pointer_released)) {
+      float handle_y = item.pointer_position.y - console->drag.drag_offset_y;
+      float console_h;
+
+      if (console->cfg.position == UI_CONSOLE_POSITION_BOTTOM) {
+        float handle_offset = item.bounds.y - window_y;
+        float new_window_y  = handle_y - handle_offset;
+
+        console_h = viewport_h - new_window_y;
+      } else {
+        float handle_bottom_gap = (window_y + window_h) - (item.bounds.y + item.bounds.h);
+
+        console_h = handle_y + item.bounds.h + handle_bottom_gap - window_y;
+      }
+
+      console->drag.height_ratio = console_h / NK_MAX(viewport_h, 1.0f);
+    }
+  }
+
+  float min_ratio = CONFIG_NK_CONSOLE_MIN_HEIGHT / NK_MAX(viewport_h, 1.0f);
+  min_ratio = NK_MIN(min_ratio, 1.0f);
+
+  console->drag.height_ratio = NK_CLAMP(min_ratio, console->drag.height_ratio, 1.0f);
+  if (!visible) {
+    return;
   }
 
   struct nk_command_buffer *canvas = nk_window_get_canvas(ctx);
   struct nk_color           idle   = ui_nk_style_item_color_or(ctx->style.selectable.normal_active, ctx->style.text.color);
   struct nk_color           hover  = ui_nk_style_item_color_or(ctx->style.selectable.hover_active, idle);
   struct nk_color           drag   = ui_nk_style_item_color_or(ctx->style.selectable.pressed_active, hover);
+  struct nk_color           color  = idle;
 
-  struct nk_color color = idle;
-  if (console->drag.dragging) {
+  if (item.state & NK_WIDGET_STATE_ACTIVE) {
     color = drag;
-  } else if (console->drag.hovering) {
+  } else if (item.hovered || item.focused) {
     color = hover;
   }
 
   float line_h = 2.0f;
-  float line_y = r.y + (r.h - line_h) * 0.5f;
-
-  nk_fill_rect(canvas, nk_rect(r.x, line_y, r.w, line_h), 0.0f, color);
-}
-
-static void
-ui_console_update_handle(ui_console_t      *console,
-                         struct nk_context *ctx,
-                         float              viewport_h,
-                         float              window_y,
-                         float              window_h,
-                         struct nk_rect     drag_r)
-{
-  bool is_mouse_down = nk_input_is_mouse_down(&ctx->input, NK_BUTTON_LEFT);
-  bool is_hovering   = nk_input_is_mouse_hovering_rect(&ctx->input, drag_r);
-  bool is_pressed    = nk_input_is_mouse_pressed(&ctx->input, NK_BUTTON_LEFT);
-
-  console->drag.hovering = is_hovering;
-
-  if (!console->drag.dragging && is_hovering && is_pressed) {
-    console->drag.dragging      = true;
-    console->drag.drag_offset_y = ctx->input.mouse.pos.y - drag_r.y;
-  }
-
-  float min_ratio = CONFIG_NK_CONSOLE_MIN_HEIGHT / viewport_h;
-  float max_ratio = 1.0f;
-
-  if (console->drag.dragging) {
-    if (is_mouse_down) {
-      float handle_y  = ctx->input.mouse.pos.y - console->drag.drag_offset_y;
-      float console_h = 0.0f;
-
-      if (console->cfg.position == UI_CONSOLE_POSITION_BOTTOM) {
-        float handle_offset = drag_r.y - window_y;
-        float new_window_y  = handle_y - handle_offset;
-
-        console_h = viewport_h - new_window_y;
-      } else {
-        float handle_bottom_gap = (window_y + window_h) - (drag_r.y + drag_r.h);
-
-        console_h = handle_y + drag_r.h + handle_bottom_gap - window_y;
-      }
-
-      console->drag.height_ratio = console_h / viewport_h;
-    } else {
-      console->drag.dragging = false;
-    }
-  }
-
-  if (min_ratio > max_ratio) {
-    console->drag.height_ratio = CONFIG_NK_CONSOLE_DEFAULT_HEIGHT_RATIO;
-  } else {
-    console->drag.height_ratio = NK_CLAMP(console->drag.height_ratio, min_ratio, max_ratio);
-  }
+  float line_y = item.bounds.y + (item.bounds.h - line_h) * 0.5f;
+  nk_fill_rect(canvas, nk_rect(item.bounds.x, line_y, item.bounds.w, line_h), 0.0f, color);
 }
 
 void
@@ -1136,12 +1126,9 @@ ui_console_draw(ui_console_t *console, struct nk_context *ctx, mod_manager_t *mo
 
     nk_layout_space_begin(ctx, NK_STATIC, content.h, 4);
     {
-      struct nk_rect handle_r_screen = nk_layout_space_rect_to_screen(ctx, handle_r);
-
-      ui_console_update_handle(console, ctx, vh, console_y, console_h, handle_r_screen);
-
       nk_layout_space_push(ctx, handle_r);
-      ui_console_draw_handle(console, ctx, vh);
+
+      ui_console_draw_handle(console, ctx, vh, console_y, console_h);
 
       nk_layout_space_push(ctx, log_r);
       bool log_selection_active = ui_console_draw_log_widget(console, ctx);
@@ -1160,4 +1147,3 @@ ui_console_draw(ui_console_t *console, struct nk_context *ctx, mod_manager_t *mo
     ui_console_close(console);
   }
 }
-

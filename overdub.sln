@@ -4,6 +4,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "overdub", "overdub.vcxproj", "{0A7A9C9D-6E36-4A0B-9D1A-7F5A6D8E2C41}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "test_ui", "tests\test_ui.vcxproj", "{E49AE2BF-6F24-47AF-91E8-7645180B5172}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -14,6 +16,10 @@ Global
 		{0A7A9C9D-6E36-4A0B-9D1A-7F5A6D8E2C41}.Debug|x64.Build.0 = Debug|x64
 		{0A7A9C9D-6E36-4A0B-9D1A-7F5A6D8E2C41}.Release|x64.ActiveCfg = Release|x64
 		{0A7A9C9D-6E36-4A0B-9D1A-7F5A6D8E2C41}.Release|x64.Build.0 = Release|x64
+		{E49AE2BF-6F24-47AF-91E8-7645180B5172}.Debug|x64.ActiveCfg = Debug|x64
+		{E49AE2BF-6F24-47AF-91E8-7645180B5172}.Debug|x64.Build.0 = Debug|x64
+		{E49AE2BF-6F24-47AF-91E8-7645180B5172}.Release|x64.ActiveCfg = Release|x64
+		{E49AE2BF-6F24-47AF-91E8-7645180B5172}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

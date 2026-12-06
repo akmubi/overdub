@@ -7355,6 +7355,11 @@ nk_input_nav_analog(struct nk_context *ctx, float x, float y);
  */
 NK_API enum nk_nav_window_mode
 nk_nav_get_window_mode(const struct nk_context *ctx);
+/**
+ * Whether navigation currently owns continuous analog input.
+ */
+NK_API nk_bool
+nk_nav_wants_analog(const struct nk_context *ctx);
 
 /** Turns navigation by NK_KEY_NAV_* keys on or off (on from the start with NK_DEFAULT_NAVIGATION). */
 NK_API void

@@ -486,8 +486,7 @@ ui_manager_wants_left_stick(const ui_manager_t *manager)
   if (!manager || !manager->inited || !manager->ctx) {
     return false;
   }
-
-  return is_any_window_interactive(manager->ctx) && nk_nav_get_window_mode(manager->ctx) != NK_NAV_WINDOW_MODE_NONE;
+  return is_any_window_interactive(manager->ctx) && nk_nav_wants_analog(manager->ctx);
 }
 
 /* [KEYBOARD]:
@@ -942,6 +941,7 @@ ui_manager_note_input_device(ui_manager_t *manager, input_event_t *ev)
         if (manager->ctx) {
           manager->ctx->nav.window_mode = NK_NAV_WINDOW_MODE_NONE;
           manager->ctx->nav.mode_window = 0;
+          manager->ctx->nav.captured    = nk_false;
 
           release_nav_keys(manager->ctx);
 
@@ -1045,6 +1045,7 @@ ui_manager_on_frame_begin(ui_manager_t *manager, uint64_t frame_counter, float d
 
     manager->ctx->nav.window_mode = NK_NAV_WINDOW_MODE_NONE;
     manager->ctx->nav.mode_window = 0;
+    manager->ctx->nav.captured    = nk_false;
   }
 
   manager->input_fed = fed;
@@ -1055,7 +1056,7 @@ ui_manager_on_frame_begin(ui_manager_t *manager, uint64_t frame_counter, float d
     manager->input_frame = frame_counter;
   }
 
-  if (fed && nk_nav_get_window_mode(manager->ctx) != NK_NAV_WINDOW_MODE_NONE) {
+  if (fed && nk_nav_wants_analog(manager->ctx)) {
     struct nk_vec2 stick = ui_nav_stick(manager->left_x, -manager->left_y);
     nk_input_nav_analog(manager->ctx, stick.x, stick.y);
   }

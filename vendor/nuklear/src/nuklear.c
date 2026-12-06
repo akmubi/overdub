@@ -11323,6 +11323,25 @@ nk_nav_get_window_mode(const struct nk_context *ctx)
   return ctx->nav.window_mode;
 }
 
+NK_API nk_bool
+nk_nav_wants_analog(const struct nk_context *ctx)
+{
+  if (!ctx || !ctx->nav.enabled || !ctx->nav.active) {
+    return nk_false;
+  }
+
+  const struct nk_nav *nav = &ctx->nav;
+  if (nav->osk.open || nav->editing) {
+    return nk_false;
+  }
+
+  if (nav->window_mode != NK_NAV_WINDOW_MODE_NONE) {
+    return nk_true;
+  }
+
+  return nav->captured && nav->focus && (nav->focus_flags & NK_NAV_STOP_CONTINUOUS) && !(nav->focus_flags & NK_NAV_STOP_HIDDEN);
+}
+
 /* popups count as their parent window */
 NK_INTERN nk_hash
 nk_nav_owner(const struct nk_window *win)
@@ -11680,6 +11699,25 @@ nk_nav_next_frame(struct nk_context *ctx)
       nav->activation.pressed  = 0;
       nav->activation.released = 0;
       nav->activation.consumed = nk_false;
+    }
+  }
+
+  if (nav->captured && (nav->focus_flags & NK_NAV_STOP_CONTINUOUS)) {
+    nk_bool found = nk_false;
+    for (int i = 0; i < nav->count[nav->current]; ++i) {
+      const struct nk_nav_stop *stop = &nav->stops[nav->current][i];
+      if (stop->id == nav->focus && (stop->flags & NK_NAV_STOP_CONTINUOUS) && !(stop->flags & NK_NAV_STOP_HIDDEN)) {
+        found = nk_true;
+        break;
+      }
+    }
+
+    if (!found) {
+      nav->captured         = nk_false;
+      nav->adjust_owner     = 0;
+      nav->adjust_delta     = nk_vec2(0, 0);
+      nav->adjust_direction = nk_vec2(0, 0);
+      nav->adjust_hold_time = 0.0f;
     }
   }
 
@@ -12492,46 +12530,55 @@ nk_nav_adjust_continuous(struct nk_context *ctx, nk_hash id)
   const struct nk_input *in  = &ctx->input;
   struct nk_vec2         direction;
 
-  float dt;
-  float t;
-  float speed;
+  direction.x = (float)!!in->keyboard.keys[NK_KEY_NAV_RIGHT].down -
+                (float)!!in->keyboard.keys[NK_KEY_NAV_LEFT].down;
 
-  direction.x =
-    (float)!!in->keyboard.keys[NK_KEY_NAV_RIGHT].down -
-    (float)!!in->keyboard.keys[NK_KEY_NAV_LEFT].down;
+  direction.y = (float)!!in->keyboard.keys[NK_KEY_NAV_UP].down -
+                (float)!!in->keyboard.keys[NK_KEY_NAV_DOWN].down;
+
+  float          dt            = NK_CLAMP(0.0f, ctx->delta_time_seconds, 0.1f);
+  struct nk_vec2 digital_delta = nk_vec2(0, 0);
+
+  if (direction.x != 0.0f || direction.y != 0.0f) {
+    if (nav->adjust_owner != id || nav->adjust_direction.x != direction.x || nav->adjust_direction.y != direction.y) {
+      nav->adjust_owner     = id;
+      nav->adjust_direction = direction;
+      nav->adjust_hold_time = 0.0f;
+    }
+
+    float t = NK_CLAMP(0.0f, nav->adjust_hold_time / NK_NAV_ADJUST_ACCEL_TIME, 1.0f);
+
+    /* smoothstep */
+    t = t * t * (3.0f - 2.0f * t);
+
+    float speed = NK_NAV_ADJUST_MIN_SPEED + (NK_NAV_ADJUST_MAX_SPEED - NK_NAV_ADJUST_MIN_SPEED) * t;
+
+    digital_delta.x = direction.x * speed * dt;
+    digital_delta.y = direction.y * speed * dt;
+
+    nav->adjust_hold_time = NK_MIN(nav->adjust_hold_time + dt, NK_NAV_ADJUST_ACCEL_TIME);
+  } else {
+    nk_nav_adjust_reset(nav);
+  }
 
   /*
-   * Match the existing adjustment convention:
-   * positive Y means up/increase.
+   * Analog coordinates are screen-oriented.
+   * Adjustment coordinates use positive Y for up.
    */
-  direction.y =
-    (float)!!in->keyboard.keys[NK_KEY_NAV_UP].down -
-    (float)!!in->keyboard.keys[NK_KEY_NAV_DOWN].down;
+  struct nk_vec2 analog_delta = nk_vec2(nav->analog.x * NK_NAV_ADJUST_MAX_SPEED * dt,
+                                       -nav->analog.y * NK_NAV_ADJUST_MAX_SPEED * dt);
 
-  if (direction.x == 0.0f && direction.y == 0.0f) {
-    nk_nav_adjust_reset(nav);
-    return;
+  /*
+   * Digital input takes precedence on each axis.
+   * Do not combine both inputs into excessive speed.
+   */
+  nav->adjust_delta.x = direction.x != 0.0f ? digital_delta.x : analog_delta.x;
+  nav->adjust_delta.y = direction.y != 0.0f ? digital_delta.y : analog_delta.y;
+
+  if (nav->adjust_delta.x != 0.0f || nav->adjust_delta.y != 0.0f) {
+    nav->adjust_owner = id;
+    ctx->animating = nk_true;
   }
-
-  if (nav->adjust_owner != id || nav->adjust_direction.x != direction.x || nav->adjust_direction.y != direction.y) {
-    nav->adjust_owner     = id;
-    nav->adjust_direction = direction;
-    nav->adjust_hold_time = 0.0f;
-  }
-
-  dt = NK_CLAMP(0.0f, ctx->delta_time_seconds, 0.1f);
-  t  = NK_CLAMP(0.0f, nav->adjust_hold_time / NK_NAV_ADJUST_ACCEL_TIME, 1.0f);
-
-  /* Smoothstep. */
-  t = t * t * (3.0f - 2.0f * t);
-
-  speed = NK_NAV_ADJUST_MIN_SPEED + (NK_NAV_ADJUST_MAX_SPEED - NK_NAV_ADJUST_MIN_SPEED) * t;
-
-  nav->adjust_delta.x   = direction.x * speed * dt;
-  nav->adjust_delta.y   = direction.y * speed * dt;
-  nav->adjust_hold_time = NK_MIN(nav->adjust_hold_time + dt, NK_NAV_ADJUST_ACCEL_TIME);
-
-  ctx->animating = nk_true;
 }
 
 NK_LIB void
