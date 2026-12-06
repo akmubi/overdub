@@ -239,6 +239,24 @@ input_key_get_analog_value(input_key_kind_t key)
   return key > INPUT_KEY_NONE && key < INPUT_KEY_MAX ? globals.analog_values[key] : 0.0f;
 }
 
+input_stick_owner_t
+input_stick_owner_update(input_stick_owner_t owner, bool ui_requested, float x, float y)
+{
+  const float deadzone = 0.20f;
+
+  bool neutral = x * x + y * y <= deadzone * deadzone;
+
+  if (ui_requested) {
+    return INPUT_STICK_OWNER_UI;
+  }
+
+  if (owner == INPUT_STICK_OWNER_UI || owner == INPUT_STICK_OWNER_WAIT_NEUTRAL) {
+    return neutral ? INPUT_STICK_OWNER_GAME : INPUT_STICK_OWNER_WAIT_NEUTRAL;
+  }
+
+  return INPUT_STICK_OWNER_GAME;
+}
+
 bool
 input_key_is_bindable(input_key_kind_t key)
 {

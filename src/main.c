@@ -129,6 +129,12 @@ on_engine_init(void)
 
 static void
 input_replay_injected(void);
+static void
+game_left_stick_sync(void);
+static void
+game_left_stick_neutralize(void);
+static void
+game_left_stick_reset(void);
 
 static void
 on_engine_tick_pre(float delta)
@@ -153,6 +159,7 @@ on_engine_tick_pre(float delta)
   actions_tick(&globals.actions);
 
   ui_manager_on_frame_begin(&globals.ui_manager, globals.frame_counter, delta);
+  game_left_stick_sync();
 
   /* no cursor while the player is on the controller */
   if (ui_manager_should_show_cursor(&globals.ui_manager) && !globals.ui_manager.gamepad_input) {
@@ -201,6 +208,7 @@ on_engine_tick_post(void)
     unsigned int vh = 0;
     nk_d3d12_get_viewport_size(&vw, &vh);
     ui_manager_on_frame_end(&globals.ui_manager, vw, vh);
+    game_left_stick_sync();
     nk_d3d12_commit(globals.ui_manager.ctx);
   }
   ui_force_os_cursor_visible_tick();
@@ -884,19 +892,131 @@ process_key_up_event_hook(void *self, fkey_event_t key_event)
   return process_key_up_event_real(self, key_event);
 }
 
+typedef struct game_stick_axis_s {
+  void                 *self;
+  fanalog_input_event_t event;
+  float                 delivered_value;
+  bool                  valid;
+} game_stick_axis_t;
+
+static struct {
+  input_stick_owner_t owner;
+  game_stick_axis_t   axes[2];
+} g_left_stick;
+
+static int
+game_left_stick_axis(input_key_kind_t key)
+{
+  switch (key) {
+    case INPUT_KEY_GAMEPAD_LEFT_X: return  0;
+    case INPUT_KEY_GAMEPAD_LEFT_Y: return  1;
+    default:                       return -1;
+  }
+}
+
+static void
+game_left_stick_neutralize(void)
+{
+  for (int i = 0; i < 2; ++i) {
+    game_stick_axis_t *axis = &g_left_stick.axes[i];
+    if (!axis->valid || axis->delivered_value == 0.0f) {
+      continue;
+    }
+
+    fanalog_input_event_t event = axis->event;
+
+    event.analog_value    = 0.0f;
+    axis->delivered_value = 0.0f;
+
+    process_analog_input_event_real(axis->self, event);
+    LOG_DEBUG("Neutralizing game left stick axis %d", i);
+  }
+}
+
+static void
+game_left_stick_sync(void)
+{
+  input_stick_owner_t previous = g_left_stick.owner;
+
+  float x         = input_key_get_analog_value(INPUT_KEY_GAMEPAD_LEFT_X);
+  float y         = input_key_get_analog_value(INPUT_KEY_GAMEPAD_LEFT_Y);
+  bool  requested = ui_manager_wants_left_stick(&globals.ui_manager);
+
+  g_left_stick.owner = input_stick_owner_update(previous, requested, x, y);
+  if (previous != g_left_stick.owner) {
+    LOG_DEBUG("Left stick ownership: %d -> %d, x=%.3f, y=%.3f",
+              (int)previous, (int)g_left_stick.owner, x, y);
+  }
+
+  if (previous == INPUT_STICK_OWNER_GAME && g_left_stick.owner != INPUT_STICK_OWNER_GAME) {
+    game_left_stick_neutralize();
+  }
+}
+
+static void
+game_left_stick_reset(void)
+{
+  game_left_stick_neutralize();
+  mem_zero(&g_left_stick, sizeof(g_left_stick));
+}
+
 bool __fastcall
 process_analog_input_event_hook(void *self, fanalog_input_event_t analog_input_event)
 {
   input_event_t input_event = input_event_from_analog_event(&analog_input_event);
-  if (on_input_event(&input_event)) {
+
+  int index = game_left_stick_axis(input_event.key);
+
+  /*
+   * Preserve the existing dispatch path for
+   * all analog controls other than the left stick.
+   */
+  if (index < 0) {
+    if (on_input_event(&input_event)) {
+      return true;
+    }
+
+    return process_analog_input_event_real(self, analog_input_event);
+  }
+
+  game_stick_axis_t *axis = &g_left_stick.axes[index];
+
+  /* retain the original engine event metadata before dispatching the physical input */
+  axis->self  = self;
+  axis->event = analog_input_event;
+  axis->valid = true;
+
+  /* remember whether gameplay was suppressed before receiving this event */
+  bool previously_suppressed = g_left_stick.owner != INPUT_STICK_OWNER_GAME;
+
+  /* always dispatch the physical event */
+  /* this updates Overdub's input state, UI device tracking and mod callbacks */
+  bool consumed = on_input_event(&input_event);
+
+  game_left_stick_sync();
+
+  /* both axes remain suppressed until the complete stick returns to neutral */
+  /* suppress the neutral transition event too */
+  /* the next physical event belongs to gameplay */
+  if (previously_suppressed || g_left_stick.owner != INPUT_STICK_OWNER_GAME) {
     return true;
   }
+
+  if (consumed) {
+    return true;
+  }
+
+  axis->delivered_value = analog_input_event.analog_value;
   return process_analog_input_event_real(self, analog_input_event);
 }
 
 bool __fastcall
 process_app_activation_event_hook(void *self, bool app_activated)
 {
+  if (!app_activated) {
+    game_left_stick_reset();
+  }
+
   input_event_t input_event = input_event_from_app_activation_event(app_activated);
   if (on_input_event(&input_event)) {
     return true;

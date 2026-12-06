@@ -462,7 +462,7 @@ ui_manager_should_consume_input_post(ui_manager_t *manager, input_event_t *ev)
     if (input_event_is_gamepad(ev)) {
       /* the character still moves */
       if (ev->key == INPUT_KEY_GAMEPAD_LEFT_X || ev->key == INPUT_KEY_GAMEPAD_LEFT_Y) {
-        return nk_nav_get_window_mode(manager->ctx) != NK_NAV_WINDOW_MODE_NONE;
+        return ui_manager_wants_left_stick(manager);
       }
 
       if (ev->key == INPUT_KEY_GAMEPAD_L3) {
@@ -478,6 +478,16 @@ ui_manager_should_consume_input_post(ui_manager_t *manager, input_event_t *ev)
   }
 
   return false;
+}
+
+bool
+ui_manager_wants_left_stick(const ui_manager_t *manager)
+{
+  if (!manager || !manager->inited || !manager->ctx) {
+    return false;
+  }
+
+  return is_any_window_interactive(manager->ctx) && nk_nav_get_window_mode(manager->ctx) != NK_NAV_WINDOW_MODE_NONE;
 }
 
 /* [KEYBOARD]:
@@ -922,6 +932,26 @@ ui_manager_note_input_device(ui_manager_t *manager, input_event_t *ev)
       break;
     }
 
+    case INPUT_EVENT_APP_ACTIVATION: {
+      if (!ev->app_activated) {
+        manager->left_x  = 0.0f;
+        manager->left_y  = 0.0f;
+        manager->right_x = 0.0f;
+        manager->right_y = 0.0f;
+
+        if (manager->ctx) {
+          manager->ctx->nav.window_mode = NK_NAV_WINDOW_MODE_NONE;
+          manager->ctx->nav.mode_window = 0;
+
+          release_nav_keys(manager->ctx);
+
+          mem_zero(manager->nav_down, sizeof(manager->nav_down));
+        }
+      }
+
+      break;
+    }
+
     default: {
       break;
     }
@@ -1012,7 +1042,6 @@ ui_manager_on_frame_begin(ui_manager_t *manager, uint64_t frame_counter, float d
     mem_zero(manager->nav_down, sizeof(manager->nav_down));
 
     manager->right_x = manager->right_y = 0.0f;
-    manager->left_x  = manager->left_y  = 0.0f;
 
     manager->ctx->nav.window_mode = NK_NAV_WINDOW_MODE_NONE;
     manager->ctx->nav.mode_window = 0;

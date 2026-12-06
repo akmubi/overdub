@@ -92,6 +92,8 @@ ui_manager_on_frame_end(ui_manager_t *manager, unsigned int viewport_width, unsi
 
 bool
 ui_manager_should_show_cursor(ui_manager_t *manager);
+bool
+ui_manager_wants_left_stick(const ui_manager_t *manager);
 
 #endif /* UI_MANAGER_H */
 

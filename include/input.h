@@ -11,6 +11,15 @@ struct input_key_state_s {
   bool released;
 };
 
+typedef enum {
+  INPUT_STICK_OWNER_GAME = 0,
+  INPUT_STICK_OWNER_UI,
+  INPUT_STICK_OWNER_WAIT_NEUTRAL,
+} input_stick_owner_t;
+
+input_stick_owner_t
+input_stick_owner_update(input_stick_owner_t owner, bool ui_requested, float x, float y);
+
 void
 input_key_map_init(void);
 
