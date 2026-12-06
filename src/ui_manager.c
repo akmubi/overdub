@@ -1302,6 +1302,20 @@ ui_manager_on_frame_end(ui_manager_t *manager, unsigned int vw, unsigned int vh)
     pushed_font = nk_style_push_font(ctx, manager->font_mono);
   }
 
+  static bool font_checked = false;
+  if (pushed_font && !font_checked) {
+    font_checked = true;
+
+    const struct nk_user_font *font = ctx->style.font;
+    float size = ctx->style.font_size;
+
+    float i_width = nk_text_width(ctx, font, size, "iiii", 4);
+    float w_width = nk_text_width(ctx, font, size, "WWWW", 4);
+
+    LOG_DEBUG("Console font: %p", (void *)font);
+    LOG_DEBUG("Console font widths: iiii=%.3f, WWWW=%.3f", i_width, w_width);
+  }
+
   ui_console_draw(&manager->console, ctx, manager->mod_manager, vw, vh);
 
   if (pushed_font) {

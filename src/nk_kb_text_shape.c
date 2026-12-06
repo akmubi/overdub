@@ -350,6 +350,7 @@ nk_kb_text_shape_build(nk_handle userdata, struct nk_buffer *cache, const struct
 
     int segment_end = shape->clusters[segment_cluster_end - 1].source_end;
 
+    // nk_kb_select_fonts(backend, segment_font->UserData);
     kbts_ShapeBegin(backend->context, paragraph_direction, KBTS_LANGUAGE_DONT_KNOW);
     for (i = 0; i < request->num_features; ++i) {
       kbts_ShapePushFeature(backend->context, nk_kb_tag(request->features[i].tag), request->features[i].value);

@@ -24,7 +24,12 @@ nk_runtime_font_source_system(struct nk_runtime_font_source *source,
     return false;
   }
 
-  *source = (struct nk_runtime_font_source){ttf.data, ttf.len, style};
+  *source = (struct nk_runtime_font_source){
+    .ttf      = ttf.data,
+    .ttf_size = ttf.len,
+    .style    = style,
+    .family   = NK_RUNTIME_FONT_SYSTEM,
+  };
   return true;
 }
 
@@ -64,7 +69,12 @@ nk_runtime_font_source_system_mapped(struct nk_runtime_font_source *source,
     return false;
   }
 
-  *source = (struct nk_runtime_font_source){view, (nk_size)size.QuadPart, style};
+  *source = (struct nk_runtime_font_source){
+    .ttf      = view,
+    .ttf_size = (nk_size)size.QuadPart,
+    .style    = style,
+    .family   = NK_RUNTIME_FONT_SYSTEM,
+  };
   return true;
 }
 
@@ -96,6 +106,7 @@ nk_runtime_fonts_init(struct nk_runtime_fonts             *fonts,
     face->ttf      = sources[i].ttf;
     face->ttf_size = sources[i].ttf_size;
     face->style    = sources[i].style;
+    face->family   = sources[i].family;
 
     if (nk_font_init(&face->font, &fonts->atlas, face->ttf, face->ttf_size, 0, size)) {
       fonts->face_count += 1;

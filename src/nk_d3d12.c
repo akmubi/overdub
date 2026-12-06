@@ -1452,7 +1452,7 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
   for (int i = 0; i < g_nk->fonts.face_count; ++i) {
     const struct nk_runtime_font_face *face = &g_nk->fonts.faces[i];
 
-    LOG_DEBUG("Font[%d]: style=%d, size=%llu bytes", i, (int)face->style, (uint64_t)face->ttf_size);
+    LOG_DEBUG("Font[%d]: family=%d, style=%d, size=%llu bytes", i, (int)face->family, (int)face->style, (uint64_t)face->ttf_size);
   }
 
   if (!nk_d3d12_upload_font_atlas(g_nk->fonts.atlas.pixels, g_nk->fonts.atlas.width, g_nk->fonts.atlas.height)) {
@@ -1540,6 +1540,7 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
   nk_style_set_font(&g_nk->nk_ctx, &g_nk->font_faces[0]->handle);
 
   struct nk_font *font_mono = nk_runtime_font(&g_nk->fonts, NK_RUNTIME_FONT_MONO, NK_RUNTIME_FONT_REGULAR);
+  LOG_DEBUG("Monospace font: %p, default font: %p", (void *)font_mono, (void *)g_nk->font_faces[0]);
   ui_manager_init(&globals.ui_manager, &g_nk->nk_ctx, g_nk->font_faces[0], font_mono, g_nk->width, g_nk->height);
 
   g_nk->inited = true;
