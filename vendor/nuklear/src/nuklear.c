@@ -12927,7 +12927,10 @@ nk_nav_update(struct nk_context *ctx)
   }
 
   if (!nav->active) {
-    nav->focus_request = 0;
+    /* keep an open-window request until keyboard or controller navigation starts */
+    if (!ctx->active || ctx->active->name != nav->focus_request) {
+      nav->focus_request = 0;
+    }
     return;
   }
 
@@ -13980,12 +13983,38 @@ nk_file_picker_init(struct nk_file_picker *p, const struct nk_allocator *allocat
   return nk_true;
 }
 
+NK_INTERN void
+nk_fp_detach(struct nk_file_picker *p)
+{
+  if (!p->context) {
+    return;
+  }
+
+  struct nk_file_picker **link = &p->context->file_pickers;
+  while (*link) {
+    if (*link == p) {
+      *link = p->next;
+      break;
+    }
+    link = &(*link)->next;
+  }
+
+  p->context = 0;
+  p->next    = 0;
+}
+
 NK_API void
 nk_file_picker_free(struct nk_file_picker *p)
 {
   if (!p) {
     return;
   }
+
+  if (p->context && p->window_started) {
+    nk_window_close(p->context, p->window_name);
+  }
+
+  nk_fp_detach(p);
 
   nk_fp_clear_directory(p);
   nk_fp_free(p, p->places.memory);
@@ -14067,6 +14096,7 @@ nk_fp_change_directory(struct nk_file_picker *p, const char *path)
   p->search[0]     = 0;
   p->search_length = 0;
   p->reset_scroll  = nk_true;
+  p->focus_entries = nk_true;
 
   return nk_true;
 
@@ -14119,21 +14149,28 @@ nk_file_picker_open(struct nk_context *ctx, struct nk_file_picker *p, const stru
     return nk_false;
   }
 
-  p->return_focus  = nk_nav_save_focus(ctx);
-  p->opened        = nk_true;
-  p->popup_started = nk_false;
-  p->reset_scroll  = nk_true;
+  p->return_focus = nk_nav_save_focus(ctx);
+
+  p->opened         = nk_true;
+  p->window_started = nk_false;
+  p->focus_entries  = nk_true;
+  p->reset_scroll   = nk_true;
+  p->result         = NK_FILE_PICKER_PENDING;
+
+  p->context = ctx;
+  p->next    = ctx->file_pickers;
+
+  ctx->file_pickers = p;
+
+  snprintf(p->window_name, sizeof(p->window_name), "file_picker_%p", (void *)p);
 
   return nk_true;
 }
 
-
 NK_INTERN char
 nk_fp_lower(char c)
 {
-  return c >= 'A' && c <= 'Z'
-    ? (char)(c + ('a' - 'A'))
-    : c;
+  return c >= 'A' && c <= 'Z' ? (char)(c + ('a' - 'A')) : c;
 }
 
 NK_INTERN nk_bool
@@ -14147,10 +14184,9 @@ nk_fp_contains(const char *text, const char *query)
     const char *a = text;
     const char *b = query;
 
-    while (*a && *b &&
-           nk_fp_lower(*a) == nk_fp_lower(*b)) {
-      ++a;
-      ++b;
+    while (*a && *b && nk_fp_lower(*a) == nk_fp_lower(*b)) {
+      a += 1;
+      b += 1;
     }
 
     if (!*b) {
@@ -14162,9 +14198,7 @@ nk_fp_contains(const char *text, const char *query)
 }
 
 NK_INTERN nk_bool
-nk_fp_matches_extension(
-  const char *name,
-  const char *extensions)
+nk_fp_matches_extension(const char *name, const char *extensions)
 {
   const char *ext = 0;
 
@@ -14212,9 +14246,7 @@ nk_fp_matches_extension(
 }
 
 NK_INTERN nk_bool
-nk_fp_entry_visible(
-  const struct nk_file_picker *p,
-  const struct nk_file_picker_entry *entry)
+nk_fp_entry_visible(const struct nk_file_picker *p, const struct nk_file_picker_entry *entry)
 {
   if (!nk_fp_contains(entry->name, p->search)) {
     return nk_false;
@@ -14264,8 +14296,7 @@ nk_fp_toggle_selection(struct nk_file_picker *p, int index)
 }
 
 NK_API int
-nk_file_picker_selected_count(
-  const struct nk_file_picker *p)
+nk_file_picker_selected_count(const struct nk_file_picker *p)
 {
   if (!p || !p->directory) {
     return 0;
@@ -14298,15 +14329,16 @@ nk_file_picker_selected_path(const struct nk_file_picker *p, int index)
   return 0;
 }
 
-
 NK_INTERN enum nk_file_picker_result
-nk_fp_finish(
-  struct nk_context *ctx,
-  struct nk_file_picker *p,
-  enum nk_file_picker_result result)
+nk_fp_finish(struct nk_context *ctx, struct nk_file_picker *p, enum nk_file_picker_result result)
 {
-  p->opened = nk_false;
-  p->popup_started = nk_false;
+  if (p->window_started) {
+    nk_window_close(ctx, p->window_name);
+  }
+
+  p->opened         = nk_false;
+  p->window_started = nk_false;
+  p->result         = result;
 
   if (result == NK_FILE_PICKER_CANCELLED) {
     nk_fp_clear_selection(p);
@@ -14316,8 +14348,9 @@ nk_fp_finish(
     nk_nav_restore_focus(ctx, p->return_focus);
   }
 
-  NK_MEMSET(&p->return_focus, 0,
-            sizeof(p->return_focus));
+  NK_MEMSET(&p->return_focus, 0, sizeof(p->return_focus));
+
+  nk_fp_detach(p);
 
   return result;
 }
@@ -14360,6 +14393,7 @@ nk_fp_draw_entries(struct nk_context *ctx, struct nk_file_picker *p, float heigh
     nk_layout_row_dynamic(ctx, row_height, 1);
 
     int visible = 0;
+
     for (int i = 0; i < p->listing.count; ++i) {
       const struct nk_file_picker_entry *entry = &p->listing.entries[i];
       if (!nk_fp_entry_visible(p, entry)) {
@@ -14369,14 +14403,49 @@ nk_fp_draw_entries(struct nk_context *ctx, struct nk_file_picker *p, float heigh
       visible += 1;
 
       nk_bool pushed_id = nk_push_id_string(ctx, entry->path, nk_strlen(entry->path));
+
+      int first_stop = ctx->nav.count[ctx->nav.current];
       if (entry->directory) {
-        if (nk_button_symbol_label(ctx, NK_SYMBOL_TRIANGLE_RIGHT, entry->name, NK_TEXT_LEFT)) {
+        struct nk_style_selectable saved = ctx->style.selectable;
+        struct nk_color folder_color = nk_rgba(219, 180, 108, 255);
+
+        ctx->style.selectable.text_normal  = folder_color;
+        ctx->style.selectable.text_hover   = folder_color;
+        ctx->style.selectable.text_pressed = folder_color;
+
+        nk_bool selected = nk_false;
+
+        if (nk_selectable_label(ctx, entry->name, NK_TEXT_LEFT, &selected)) {
           destination = entry->path;
         }
+
+        ctx->style.selectable = saved;
       } else {
         nk_bool selected = p->selected[i] != 0;
         if (nk_selectable_label(ctx, entry->name, NK_TEXT_LEFT, &selected)) {
           nk_fp_toggle_selection(p, i);
+        }
+      }
+      if (p->focus_entries && nk_nav_active(ctx) && nk_window_is_active(ctx, p->window_name)) {
+        int end = ctx->nav.count[ctx->nav.current];
+        for (int j = first_stop; j < end; ++j) {
+          const struct nk_nav_stop *stop = &ctx->nav.stops[ctx->nav.current][j];
+
+          if (stop->flags & NK_NAV_STOP_HIDDEN) {
+            continue;
+          }
+
+          struct nk_nav_bookmark bookmark = {
+            .id     = stop->id,
+            .window = stop->window,
+            .scope  = stop->scope,
+            .bounds = stop->bounds,
+          };
+
+          nk_nav_restore_focus(ctx, bookmark);
+
+          p->focus_entries = nk_false;
+          break;
         }
       }
 
@@ -14395,35 +14464,215 @@ nk_fp_draw_entries(struct nk_context *ctx, struct nk_file_picker *p, float heigh
   return destination;
 }
 
-NK_API enum nk_file_picker_result
-nk_file_picker_draw(struct nk_context *ctx, struct nk_file_picker *p, struct nk_rect bounds)
+NK_INTERN void
+nk_fp_draw_help(struct nk_context *ctx, struct nk_file_picker *p, nk_bool gamepad_input)
 {
-  if (!ctx || !p || !p->opened) {
-    return NK_FILE_PICKER_PENDING;
+  struct nk_color text  = ctx->style.text.color;
+  struct nk_color green = nk_rgba(113, 190, 145, 255);
+  struct nk_color red   = nk_rgba(228, 125, 132, 255);
+  struct nk_color gold  = nk_rgba(219, 180, 108, 255);
+  struct nk_color blue  = nk_rgba(112, 159, 226, 255);
+
+  enum nk_nav_window_mode mode = nk_nav_get_window_mode(ctx);
+
+  if (ctx->nav.mode_window != ctx->current->name) {
+    mode = NK_NAV_WINDOW_MODE_NONE;
   }
 
-  const char                *title  = p->options.title ? p->options.title : "Select files";
+  nk_bool moving      = mode == NK_NAV_WINDOW_MODE_MOVE;
+  nk_bool resizing    = mode == NK_NAV_WINDOW_MODE_RESIZE;
+  nk_bool pushed_size = nk_style_push_font_size(ctx, 12.0f);
+
+  if (gamepad_input) {
+    if (moving || resizing) {
+      const struct nk_input_prompt prompts[] = {
+        {NK_PROMPT_KEY,            "LS", moving ? "Move" : "Resize", text },
+        {NK_PROMPT_GAMEPAD_BUTTON, "A", "Finish",                    green},
+        {NK_PROMPT_GAMEPAD_BUTTON, "B", "Exit mode",                 red  },
+      };
+
+      nk_input_prompts(ctx, prompts, NK_LEN(prompts), NK_HORIZONTAL);
+    } else {
+      const struct nk_input_prompt prompts[] = {
+        {NK_PROMPT_GAMEPAD_BUTTON, "A",    "Select",      green},
+        {NK_PROMPT_GAMEPAD_BUTTON, "B",    "Back",        red  },
+        {NK_PROMPT_GAMEPAD_BUTTON, "X",    "Up",          blue },
+        {NK_PROMPT_GAMEPAD_BUTTON, "Y",    "Keyboard",    gold },
+        {NK_PROMPT_KEY,            "RS",   "Scroll",      text },
+        {NK_PROMPT_KEY,            "RT",   "Fast scroll", text },
+        {NK_PROMPT_KEY,            "Menu", "Window",      text },
+      };
+
+      nk_input_prompts(ctx, prompts, NK_LEN(prompts), NK_HORIZONTAL);
+    }
+  } else {
+    if (moving || resizing) {
+      const struct nk_input_prompt prompts[] = {
+        {NK_PROMPT_KEY, "Arrows", moving ? "Move" : "Resize", text},
+        {NK_PROMPT_KEY, "Enter", "Finish",                    text},
+        {NK_PROMPT_KEY, "Esc",   "Exit mode",                 text},
+      };
+
+      nk_input_prompts(ctx, prompts, NK_LEN(prompts), NK_HORIZONTAL);
+    } else {
+      const struct nk_input_prompt prompts[] = {
+        {NK_PROMPT_KEY, "Arrows", "Navigate", text},
+        {NK_PROMPT_KEY, "Enter",  "Select",   text},
+        {NK_PROMPT_KEY, "Esc",    "Back",     text},
+        {NK_PROMPT_KEY, "Alt+W",  "Window",   text},
+      };
+
+      nk_input_prompts(ctx, prompts, NK_LEN(prompts), NK_HORIZONTAL);
+    }
+  }
+
+  if (pushed_size) {
+    nk_style_pop_font_size(ctx);
+  }
+
+  (void)p;
+}
+
+NK_INTERN enum nk_file_picker_result
+nk_fp_draw_window(struct nk_context *ctx, struct nk_file_picker *p, nk_bool gamepad_input)
+{
+  const char *title = p->options.title ? p->options.title : "Select files";
+
   enum nk_file_picker_result result = NK_FILE_PICKER_PENDING;
 
-  if (!nk_popup_begin(ctx, NK_POPUP_STATIC, title, NK_WINDOW_TITLE | NK_WINDOW_CLOSABLE | NK_WINDOW_NO_SCROLLBAR, bounds)) {
+  if (p->window_started && nk_window_is_closed(ctx, p->window_name)) {
     return nk_fp_finish(ctx, p, NK_FILE_PICKER_CANCELLED);
   }
 
-  p->popup_started = nk_true;
+  struct nk_rect viewport = ctx->window_maximize_bounds;
+
+  if (p->bounds.w <= 0.0f || p->bounds.h <= 0.0f) {
+    float w = NK_MIN(820.0f, viewport.w);
+    float h = NK_MIN(540.0f, viewport.h);
+    p->bounds = nk_rect(viewport.x + (viewport.w - w) * 0.5f, viewport.y + (viewport.h - h) * 0.5f, w, h);
+  }
+
+  nk_flags flags =
+    NK_WINDOW_BORDER |
+    NK_WINDOW_TITLE |
+    NK_WINDOW_MOVABLE |
+    NK_WINDOW_SCALABLE |
+    NK_WINDOW_MAXIMIZABLE |
+    NK_WINDOW_MINIMIZABLE |
+    NK_WINDOW_CLOSABLE |
+    NK_WINDOW_NO_SCROLLBAR;
+
+  nk_bool visible = nk_begin_titled(ctx, p->window_name, title, p->bounds, flags);
+
+  if (!p->window_started) {
+    p->window_started = nk_true;
+    nk_window_set_focus(ctx, p->window_name);
+  }
+
+  if (!visible) {
+    nk_end(ctx);
+
+    if (nk_window_is_closed(ctx, p->window_name)) {
+      return nk_fp_finish(ctx, p, NK_FILE_PICKER_CANCELLED);
+    }
+
+    return NK_FILE_PICKER_PENDING;
+  }
+
+  p->bounds = nk_window_get_bounds(ctx);
 
   const char *destination = 0;
-  const float row_h       = ctx->style.font_size + 12.0f;
 
-  /* keep the path toolbar in its own row */
-  nk_layout_row_begin(ctx, NK_DYNAMIC, row_h, 4);
+  const nk_bool directory_mode = p->options.mode == NK_FILE_PICKER_OPEN_DIRECTORY;
+  const nk_bool multiple_mode  = p->options.mode == NK_FILE_PICKER_OPEN_FILES;
 
-  nk_layout_row_push(ctx, 0.10f);
+  {
+    enum nk_nav_window_mode mode = nk_nav_get_window_mode(ctx);
+    nk_bool text_focused = ctx->nav.focus && (ctx->nav.focus_flags & NK_NAV_STOP_TEXT);
+
+    if (gamepad_input && p->parent &&
+        nk_window_is_active(ctx, p->window_name) &&
+        mode == NK_NAV_WINDOW_MODE_NONE &&
+        !text_focused &&
+        nk_input_is_key_pressed(&ctx->input, NK_KEY_NAV_MENU)) {
+
+      destination = p->parent;
+
+      ctx->input.keyboard.keys[NK_KEY_NAV_MENU].clicked = 0;
+      ctx->input.mouse.buttons[NK_BUTTON_RIGHT].clicked = 0;
+      ctx->input.mouse.buttons[NK_BUTTON_RIGHT].down    = 0;
+    }
+  }
+
+  /* layout geometry */
+
+  struct nk_rect content = nk_window_get_content_region(ctx);
+
+  const float pad       = 8.0f;
+  const float gap       = 6.0f;
+  const float row_h     = ctx->style.font_size + 12.0f;
+  const float heading_h = ctx->style.font_size + 4.0f;
+  const float help_h    = 28.0f;
+
+  const float width  = NK_MAX(0.0f, content.w - pad * 2.0f);
+  const float height = NK_MAX(0.0f, content.h - pad * 2.0f);
+
+  const float places_w = NK_MIN(160.0f, width * 0.28f);
+  const float main_x   = pad + places_w + gap;
+  const float main_w   = NK_MAX(0.0f, width - places_w - gap);
+
+  const float up_w      = 44.0f;
+  const float refresh_w = 76.0f;
+  const float go_w      = 44.0f;
+
+  const float path_w    = NK_MAX(0.0f, width - up_w - refresh_w - go_w - gap * 3.0f);
+  const float toolbar_y = pad;
+  const float heading_y = toolbar_y + row_h + gap;
+
+  const float body_y = heading_y + heading_h + gap;
+  const float help_y = pad + height - help_h;
+
+  const float actions_y = help_y - gap - row_h;
+  const float status_y  = actions_y - gap - row_h;
+
+  const float selection_y = status_y - (multiple_mode ? row_h + gap : 0.0f);
+
+  const float body_h   = NK_MAX(0.0f, selection_y - gap - body_y);
+  const float search_w = directory_mode ? main_w : NK_MAX(0.0f, (main_w - gap) * 0.55f);
+  const float filter_w = NK_MAX(0.0f, main_w - search_w - gap);
+  const float action_w = NK_MIN(140.0f, NK_MAX(0.0f, (width - gap) * 0.5f));
+
+  /* navigation regions */
+
+  nk_hash main_region     = nk_get_id_string(ctx, "picker.main",  sizeof("picker.main") - 1);
+  nk_hash places_region   = nk_get_id_string(ctx, "picker.places", sizeof("picker.places") - 1);
+  nk_hash previous_region = nk_nav_set_region(ctx, main_region);
+
+  /* if the window becomes too small, avoid overlapping the toolbar and footer */
+  if (body_h < row_h * 2.0f || path_w < 40.0f) {
+    nk_layout_row_dynamic(ctx, row_h, 1);
+
+    nk_label(ctx, "Enlarge the window to browse files.", NK_TEXT_LEFT);
+
+    nk_nav_set_region(ctx, previous_region);
+
+    nk_end(ctx);
+    return NK_FILE_PICKER_PENDING;
+  }
+
+  nk_layout_space_begin(ctx, NK_STATIC, content.h, 24);
+
+  /* path toolbar */
+
+  float x = pad;
+
+  nk_layout_space_push(ctx, nk_rect(x, toolbar_y, up_w, row_h));
 
   if (!p->parent) {
     nk_widget_disable_begin(ctx);
   }
 
-  if (nk_button_symbol(ctx, NK_SYMBOL_TRIANGLE_UP)) {
+  if (nk_button_label(ctx, "Up")) {
     destination = p->parent;
   }
 
@@ -14431,13 +14680,17 @@ nk_file_picker_draw(struct nk_context *ctx, struct nk_file_picker *p, struct nk_
     nk_widget_disable_end(ctx);
   }
 
-  nk_layout_row_push(ctx, 0.16f);
+  x += up_w + gap;
+
+  nk_layout_space_push(ctx, nk_rect(x, toolbar_y, refresh_w, row_h));
 
   if (nk_button_label(ctx, "Refresh")) {
     destination = p->directory;
   }
 
-  nk_layout_row_push(ctx, 0.62f);
+  x += refresh_w + gap;
+
+  nk_layout_space_push(ctx, nk_rect(x, toolbar_y, path_w, row_h));
 
   nk_flags edited = nk_edit_string(
     ctx,
@@ -14447,62 +14700,37 @@ nk_file_picker_draw(struct nk_context *ctx, struct nk_file_picker *p, struct nk_
     p->path_capacity - 1,
     nk_filter_default
   );
+
   p->path_length = NK_CLAMP(0, p->path_length, p->path_capacity - 1);
 
   p->path_edit[p->path_length] = 0;
-
   if (edited & NK_EDIT_COMMITED) {
     destination = p->path_edit;
   }
 
-  nk_layout_row_push(ctx, 0.12f);
+  x += path_w + gap;
+
+  nk_layout_space_push(ctx, nk_rect(x, toolbar_y, go_w, row_h));
 
   if (nk_button_label(ctx, "Go")) {
     destination = p->path_edit;
   }
 
-  nk_layout_row_end(ctx);
+  /* column headings */
 
-  /* filename search and extension filter */
-  nk_layout_row_dynamic(ctx, row_h, 2);
+  nk_layout_space_push(ctx, nk_rect(pad, heading_y, places_w, heading_h));
 
-  int previous_search_length = p->search_length;
+  nk_label(ctx, "Places", NK_TEXT_LEFT);
 
-  nk_flags search_flags = nk_edit_string(
-    ctx,
-    NK_EDIT_FIELD,
-    p->search,
-    &p->search_length,
-    (int)sizeof(p->search) - 1,
-    nk_filter_default
-  );
+  nk_layout_space_push(ctx, nk_rect(main_x, heading_y, main_w, heading_h));
 
-  p->search_length = NK_CLAMP(0, p->search_length, (int)sizeof(p->search) - 1);
+  nk_label(ctx, directory_mode ? "Folders" : "Files and folders", NK_TEXT_LEFT);
 
-  p->search[p->search_length] = 0;
+  /* places sidebar */
 
-  if (p->search_length != previous_search_length || (search_flags & NK_EDIT_ACTIVE)) {
-    p->reset_scroll = nk_true;
-  }
+  nk_nav_set_region(ctx, places_region);
 
-  if (p->options.mode != NK_FILE_PICKER_OPEN_DIRECTORY && p->options.filter_count > 0) {
-    const struct nk_file_picker_filter *filter = &p->options.filters[p->filter_index];
-    if (nk_button_label(ctx, filter->name)) {
-      p->filter_index = (p->filter_index + 1) % p->options.filter_count;
-      nk_fp_clear_selection(p);
-      p->reset_scroll = nk_true;
-    }
-  } else {
-    nk_label(ctx, "All entries", NK_TEXT_LEFT);
-  }
-
-  /* main content: places and directory entries */
-  float content_height = nk_window_get_content_region_size(ctx).y;
-  float list_height    = NK_MAX(row_h * 3.0f, content_height - row_h * 4.0f - ctx->style.window.spacing.y * 8.0f);
-
-  nk_layout_row_begin(ctx, NK_DYNAMIC, list_height, 2);
-
-  nk_layout_row_push(ctx, 0.25f);
+  nk_layout_space_push(ctx, nk_rect(pad, body_y, places_w, body_h));
 
   if (nk_group_begin(ctx, "file_picker.places", NK_WINDOW_BORDER | NK_WINDOW_NO_SCROLLBAR_H)) {
     nk_layout_row_dynamic(ctx, row_h, 1);
@@ -14511,8 +14739,9 @@ nk_file_picker_draw(struct nk_context *ctx, struct nk_file_picker *p, struct nk_
       const struct nk_file_picker_place *place = &p->places.entries[i];
 
       nk_bool pushed_id = nk_push_id(ctx, (nk_hash)i);
+      nk_bool selected  = nk_stricmp(p->directory, place->path) == 0;
 
-      if (nk_button_symbol_label(ctx, NK_SYMBOL_TRIANGLE_RIGHT, place->name, NK_TEXT_LEFT)) {
+      if (nk_selectable_label(ctx, place->name, NK_TEXT_LEFT, &selected)) {
         destination = place->path;
       }
 
@@ -14524,9 +14753,52 @@ nk_file_picker_draw(struct nk_context *ctx, struct nk_file_picker *p, struct nk_
     nk_group_end(ctx);
   }
 
-  nk_layout_row_push(ctx, 0.75f);
+  nk_nav_set_region(ctx, main_region);
 
-  /* draw the list inside an outer group so the two-column parent row remains intact */
+  /* search toolbar */
+
+  float search_label_w = NK_MIN(52.0f, search_w * 0.30f);
+
+  nk_layout_space_push(ctx, nk_rect( main_x, body_y, search_label_w, row_h));
+  nk_label(ctx, "Search", NK_TEXT_LEFT);
+
+  nk_layout_space_push(ctx, nk_rect( main_x + search_label_w, body_y, NK_MAX(0.0f, search_w - search_label_w), row_h));
+
+  char previous_search[sizeof(p->search)];
+  NK_MEMCPY(previous_search, p->search, sizeof(previous_search));
+
+  nk_edit_string(ctx, NK_EDIT_FIELD, p->search, &p->search_length, (int)sizeof(p->search) - 1, nk_filter_default);
+
+  p->search_length = NK_CLAMP(0, p->search_length, (int)sizeof(p->search) - 1);
+  p->search[p->search_length] = 0;
+
+  /* reset scrolling only if the search text actually changed */
+  if (nk_stricmp(previous_search, p->search) != 0) {
+    p->reset_scroll = nk_true;
+  }
+
+  if (!directory_mode) {
+    nk_layout_space_push(ctx, nk_rect( main_x + search_w + gap, body_y, filter_w, row_h));
+
+    if (p->options.filter_count > 0) {
+      const struct nk_file_picker_filter *filter = &p->options.filters[p->filter_index];
+      if (nk_button_label(ctx, filter->name)) {
+        p->filter_index = (p->filter_index + 1) % p->options.filter_count;
+        nk_fp_clear_selection(p);
+        p->reset_scroll = nk_true;
+      }
+    } else {
+      nk_label(ctx, "All files", NK_TEXT_LEFT);
+    }
+  }
+
+  /* directory contents */
+
+  float entries_y = body_y + row_h + gap;
+  float entries_h = NK_MAX(0.0f, body_h - row_h - gap);
+
+  nk_layout_space_push(ctx, nk_rect(main_x, entries_y, main_w, entries_h));
+
   if (nk_group_begin(ctx, "file_picker.main", NK_WINDOW_NO_SCROLLBAR)) {
     float       entries_height    = nk_window_get_content_region_size(ctx).y;
     const char *entry_destination = nk_fp_draw_entries(ctx, p, entries_height);
@@ -14538,60 +14810,70 @@ nk_file_picker_draw(struct nk_context *ctx, struct nk_file_picker *p, struct nk_
     nk_group_end(ctx);
   }
 
-  nk_layout_row_end(ctx);
+  /* multi-file selection controls */
 
-  /* Selection management */
-  nk_layout_row_dynamic(ctx, row_h, 2);
+  if (multiple_mode) {
+    float select_w = NK_MIN(140.0f, main_w * 0.5f);
+    nk_layout_space_push(ctx, nk_rect( main_x, selection_y, select_w, row_h));
 
-  if (p->options.mode == NK_FILE_PICKER_OPEN_FILES) {
     if (nk_button_label(ctx, "Select all")) {
       nk_fp_clear_selection(p);
 
       for (int i = 0; i < p->listing.count; ++i) {
         const struct nk_file_picker_entry *entry = &p->listing.entries[i];
-
         if (!entry->directory && nk_fp_entry_visible(p, entry)) {
+
           p->selected[i]     = 1;
           p->selected_count += 1;
         }
       }
     }
-  } else {
-    nk_spacing(ctx, 1);
+
+    nk_layout_space_push(ctx, nk_rect( main_x + select_w + gap, selection_y, NK_MAX(0.0f, main_w - select_w - gap), row_h));
+    if (nk_button_label(ctx, "Clear selection")) {
+      nk_fp_clear_selection(p);
+    }
   }
 
-  if (nk_button_label(ctx, "Clear selection")) {
-    nk_fp_clear_selection(p);
-  }
+  /* Status line */
 
-  /* apply requested directory navigation only after the old listing is no longer being drawn */
-  if (destination) {
-    nk_fp_change_directory(p, destination);
-  }
-
-  /* footer and status */
-  nk_layout_row_dynamic(ctx, row_h, 1);
+  nk_layout_space_push(ctx, nk_rect(pad, status_y, width, row_h));
 
   if (p->error) {
     nk_labelf(ctx, NK_TEXT_LEFT, "Unable to open path (error %d)", p->error);
-  } else if (p->options.mode == NK_FILE_PICKER_OPEN_DIRECTORY) {
+  } else if (directory_mode) {
     nk_label(ctx, p->directory, NK_TEXT_LEFT);
   } else {
     nk_labelf(ctx, NK_TEXT_LEFT, "%d files selected", p->selected_count);
   }
 
-  nk_layout_row_dynamic(ctx, row_h, 2);
+  /* cancel and confirmation */
 
+  nk_layout_space_push(ctx, nk_rect( pad + width - action_w * 2.0f - gap, actions_y, action_w, row_h));
   if (nk_button_label(ctx, "Cancel")) {
     result = NK_FILE_PICKER_CANCELLED;
   }
 
-  nk_bool can_accept = p->options.mode == NK_FILE_PICKER_OPEN_DIRECTORY || p->selected_count > 0;
+  nk_bool can_accept = directory_mode || p->selected_count > 0;
+  nk_layout_space_push(ctx, nk_rect( pad + width - action_w, actions_y, action_w, row_h));
+
   if (!can_accept) {
     nk_widget_disable_begin(ctx);
   }
 
-  if (nk_button_label(ctx, "Open")) {
+  /* keep the confirmation action visually distinct using the existing selectable colors */
+  struct nk_style_button saved_button = ctx->style.button;
+
+  ctx->style.button.normal      = ctx->style.selectable.normal_active;
+  ctx->style.button.hover       = ctx->style.selectable.hover_active;
+  ctx->style.button.active      = ctx->style.selectable.pressed_active;
+  ctx->style.button.text_normal = ctx->style.selectable.text_normal_active;
+  ctx->style.button.text_hover  = ctx->style.selectable.text_hover_active;
+  ctx->style.button.text_active = ctx->style.selectable.text_pressed_active;
+
+  int first_stop = ctx->nav.count[ctx->nav.current];
+
+  if (nk_button_label(ctx, directory_mode ? "Select folder" : "Open")) {
     if (nk_fp_validate_selection(p)) {
       result = NK_FILE_PICKER_ACCEPTED;
     } else {
@@ -14599,21 +14881,97 @@ nk_file_picker_draw(struct nk_context *ctx, struct nk_file_picker *p, struct nk_
     }
   }
 
+  ctx->style.button = saved_button;
+
   if (!can_accept) {
     nk_widget_disable_end(ctx);
   }
 
-  if (result != NK_FILE_PICKER_PENDING) {
-    nk_popup_close(ctx);
+  /*
+   * Empty directory fallback.
+   * In directory-selection mode, focus the confirmation action if there are no entries.
+   */
+  if (p->focus_entries && directory_mode && nk_nav_active(ctx) && nk_window_is_active(ctx, p->window_name)) {
+    int end = ctx->nav.count[ctx->nav.current];
+
+    for (int j = first_stop; j < end; ++j) {
+      const struct nk_nav_stop *stop = &ctx->nav.stops[ctx->nav.current][j];
+      if (stop->flags & NK_NAV_STOP_HIDDEN) {
+        continue;
+      }
+
+      struct nk_nav_bookmark bookmark = {
+        .id     = stop->id,
+        .window = stop->window,
+        .scope  = stop->scope,
+        .bounds = stop->bounds,
+      };
+
+      nk_nav_restore_focus(ctx, bookmark);
+
+      p->focus_entries = nk_false;
+      break;
+    }
   }
 
-  nk_popup_end(ctx);
+  /* help footer */
+
+  nk_layout_space_push(ctx, nk_rect(pad, help_y, width, help_h));
+
+  nk_fp_draw_help(ctx, p, gamepad_input);
+
+  nk_layout_space_end(ctx);
+
+  nk_nav_set_region(ctx, previous_region);
+
+  nk_end(ctx);
+
+  /* apply directory changes after all widgets referencing the old snapshot have been drawn */
+
+  if (destination && result == NK_FILE_PICKER_PENDING) {
+    nk_fp_change_directory(p, destination);
+  }
+
+  if (nk_window_is_closed(ctx, p->window_name)) {
+    result = NK_FILE_PICKER_CANCELLED;
+  }
 
   if (result != NK_FILE_PICKER_PENDING) {
     return nk_fp_finish(ctx, p, result);
   }
 
   return NK_FILE_PICKER_PENDING;
+}
+
+NK_API void
+nk_file_pickers_draw(struct nk_context *ctx, nk_bool gamepad_input)
+{
+  if (!ctx || ctx->current) {
+    return;
+  }
+
+  struct nk_file_picker *p = ctx->file_pickers;
+  while (p) {
+    struct nk_file_picker *next = p->next;
+    if (p->opened) {
+      nk_fp_draw_window(ctx, p, gamepad_input);
+    }
+    p = next;
+  }
+}
+
+NK_API enum nk_file_picker_result
+nk_file_picker_draw(struct nk_context *ctx, struct nk_file_picker *p, struct nk_rect bounds)
+{
+  if (!ctx || !p) {
+    return NK_FILE_PICKER_PENDING;
+  }
+
+  (void)bounds;
+
+  enum nk_file_picker_result result = p->result;
+  p->result = NK_FILE_PICKER_PENDING;
+  return result;
 }
 
 
@@ -16126,6 +16484,13 @@ nk_interaction_collect_stats(struct nk_context *ctx)
 
 #endif
 
+NK_INTERN nk_bool
+nk_window_can_focus_on_open(nk_flags flags)
+{
+  return !(flags & ((nk_flags)NK_WINDOW_BACKGROUND | NK_WINDOW_NO_INPUT | NK_WINDOW_NO_NAV |
+                    NK_WINDOW_HIDDEN | NK_WINDOW_CLOSED | NK_WINDOW_MINIMIZED));
+}
+
 NK_API void
 nk_clear(struct nk_context *ctx)
 {
@@ -16164,15 +16529,14 @@ nk_clear(struct nk_context *ctx)
       continue;
     }
 
-    /* remove hotness from hidden or closed windows*/
-    if (((iter->flags & NK_WINDOW_HIDDEN) || (iter->flags & NK_WINDOW_CLOSED)) && iter == ctx->active) {
-      ctx->active = iter->prev;
-      ctx->end    = iter->prev;
-
-      if (!ctx->end) {
-        ctx->begin = 0;
+    /* replace focus without changing the order of the remaining windows */
+    if (iter == ctx->active && (iter->seq != ctx->seq || (iter->flags & (NK_WINDOW_HIDDEN | NK_WINDOW_CLOSED)))) {
+      struct nk_window *candidate = ctx->end;
+      while (candidate && (candidate->seq != ctx->seq || !nk_window_can_focus_on_open(candidate->flags))) {
+        candidate = candidate->prev;
       }
 
+      ctx->active = candidate;
       if (ctx->active) {
         ctx->active->flags &= ~(unsigned)NK_WINDOW_ROM;
       }
@@ -18065,6 +18429,8 @@ nk_begin_titled(struct nk_context *ctx, const char *name, const char *title, str
   if (!win) {
     /* create new window */
     nk_size name_length = (nk_size)name_len;
+    struct nk_window *previous_active = ctx->active;
+    nk_flags previous_rom = previous_active ? previous_active->flags & NK_WINDOW_ROM : 0;
 
     win = (struct nk_window *)nk_create_window(ctx);
     NK_ASSERT(win);
@@ -18090,8 +18456,14 @@ nk_begin_titled(struct nk_context *ctx, const char *name, const char *title, str
     win->popup.win                = 0;
     win->widgets_disabled         = nk_false;
 
-    if (!ctx->active) {
+    if (nk_window_can_focus_on_open(win->flags)) {
       ctx->active = win;
+      ctx->nav.focus_request = win->name;
+    } else {
+      ctx->active = previous_active;
+      if (previous_active) {
+        previous_active->flags = (previous_active->flags & ~(nk_flags)NK_WINDOW_ROM) | previous_rom;
+      }
     }
   } else {
     /* update window */
@@ -18112,9 +18484,8 @@ nk_begin_titled(struct nk_context *ctx, const char *name, const char *title, str
     NK_ASSERT(win->seq != ctx->seq);
     win->seq = ctx->seq;
 
-    if (!ctx->active && !(win->flags & NK_WINDOW_HIDDEN)) {
-      ctx->active = win;
-      ctx->end    = win;
+    if (!ctx->active && nk_window_can_focus_on_open(win->flags)) {
+      nk_window_set_focus(ctx, name);
     }
   }
 
@@ -18177,7 +18548,7 @@ nk_begin_titled(struct nk_context *ctx, const char *name, const char *title, str
     }
 
     /* activate window if clicked */
-    if (iter && inpanel && (win != ctx->end)) {
+    if (iter && inpanel) {
       iter = win->next;
 
       while (iter) {
@@ -18210,8 +18581,8 @@ nk_begin_titled(struct nk_context *ctx, const char *name, const char *title, str
         nk_insert_window(ctx, iter, NK_INSERT_BACK);
       }
     } else {
-      if (!iter && ctx->end != win) {
-        if (!(win->flags & NK_WINDOW_BACKGROUND)) {
+      if (!iter) {
+        if (ctx->end != win && !(win->flags & NK_WINDOW_BACKGROUND)) {
           /* current window is active in that position so transfer to top
            * at the highest priority in stack */
           nk_remove_window(ctx, win);
@@ -18222,7 +18593,7 @@ nk_begin_titled(struct nk_context *ctx, const char *name, const char *title, str
         ctx->active = win;
       }
 
-      if (ctx->end != win && !(win->flags & NK_WINDOW_BACKGROUND)) {
+      if (ctx->active != win && !(win->flags & NK_WINDOW_BACKGROUND)) {
         win->flags |= NK_WINDOW_ROM;
       }
     }
@@ -18785,8 +19156,11 @@ nk_window_show(struct nk_context *ctx, const char *name, enum nk_show_states s)
 
   if (s == NK_HIDDEN) {
     win->flags |= NK_WINDOW_HIDDEN;
-  } else {
+  } else if (win->flags & NK_WINDOW_HIDDEN) {
     win->flags &= ~(nk_flags)NK_WINDOW_HIDDEN;
+    if (nk_window_can_focus_on_open(win->flags)) {
+      nk_window_set_focus(ctx, name);
+    }
   }
 }
 
@@ -18826,6 +19200,10 @@ nk_window_set_focus(struct nk_context *ctx, const char *name)
 
   if (win && !(win->flags & NK_WINDOW_NO_NAV)) {
     ctx->nav.focus_request = win->name;
+  }
+
+  if (win) {
+    win->flags &= ~(nk_flags)NK_WINDOW_ROM;
   }
 
   ctx->active = win;

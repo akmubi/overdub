@@ -1324,6 +1324,8 @@ ui_manager_on_frame_end(ui_manager_t *manager, unsigned int vw, unsigned int vh)
     nk_style_pop_font(ctx);
   }
 
+  nk_file_pickers_draw(ctx, manager->gamepad_input);
+
   if (nk_nav_text_requested(ctx, NULL) && manager->gamepad_input) {
     nk_osk_open(ctx);
   }

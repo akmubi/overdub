@@ -1534,7 +1534,9 @@ enum nk_panel_flags {
 /**
  * # # nk_begin
  * Starts a new window; needs to be called every frame for every
- * window (unless hidden) or otherwise the window gets removed
+ * window (unless hidden) or otherwise the window gets removed.
+ * A newly created window takes focus unless it is hidden, minimized, in the
+ * background, or marked `NK_WINDOW_NO_INPUT` or `NK_WINDOW_NO_NAV`.
  *
  * ```c
  * nk_bool nk_begin(struct nk_context *ctx, const char *title, struct nk_rect bounds, nk_flags flags);
@@ -2160,7 +2162,8 @@ nk_window_collapse_if(struct nk_context *ctx, const char *name, enum nk_collapse
 
 /**
  * # # nk_window_show
- * updates visibility state of a window with given name
+ * Updates visibility for the named window. A hidden window takes focus when shown
+ * if it meets the focus conditions of `nk_begin`.
  * ```c
  * void nk_window_show(struct nk_context*, const char *name, enum nk_show_states);
  * ```
@@ -7495,6 +7498,9 @@ struct nk_file_picker_options {
 };
 
 struct nk_file_picker {
+  struct nk_file_picker *next;
+  struct nk_context     *context;
+
   struct nk_allocator           allocator;
   struct nk_file_picker_fs      fs;
   struct nk_file_picker_listing listing;
@@ -7518,10 +7524,18 @@ struct nk_file_picker {
   int error;
 
   nk_bool opened;
-  nk_bool popup_started;
   nk_bool reset_scroll;
 
   struct nk_nav_bookmark return_focus;
+
+  char window_name[48];
+
+  nk_bool window_started;
+  nk_bool focus_entries;
+
+  enum nk_file_picker_result result;
+
+  struct nk_rect bounds;
 };
 
 NK_API nk_bool
@@ -7541,6 +7555,9 @@ nk_file_picker_selected_count(const struct nk_file_picker *picker);
 
 NK_API const char *
 nk_file_picker_selected_path(const struct nk_file_picker *picker, int index);
+
+NK_API void
+nk_file_pickers_draw(struct nk_context *ctx, nk_bool gamepad_input);
 
 #ifndef NK_EDIT_REVERT_SIZE
 #  define NK_EDIT_REVERT_SIZE 1024
@@ -7718,6 +7735,7 @@ struct nk_context {
   struct nk_page_element *freelist;
   unsigned int            count;
   unsigned int            seq;
+  struct nk_file_picker  *file_pickers;
 };
 
 /* ==============================================================
