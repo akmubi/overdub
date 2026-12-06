@@ -5,7 +5,13 @@
 
 #include "vendor_nuklear.h"
 
-#define NK_RUNTIME_FONT_CAPACITY 16
+#define NK_RUNTIME_FONT_CAPACITY 24
+
+enum nk_runtime_font_family {
+  NK_RUNTIME_FONT_INTER,
+  NK_RUNTIME_FONT_MONO,
+  NK_RUNTIME_FONT_SYSTEM,
+};
 
 enum nk_runtime_font_style {
   NK_RUNTIME_FONT_REGULAR,
@@ -16,16 +22,18 @@ enum nk_runtime_font_style {
 };
 
 struct nk_runtime_font_source {
-  void                      *ttf;
-  nk_size                    ttf_size;
-  enum nk_runtime_font_style style;
+  void                       *ttf;
+  nk_size                     ttf_size;
+  enum nk_runtime_font_style  style;
+  enum nk_runtime_font_family family;
 };
 
 struct nk_runtime_font_face {
-  struct nk_font             font; // in the atlas: must not move
-  void                      *ttf;
-  nk_size                    ttf_size;
-  enum nk_runtime_font_style style;
+  struct nk_font              font;
+  void                       *ttf;
+  nk_size                     ttf_size;
+  enum nk_runtime_font_style  style;
+  enum nk_runtime_font_family family;
 };
 
 struct nk_runtime_fonts {
@@ -58,6 +66,6 @@ nk_runtime_fonts_init(struct nk_runtime_fonts             *fonts,
                       int                                  max_glyphs);
 
 struct nk_font *
-nk_runtime_font(struct nk_runtime_fonts *fonts, enum nk_runtime_font_style style);
+nk_runtime_font(struct nk_runtime_fonts *fonts, enum nk_runtime_font_family family, enum nk_runtime_font_style style);
 
 #endif /* NK_FONT_RUNTIME_H */

@@ -7,10 +7,15 @@ FONT_DIR = ROOT / "assets" / "fonts"
 OUTPUT   = ROOT / "src" / "nk_embedded_fonts.h"
 
 FONTS = (
-      ("LiberationMono-Regular.ttf",    "nk_font_regular"),
-      ("LiberationMono-Bold.ttf",       "nk_font_bold"),
-      ("LiberationMono-Italic.ttf",     "nk_font_italic"),
-      ("LiberationMono-BoldItalic.ttf", "nk_font_bold_italic"),
+    ("inter/regular.ttf",                "nk_font_inter_regular"),
+    ("inter/bold.ttf",                   "nk_font_inter_bold"),
+    ("inter/italic.ttf",                 "nk_font_inter_italic"),
+    ("inter/bold_italic.ttf",            "nk_font_inter_bold_italic"),
+
+    ("liberation_mono/regular.ttf",      "nk_font_mono_regular"),
+    ("liberation_mono/bold.ttf",         "nk_font_mono_bold"),
+    ("liberation_mono/italic.ttf",       "nk_font_mono_italic"),
+    ("liberation_mono/bold_italic.ttf",  "nk_font_mono_bold_italic"),
 )
 
 with OUTPUT.open("w", encoding="ascii", newline="\n") as out:

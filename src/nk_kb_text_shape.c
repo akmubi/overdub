@@ -69,14 +69,26 @@ nk_kb_text_baseline(struct nk_kb_text_backend *backend, const struct nk_user_fon
   for (int i = 0; i < backend->num_fonts; ++i) {
     if (backend->fonts[i]->UserData == font) {
       kbts_font_info2_1 info;
+
       NK_MEMSET(&info, 0, sizeof(info));
       info.Base.Size = sizeof(info);
+
       kbts_GetFontInfo2(backend->fonts[i], &info.Base);
-      return info.Ascent * height / info.UnitsPerEm;
+
+      const float scale   = height / info.UnitsPerEm;
+      const float ascent  = (float)info.Ascent * scale;
+      const float descent = NK_ABS((float)info.Descent) * scale;
+
+      const float line_height = ascent + descent;
+      const float leading     = height - line_height;
+
+      return ascent + leading * 0.5f;
     }
   }
+
   return height;
 }
+
 
 static int
 nk_kb_font_covers(kbts_font *font, const char *source, int source_len)

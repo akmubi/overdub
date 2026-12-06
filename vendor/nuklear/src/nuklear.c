@@ -21985,8 +21985,8 @@ nk_widget_text_layout(const struct nk_context *ctx, struct nk_rect bounds, const
     label.y = bounds.y + text->padding.y;
     label.h = NK_MIN(ctx->style.font_size, bounds.h - 2 * text->padding.y);
   } else if (alignment & NK_TEXT_ALIGN_MIDDLE) {
-    label.h = NK_MIN(ctx->style.font_size, NK_MAX(0, bounds.h - 2 * text->padding.y));
-    label.y = bounds.y + (bounds.h - label.h) / 2.0f;
+    label.h = ctx->style.font_size;
+    label.y = bounds.y + (bounds.h - label.h) * 0.5f;
   } else {
     label.y = bounds.y + bounds.h - ctx->style.font_size;
     label.h = ctx->style.font_size;
@@ -24204,13 +24204,13 @@ nk_draw_button(struct nk_command_buffer *out, const struct nk_rect *bounds, nk_f
 NK_INTERN void
 nk_button_content_bounds(struct nk_rect *content, struct nk_rect r, const struct nk_style_button *style)
 {
-  float pad_x = style->padding.x + style->border + style->rounding;
-  float pad_y = style->padding.y + style->border + style->rounding;
+  float pad_x = style->padding.x + style->border;
+  float pad_y = style->padding.y + style->border;
 
   content->x = r.x + pad_x;
   content->y = r.y + pad_y;
-  content->w = r.w - 2.0f * pad_x;
-  content->h = r.h - 2.0f * pad_y;
+  content->w = NK_MAX(0.0f, r.w - 2.0f * pad_x);
+  content->h = NK_MAX(0.0f, r.h - 2.0f * pad_y);
 }
 
 NK_INTERN nk_bool

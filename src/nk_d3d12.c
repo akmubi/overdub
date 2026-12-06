@@ -1164,7 +1164,12 @@ nk_d3d12_preinit(allocator_t perm)
 }
 
 static bool
-nk_d3d12_embedded_font(struct nk_runtime_font_source *source, const void *data, uint64_t size, enum nk_runtime_font_style style)
+nk_d3d12_embedded_font(
+  struct nk_runtime_font_source *source,
+  const void *data,
+  uint64_t size,
+  enum nk_runtime_font_style style,
+  enum nk_runtime_font_family family)
 {
   void *copy = allocator_alloc(g_nk->backing, size, 16);
   if (!copy) {
@@ -1177,6 +1182,7 @@ nk_d3d12_embedded_font(struct nk_runtime_font_source *source, const void *data, 
     .ttf      = copy,
     .ttf_size = size,
     .style    = style,
+    .family   = family,
   };
 
   return true;
@@ -1372,14 +1378,19 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
   }
 
   static const struct {
-    const uint8_t             *data;
-    uint64_t                   size;
-    enum nk_runtime_font_style style;
+    const void                 *data;
+    uint64_t                    size;
+    enum nk_runtime_font_style  style;
+    enum nk_runtime_font_family family;
   } embedded_fonts[] = {
-    {nk_font_regular,     sizeof(nk_font_regular),     NK_RUNTIME_FONT_REGULAR    },
-    {nk_font_bold,        sizeof(nk_font_bold),        NK_RUNTIME_FONT_BOLD       },
-    {nk_font_italic,      sizeof(nk_font_italic),      NK_RUNTIME_FONT_ITALIC     },
-    {nk_font_bold_italic, sizeof(nk_font_bold_italic), NK_RUNTIME_FONT_BOLD_ITALIC},
+    {nk_font_inter_regular,     sizeof(nk_font_inter_regular),     NK_RUNTIME_FONT_REGULAR,     NK_RUNTIME_FONT_INTER},
+    {nk_font_inter_bold,        sizeof(nk_font_inter_bold),        NK_RUNTIME_FONT_BOLD,        NK_RUNTIME_FONT_INTER},
+    {nk_font_inter_italic,      sizeof(nk_font_inter_italic),      NK_RUNTIME_FONT_ITALIC,      NK_RUNTIME_FONT_INTER},
+    {nk_font_inter_bold_italic, sizeof(nk_font_inter_bold_italic), NK_RUNTIME_FONT_BOLD_ITALIC, NK_RUNTIME_FONT_INTER},
+    {nk_font_mono_regular,      sizeof(nk_font_mono_regular),      NK_RUNTIME_FONT_REGULAR,     NK_RUNTIME_FONT_MONO },
+    {nk_font_mono_bold,         sizeof(nk_font_mono_bold),         NK_RUNTIME_FONT_BOLD,        NK_RUNTIME_FONT_MONO },
+    {nk_font_mono_italic,       sizeof(nk_font_mono_italic),       NK_RUNTIME_FONT_ITALIC,      NK_RUNTIME_FONT_MONO },
+    {nk_font_mono_bold_italic,  sizeof(nk_font_mono_bold_italic),  NK_RUNTIME_FONT_BOLD_ITALIC, NK_RUNTIME_FONT_MONO },
   };
 
   static const char *system_fonts[] = {
@@ -1392,7 +1403,7 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
   int font_source_count = 0;
 
   for (int i = 0; i < COUNTOF(embedded_fonts); ++i) {
-    if (!nk_d3d12_embedded_font(&font_sources[font_source_count], embedded_fonts[i].data, embedded_fonts[i].size, embedded_fonts[i].style)) {
+    if (!nk_d3d12_embedded_font(&font_sources[font_source_count], embedded_fonts[i].data, embedded_fonts[i].size, embedded_fonts[i].style, embedded_fonts[i].family)) {
       LOG_ERROR("Failed to allocate embedded font data");
       return false;
     }

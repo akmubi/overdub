@@ -79,77 +79,80 @@
 #define UI_ITEM(C) nk_style_item_color(C)
 
 /* Core surfaces */
-#define UI_C_BG_WINDOW      nk_rgba( 17,  19,  23, 180)
-#define UI_C_BG_PANEL       nk_rgba( 23,  27,  33, 248)
-#define UI_C_BG_PANEL_ALT   nk_rgba( 29,  34,  41, 250)
-#define UI_C_BG_HOVER       nk_rgba( 37,  44,  53, 252)
-#define UI_C_BG_ACTIVE      nk_rgba( 46,  55,  67, 255)
+#define UI_C_BG_WINDOW      nk_rgba( 24,  26,  30, 240)
+#define UI_C_BG_PANEL       nk_rgba( 32,  35,  40, 255)
+#define UI_C_BG_PANEL_ALT   nk_rgba( 41,  45,  51, 255)
+#define UI_C_BG_HOVER       nk_rgba( 49,  54,  62, 255)
+#define UI_C_BG_ACTIVE      nk_rgba( 59,  65,  74, 255)
 
-/* Header */
-#define UI_C_HEADER         nk_rgba( 30,  35,  43, 255)
-#define UI_C_HEADER_HOVER   nk_rgba( 38,  45,  55, 255)
-#define UI_C_HEADER_ACTIVE  nk_rgba( 47,  56,  68, 255)
+/* Headers */
+#define UI_C_HEADER         nk_rgba( 32,  35,  40, 255)
+#define UI_C_HEADER_HOVER   nk_rgba( 41,  45,  51, 255)
+#define UI_C_HEADER_ACTIVE  nk_rgba( 49,  54,  62, 255)
 
 /* Borders */
-#define UI_C_BORDER         nk_rgba( 72,  84,  99, 220)
-#define UI_C_BORDER_SOFT    nk_rgba( 54,  64,  77, 180)
-#define UI_C_BORDER_FOCUS   nk_rgba(218, 105,  88, 245)
+#define UI_C_BORDER         nk_rgba( 66,  71,  80, 255)
+#define UI_C_BORDER_SOFT    nk_rgba( 48,  52,  59, 255)
+#define UI_C_BORDER_FOCUS   nk_rgba(112, 159, 226, 255)
 
-/* Text */
-#define UI_C_TEXT            nk_rgba(235, 238, 243, 255)
-#define UI_C_TEXT_MUTED      nk_rgba(177, 187, 199, 255)
-#define UI_C_TEXT_DIM        nk_rgba(130, 142, 156, 255)
-#define UI_C_TEXT_DISABLED   nk_rgba( 89,  99, 111, 255)
-#define UI_C_PROP_TYPE_TEXT  nk_rgba(218, 156,  62, 255)
-#define UI_C_PROP_VALUE_TEXT nk_rgba(139, 191, 166, 255)
-#define UI_C_PROP_LINK_TEXT  nk_rgba(122, 184, 232, 255)
+/* Typography */
+#define UI_C_TEXT            nk_rgba(233, 235, 239, 255)
+#define UI_C_TEXT_MUTED      nk_rgba(161, 167, 179, 255)
+#define UI_C_TEXT_DIM        nk_rgba(125, 132, 145, 255)
+#define UI_C_TEXT_DISABLED   nk_rgba( 92,  98, 109, 255)
+
+#define UI_C_PROP_TYPE_TEXT  nk_rgba(219, 180, 108, 255)
+#define UI_C_PROP_VALUE_TEXT nk_rgba(113, 190, 145, 255)
+#define UI_C_PROP_LINK_TEXT  nk_rgba(140, 185, 234, 255)
 
 /* Generic controls */
-#define UI_C_CONTROL        nk_rgba( 31,  37,  45, 255)
-#define UI_C_CONTROL_HOVER  nk_rgba( 40,  48,  58, 255)
-#define UI_C_CONTROL_ACTIVE nk_rgba( 50,  60,  72, 255)
+#define UI_C_CONTROL        nk_rgba( 48,  52,  59, 255)
+#define UI_C_CONTROL_HOVER  nk_rgba( 59,  65,  74, 255)
+#define UI_C_CONTROL_ACTIVE nk_rgba( 70,  78,  89, 255)
 
-/* Main accent */
-#define UI_C_ACCENT         nk_rgba(202,  79,  68, 255)
-#define UI_C_ACCENT_HOVER   nk_rgba(221,  95,  80, 255)
-#define UI_C_ACCENT_ACTIVE  nk_rgba(235, 116,  92, 255)
-#define UI_C_ACCENT_TEXT    nk_rgba( 20,  22,  26, 255)
+/* Accent */
+#define UI_C_ACCENT         nk_rgba(112, 159, 226, 255)
+#define UI_C_ACCENT_HOVER   nk_rgba(132, 176, 236, 255)
+#define UI_C_ACCENT_ACTIVE  nk_rgba( 91, 137, 201, 255)
+#define UI_C_ACCENT_TEXT    nk_rgba( 18,  25,  36, 255)
 
 /* Selection */
-#define UI_C_SELECT         nk_rgba( 69,  45,  48, 235)
-#define UI_C_SELECT_HOVER   nk_rgba( 89,  53,  53, 242)
-#define UI_C_SELECT_ACTIVE  nk_rgba(112,  62,  58, 250)
+#define UI_C_SELECT         nk_rgba( 41,  59,  84, 255)
+#define UI_C_SELECT_HOVER   nk_rgba( 49,  72, 102, 255)
+#define UI_C_SELECT_ACTIVE  nk_rgba( 59,  86, 122, 255)
 
 /* Inputs */
-#define UI_C_EDIT           nk_rgba( 14,  17,  21, 255)
-#define UI_C_EDIT_HOVER     nk_rgba( 19,  23,  28, 255)
-#define UI_C_EDIT_ACTIVE    nk_rgba( 24,  29,  35, 255)
+#define UI_C_EDIT           nk_rgba( 19,  21,  25, 255)
+#define UI_C_EDIT_HOVER     nk_rgba( 24,  27,  32, 255)
+#define UI_C_EDIT_ACTIVE    nk_rgba( 28,  32,  38, 255)
 
 /* Scrollbars */
-#define UI_C_SCROLLBAR              nk_rgba( 19,  23,  29, 180)
-#define UI_C_SCROLLBAR_HOVER        nk_rgba( 25,  30,  37, 215)
-#define UI_C_SCROLLBAR_ACTIVE       nk_rgba( 31,  37,  45, 235)
-#define UI_C_SCROLLBAR_CURSOR       nk_rgba( 73,  86, 102, 220)
-#define UI_C_SCROLLBAR_CURSOR_HOVER nk_rgba( 91, 106, 125, 240)
+#define UI_C_SCROLLBAR              nk_rgba(24, 26, 30, 255)
+#define UI_C_SCROLLBAR_HOVER        nk_rgba(32, 35, 40, 255)
+#define UI_C_SCROLLBAR_ACTIVE       nk_rgba(41, 45, 51, 255)
+#define UI_C_SCROLLBAR_CURSOR       nk_rgba(76, 82, 93, 255)
+#define UI_C_SCROLLBAR_CURSOR_HOVER nk_rgba(102,110,124,255)
 
-/* Semantic colors */
-#define UI_C_GREEN         nk_rgba( 74, 177, 116, 255)
-#define UI_C_GREEN_HOVER   nk_rgba( 88, 199, 132, 255)
-#define UI_C_GREEN_TEXT    nk_rgba( 15,  22,  18, 255)
-#define UI_C_GREEN_BORDER  nk_rgba( 48, 127,  81, 255)
+/* Success */
+#define UI_C_GREEN         nk_rgba(113, 190, 145, 255)
+#define UI_C_GREEN_HOVER   nk_rgba(135, 207, 165, 255)
+#define UI_C_GREEN_TEXT    nk_rgba( 18,  30,  23, 255)
+#define UI_C_GREEN_BORDER  nk_rgba( 64, 128,  92, 255)
 
-#define UI_C_RED           nk_rgba(210,  76,  80, 255)
-#define UI_C_RED_HOVER     nk_rgba(229,  93,  96, 255)
-#define UI_C_RED_TEXT      nk_rgba( 20,  20,  23, 255)
-#define UI_C_RED_BORDER    nk_rgba(151,  48,  53, 255)
+/* Errors */
+#define UI_C_RED           nk_rgba(228, 125, 132, 255)
+#define UI_C_RED_HOVER     nk_rgba(241, 150, 155, 255)
+#define UI_C_RED_TEXT      nk_rgba( 36,  18,  21, 255)
+#define UI_C_RED_BORDER    nk_rgba(156,  73,  81, 255)
 
-#define UI_C_ORANGE        nk_rgba(225, 128,  67, 255)
-#define UI_C_GOLD          nk_rgba(231, 177,  83, 255)
-#define UI_C_GOLD_HOVER    nk_rgba(243, 197, 105, 255)
+/* Warnings */
+#define UI_C_ORANGE        nk_rgba(220, 150, 100, 255)
+#define UI_C_GOLD          nk_rgba(219, 180, 108, 255)
+#define UI_C_GOLD_HOVER    nk_rgba(236, 199, 132, 255)
 
-#define UI_C_BLACK         nk_rgba( 10,  12,  15, 255)
+#define UI_C_BLACK         nk_rgba( 12, 14, 17, 255)
 #define UI_C_SLIDER_BAR    UI_C_ACCENT
-#define UI_C_TRANSPARENT   nk_rgba(  0,   0,   0,   0)
+#define UI_C_TRANSPARENT   nk_rgba(  0,  0,  0,   0)
 
 static inline bool
 ui_button_str(struct nk_context *ctx, str_t str)

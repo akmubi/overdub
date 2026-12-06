@@ -15,52 +15,260 @@
 #include <windows.h>
 
 static void
+set_button_colors(struct nk_style_button *button)
+{
+  button->normal          = UI_ITEM(UI_C_CONTROL);
+  button->hover           = UI_ITEM(UI_C_CONTROL_HOVER);
+  button->active          = UI_ITEM(UI_C_CONTROL_ACTIVE);
+  button->border_color    = UI_C_BORDER;
+  button->text_background = UI_C_CONTROL;
+
+  button->text_normal = UI_C_TEXT;
+  button->text_hover  = UI_C_TEXT;
+  button->text_active = UI_C_TEXT;
+}
+
+static void
 set_style(ui_manager_t *manager, struct nk_context *ctx)
 {
   (void)manager;
 
-  nk_style_from_theme(ctx, NK_THEME_DARK_BLUE);
+  const struct nk_color colors[NK_COLOR_COUNT] = {
+    [NK_COLOR_TEXT]                    = UI_C_TEXT,
+    [NK_COLOR_WINDOW]                  = UI_C_BG_WINDOW,
+    [NK_COLOR_HEADER]                  = UI_C_HEADER,
+    [NK_COLOR_BORDER]                  = UI_C_BORDER,
 
-  ctx->style.button.rounding          = 4.0f;
-  ctx->style.selectable.rounding      = 4.0f;
-  ctx->style.edit.rounding            = 4.0f;
-  ctx->style.property.rounding        = 4.0f;
-  ctx->style.combo.rounding           = 4.0f;
-  ctx->style.progress.rounding        = 4.0f;
-  ctx->style.progress.cursor_rounding = 2.0f;
-  ctx->style.scrollh.rounding         = 2.0f;
-  ctx->style.scrollh.rounding_cursor  = 2.0f;
-  ctx->style.tab.rounding             = 4.0f;
+    [NK_COLOR_BUTTON]                  = UI_C_CONTROL,
+    [NK_COLOR_BUTTON_HOVER]            = UI_C_CONTROL_HOVER,
+    [NK_COLOR_BUTTON_ACTIVE]           = UI_C_CONTROL_ACTIVE,
+
+    [NK_COLOR_TOGGLE]                  = UI_C_EDIT,
+    [NK_COLOR_TOGGLE_HOVER]            = UI_C_CONTROL_HOVER,
+    [NK_COLOR_TOGGLE_CURSOR]           = UI_C_ACCENT,
+
+    [NK_COLOR_SELECT]                  = UI_C_BG_PANEL,
+    [NK_COLOR_SELECT_ACTIVE]           = UI_C_SELECT,
+
+    [NK_COLOR_SLIDER]                  = UI_C_EDIT,
+    [NK_COLOR_SLIDER_CURSOR]           = UI_C_ACCENT,
+    [NK_COLOR_SLIDER_CURSOR_HOVER]     = UI_C_ACCENT_HOVER,
+    [NK_COLOR_SLIDER_CURSOR_ACTIVE]    = UI_C_ACCENT_ACTIVE,
+
+    [NK_COLOR_PROPERTY]                = UI_C_CONTROL,
+    [NK_COLOR_EDIT]                    = UI_C_EDIT,
+    [NK_COLOR_EDIT_CURSOR]             = UI_C_TEXT,
+    [NK_COLOR_COMBO]                   = UI_C_CONTROL,
+
+    [NK_COLOR_CHART]                   = UI_C_BG_PANEL,
+    [NK_COLOR_CHART_COLOR]             = UI_C_ACCENT,
+    [NK_COLOR_CHART_COLOR_HIGHLIGHT]   = UI_C_ACCENT_HOVER,
+
+    [NK_COLOR_SCROLLBAR]               = UI_C_SCROLLBAR,
+    [NK_COLOR_SCROLLBAR_CURSOR]        = UI_C_SCROLLBAR_CURSOR,
+    [NK_COLOR_SCROLLBAR_CURSOR_HOVER]  = UI_C_SCROLLBAR_CURSOR_HOVER,
+    [NK_COLOR_SCROLLBAR_CURSOR_ACTIVE] = UI_C_ACCENT,
+
+    [NK_COLOR_TAB_HEADER]              = UI_C_HEADER,
+
+    [NK_COLOR_KNOB]                    = UI_C_CONTROL,
+    [NK_COLOR_KNOB_CURSOR]             = UI_C_ACCENT,
+    [NK_COLOR_KNOB_CURSOR_HOVER]       = UI_C_ACCENT_HOVER,
+    [NK_COLOR_KNOB_CURSOR_ACTIVE]      = UI_C_ACCENT_ACTIVE,
+  };
+
+  nk_style_from_table(ctx, colors);
+
+  struct nk_style *s = &ctx->style;
+
+  /* Navigation */
+  s->nav_highlight = UI_C_BORDER_FOCUS;
+  s->nav_active    = UI_C_ACCENT_HOVER;
 
   /* Window */
-  ctx->style.window.group_border   = 0.0f;
-  ctx->style.window.border         = 1.0f;
-  ctx->style.window.scrollbar_size = nk_vec2(14.0f, 14.0f);
+  s->window.rounding         = 0.0f;
+  s->window.border           = 1.0f;
+  s->window.group_border     = 0.0f;
+  s->window.scrollbar_size   = nk_vec2(10.0f, 10.0f);
+  s->window.scaler           = UI_ITEM(UI_C_TEXT_DIM);
 
-  /* Tab / tree */
-  ctx->style.tab.indent = 12.0f;
+  s->window.padding          = nk_vec2(6.0f, 6.0f);
+  s->window.spacing          = nk_vec2(4.0f, 4.0f);
+  s->window.group_padding    = nk_vec2(4.0f, 4.0f);
+
+  /* Window header */
+  s->window.header.normal = UI_ITEM(UI_C_HEADER);
+  s->window.header.hover  = UI_ITEM(UI_C_HEADER_HOVER);
+  s->window.header.active = UI_ITEM(UI_C_HEADER_ACTIVE);
+
+  s->window.header.label_normal = UI_C_TEXT_MUTED;
+  s->window.header.label_hover  = UI_C_TEXT;
+  s->window.header.label_active = UI_C_TEXT;
+
+  s->window.header.close_button.hover       = UI_ITEM(UI_C_RED_BORDER);
+  s->window.header.close_button.active      = UI_ITEM(UI_C_RED);
+  s->window.header.close_button.text_active = UI_C_RED_TEXT;
+  s->window.header.minimize_button.hover    = UI_ITEM(UI_C_CONTROL_HOVER);
+  s->window.header.minimize_button.active   = UI_ITEM(UI_C_CONTROL_ACTIVE);
+
+  /* Buttons */
+  s->button.rounding = 3.0f;
+  s->button.padding  = nk_vec2(4.0f, 2.0f);
+
+  s->contextual_button.normal   = nk_style_item_hide();
+  s->contextual_button.hover    = UI_ITEM(UI_C_BG_HOVER);
+  s->contextual_button.active   = UI_ITEM(UI_C_BG_ACTIVE);
+  s->contextual_button.rounding = 3.0f;
+
+  s->menu_button.normal   = nk_style_item_hide();
+  s->menu_button.hover    = UI_ITEM(UI_C_BG_HOVER);
+  s->menu_button.active   = UI_ITEM(UI_C_BG_ACTIVE);
+  s->menu_button.rounding = 3.0f;
+
+  /* Selectable widgets */
+  s->selectable.normal  = nk_style_item_hide();
+  s->selectable.hover   = UI_ITEM(UI_C_BG_HOVER);
+  s->selectable.pressed = UI_ITEM(UI_C_BG_ACTIVE);
+
+  s->selectable.normal_active  = UI_ITEM(UI_C_SELECT);
+  s->selectable.hover_active   = UI_ITEM(UI_C_SELECT_HOVER);
+  s->selectable.pressed_active = UI_ITEM(UI_C_SELECT_ACTIVE);
+
+  s->selectable.rounding = 3.0f;
+  s->selectable.padding  = nk_vec2(4.0f, 2.0f);
 
   /* Checkbox / option */
-  ctx->style.checkbox.padding = nk_vec2(2.0f, 2.0f);
-  ctx->style.checkbox.border  = 1.0f;
+  s->checkbox.normal = UI_ITEM(UI_C_EDIT);
+  s->checkbox.hover  = UI_ITEM(UI_C_CONTROL_HOVER);
+  s->checkbox.active = UI_ITEM(UI_C_CONTROL_ACTIVE);
 
-  ctx->style.option = ctx->style.checkbox;
+  s->checkbox.cursor_normal = UI_ITEM(UI_C_ACCENT);
+  s->checkbox.cursor_hover  = UI_ITEM(UI_C_ACCENT_HOVER);
+
+  s->checkbox.border_color = UI_C_BORDER;
+  s->checkbox.border       = 1.0f;
+  s->checkbox.padding      = nk_vec2(2.0f, 2.0f);
+  s->checkbox.spacing      = 6.0f;
+
+  s->option = s->checkbox;
 
   /* Slider */
-  ctx->style.slider.bar_height = 6.0f;
+  s->slider.bar_normal = UI_C_EDIT;
+  s->slider.bar_hover  = UI_C_CONTROL;
+  s->slider.bar_active = UI_C_CONTROL_ACTIVE;
+  s->slider.bar_filled = UI_C_SLIDER_BAR;
+
+  s->slider.bar_height  = 4.0f;
+  s->slider.cursor_size = nk_vec2(12.0f, 12.0f);
+  s->slider.rounding    = 2.0f;
+
+  set_button_colors(&s->slider.inc_button);
+  set_button_colors(&s->slider.dec_button);
+
+  /* Knob */
+  s->knob.knob_normal = UI_C_CONTROL;
+  s->knob.knob_hover  = UI_C_CONTROL_HOVER;
+  s->knob.knob_active = UI_C_CONTROL_ACTIVE;
 
   /* Progress */
-  ctx->style.progress.padding = nk_vec2(2.0f, 2.0f);
-  ctx->style.progress.border  = 1.0f;
+  s->progress.normal = UI_ITEM(UI_C_EDIT);
+  s->progress.hover  = UI_ITEM(UI_C_EDIT_HOVER);
+  s->progress.active = UI_ITEM(UI_C_EDIT_ACTIVE);
 
-  /* Scrollbar */
-  ctx->style.scrollh.padding         = nk_vec2(1.0f, 1.0f);
-  ctx->style.scrollh.cursor_min_size = ctx->style.window.scrollbar_size.x;
+  s->progress.padding         = nk_vec2(2.0f, 2.0f);
+  s->progress.border          = 1.0f;
+  s->progress.border_color    = UI_C_BORDER;
+  s->progress.rounding        = 3.0f;
+  s->progress.cursor_rounding = 2.0f;
 
-  ctx->style.scrollv = ctx->style.scrollh;
+  /* Scrollbars */
+  s->scrollh.normal = UI_ITEM(UI_C_SCROLLBAR);
+  s->scrollh.hover  = UI_ITEM(UI_C_SCROLLBAR_HOVER);
+  s->scrollh.active = UI_ITEM(UI_C_SCROLLBAR_ACTIVE);
+
+  s->scrollh.cursor_normal = UI_ITEM(UI_C_SCROLLBAR_CURSOR);
+  s->scrollh.cursor_hover  = UI_ITEM(UI_C_SCROLLBAR_CURSOR_HOVER);
+  s->scrollh.cursor_active = UI_ITEM(UI_C_ACCENT);
+
+  s->scrollh.padding         = nk_vec2(1.0f, 1.0f);
+  s->scrollh.rounding        = 3.0f;
+  s->scrollh.rounding_cursor = 3.0f;
+  s->scrollh.cursor_min_size = 16.0f;
+
+  set_button_colors(&s->scrollh.inc_button);
+  set_button_colors(&s->scrollh.dec_button);
+
+  s->scrollv = s->scrollh;
 
   /* Edit */
-  ctx->style.edit.cursor_size = 1.0f;
+  s->edit.normal = UI_ITEM(UI_C_EDIT);
+  s->edit.hover  = UI_ITEM(UI_C_EDIT_HOVER);
+  s->edit.active = UI_ITEM(UI_C_EDIT_ACTIVE);
+
+  s->edit.selected_normal      = UI_C_SELECT_ACTIVE;
+  s->edit.selected_hover       = UI_C_SELECT_ACTIVE;
+  s->edit.selected_text_normal = UI_C_TEXT;
+  s->edit.selected_text_hover  = UI_C_TEXT;
+
+  s->edit.border_color   = UI_C_BORDER;
+  s->edit.border         = 1.0f;
+  s->edit.rounding       = 3.0f;
+  s->edit.cursor_size    = 1.0f;
+  s->edit.scrollbar_size = s->window.scrollbar_size;
+  s->edit.scrollbar      = s->scrollv;
+
+  /* Properties */
+  s->property.normal = UI_ITEM(UI_C_CONTROL);
+  s->property.hover  = UI_ITEM(UI_C_CONTROL_HOVER);
+  s->property.active = UI_ITEM(UI_C_CONTROL_ACTIVE);
+
+  s->property.rounding = 3.0f;
+
+  set_button_colors(&s->property.inc_button);
+  set_button_colors(&s->property.dec_button);
+
+  s->property.inc_button.normal = nk_style_item_hide();
+  s->property.dec_button.normal = nk_style_item_hide();
+
+  s->property.edit.normal = UI_ITEM(UI_C_CONTROL);
+  s->property.edit.hover  = UI_ITEM(UI_C_CONTROL_HOVER);
+  s->property.edit.active = UI_ITEM(UI_C_EDIT_ACTIVE);
+
+  s->property.edit.selected_normal = UI_C_SELECT_ACTIVE;
+  s->property.edit.selected_hover  = UI_C_SELECT_ACTIVE;
+  s->property.edit.scrollbar       = s->scrollv;
+  s->property.edit.scrollbar_size  = s->window.scrollbar_size;
+
+  /* Combos */
+  s->combo.normal = UI_ITEM(UI_C_CONTROL);
+  s->combo.hover  = UI_ITEM(UI_C_CONTROL_HOVER);
+  s->combo.active = UI_ITEM(UI_C_CONTROL_ACTIVE);
+
+  s->combo.rounding = 3.0f;
+
+  set_button_colors(&s->combo.button);
+
+  s->combo.button.normal = nk_style_item_hide();
+  s->combo.button.hover  = nk_style_item_hide();
+  s->combo.button.active = nk_style_item_hide();
+
+  /* Tabs / trees */
+  s->tab.indent       = 12.0f;
+  s->tab.rounding     = 3.0f;
+  s->tab.border       = 0.0f;
+  s->tab.border_color = UI_C_BORDER_SOFT;
+
+  s->tab.tab_minimize_button.normal = nk_style_item_hide();
+  s->tab.tab_minimize_button.hover  = nk_style_item_hide();
+  s->tab.tab_minimize_button.active = nk_style_item_hide();
+
+  s->tab.tab_maximize_button = s->tab.tab_minimize_button;
+
+  s->tab.node_minimize_button.normal = nk_style_item_hide();
+  s->tab.node_minimize_button.hover  = nk_style_item_hide();
+  s->tab.node_minimize_button.active = nk_style_item_hide();
+
+  s->tab.node_maximize_button = s->tab.node_minimize_button;
 }
 
 static void

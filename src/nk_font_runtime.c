@@ -107,13 +107,13 @@ nk_runtime_fonts_init(struct nk_runtime_fonts             *fonts,
 }
 
 struct nk_font *
-nk_runtime_font(struct nk_runtime_fonts *fonts, enum nk_runtime_font_style style)
+nk_runtime_font(struct nk_runtime_fonts *fonts, enum nk_runtime_font_family family, enum nk_runtime_font_style style)
 {
   for (int i = 0; i < fonts->face_count; ++i) {
-    if (fonts->faces[i].style == style) {
-      return &fonts->faces[i].font;
+    struct nk_runtime_font_face *face = &fonts->faces[i];
+    if (face->family == family && face->style == style) {
+      return &face->font;
     }
   }
   return NULL;
 }
-
