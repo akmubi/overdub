@@ -1,8 +1,12 @@
+-I../include
+-I../vendor
 -Ioverdub/include
 -Ioverdub/vendor
 -xc
 -std=c11
+--target=x86_64-pc-windows-msvc
 -fms-extensions
+-fms-compatibility
 -DWIN32_LEAN_AND_MEAN
 -DNOMINMAX
 -D_CRT_SECURE_NO_WARNINGS

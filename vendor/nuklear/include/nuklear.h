@@ -272,6 +272,7 @@ struct nk_style_combo;
 struct nk_style_tab;
 struct nk_style_window_header;
 struct nk_style_window;
+struct nk_interaction_allocator;
 
 enum {
   nk_false,
@@ -540,6 +541,15 @@ nk_init_default(struct nk_context *, const struct nk_user_font *);
  */
 NK_API nk_bool
 nk_init_fixed(struct nk_context *, void *memory, nk_size size, const struct nk_user_font *);
+
+NK_API nk_bool
+nk_init_fixed_with_interactions(
+  struct nk_context *ctx,
+  void *memory,
+  nk_size size,
+  const struct nk_user_font *font,
+  const struct nk_interaction_allocator *allocator
+);
 
 /**
  * # nk_init
@@ -7070,16 +7080,44 @@ struct nk_pool {
  * Value widgets are adjusted with the directions after NK_KEY_NAV_ACTIVATE, until it or
  * NK_KEY_NAV_CANCEL. An active edit field keeps the keys. Moving the real mouse ends navigation.
  */
+#ifndef NK_NAV_INITIAL_STOPS
+#  define NK_NAV_INITIAL_STOPS 64
+#endif
+
 #ifndef NK_NAV_MAX_STOPS
-#  define NK_NAV_MAX_STOPS 1024
+#  define NK_NAV_MAX_STOPS 65536
+#endif
+
+#ifndef NK_NAV_INITIAL_SCROLLS
+#  define NK_NAV_INITIAL_SCROLLS 8
 #endif
 
 #ifndef NK_NAV_MAX_SCROLLS
-#  define NK_NAV_MAX_SCROLLS 64
+#  define NK_NAV_MAX_SCROLLS 1024
+#endif
+
+#ifndef NK_POINTER_INITIAL_TARGETS
+#  define NK_POINTER_INITIAL_TARGETS 32
+#endif
+
+#ifndef NK_POINTER_MAX_TARGETS
+#  define NK_POINTER_MAX_TARGETS 16384
 #endif
 
 #ifndef NK_NAV_MAX_WINDOWS
 #  define NK_NAV_MAX_WINDOWS 32
+#endif
+
+#ifndef NK_NAV_FIXED_STOPS
+#  define NK_NAV_FIXED_STOPS 1024
+#endif
+
+#ifndef NK_POINTER_FIXED_TARGETS
+#  define NK_POINTER_FIXED_TARGETS 1024
+#endif
+
+#ifndef NK_NAV_FIXED_SCROLLS
+#  define NK_NAV_FIXED_SCROLLS 64
 #endif
 
 enum nk_nav_stop_flags {
@@ -7286,9 +7324,11 @@ struct nk_nav {
   nk_bool                  suppress;
   int                      current;
   int                      count[2];
-  struct nk_nav_stop       stops[2][NK_NAV_MAX_STOPS];
+  int                      capacity[2];
+  struct nk_nav_stop      *stops[2];
   int                      scroll_count[2];
-  struct nk_nav_scroll     scrolls[2][NK_NAV_MAX_SCROLLS];
+  int                      scroll_capacity[2];
+  struct nk_nav_scroll    *scrolls[2];
   struct nk_nav_activation activation;
 };
 
@@ -7380,10 +7420,6 @@ struct nk_text_cache {
   nk_size                      misses;
 };
 
-#ifndef NK_POINTER_MAX_TARGETS
-#  define NK_POINTER_MAX_TARGETS 1024
-#endif
-
 enum nk_pointer_target_flags {
   NK_POINTER_TARGET_CAPTURE = NK_FLAG(0)
 };
@@ -7420,16 +7456,61 @@ struct nk_pointer {
 
   nk_bool down;
 
-  int current;
-  int count[2];
-
-  struct nk_pointer_target targets[2][NK_POINTER_MAX_TARGETS];
+  int                       current;
+  int                       count[2];
+  int                       capacity[2];
+  struct nk_pointer_target *targets[2];
 
   nk_bool        physical_down;
   struct nk_vec2 physical_click;
   nk_bool        physical_pressed;
   nk_bool        physical_released;
   struct nk_vec2 physical_release;
+};
+
+enum nk_interaction_storage_kind {
+  NK_INTERACTION_STORAGE_NAV,
+  NK_INTERACTION_STORAGE_POINTER,
+  NK_INTERACTION_STORAGE_SCROLL,
+
+  NK_INTERACTION_STORAGE_COUNT,
+};
+
+typedef void *(*nk_interaction_resize_fn)(
+  nk_handle userdata,
+  enum nk_interaction_storage_kind kind,
+  int buffer,
+  void *memory,
+  nk_size old_size,
+  nk_size new_size
+);
+
+struct nk_interaction_allocator {
+  nk_handle                userdata;
+  nk_interaction_resize_fn resize;
+};
+
+struct nk_interaction_stats {
+  nk_uint frames;
+
+  int nav_count;
+  int nav_peak;
+
+  int pointer_count;
+  int pointer_peak;
+
+  int scroll_count;
+  int scroll_peak;
+
+  int hidden_count;
+  int hidden_peak;
+
+  int direct_count;
+  int direct_peak;
+
+  nk_uint nav_overflows;
+  nk_uint pointer_overflows;
+  nk_uint scroll_overflows;
 };
 
 struct nk_context {
@@ -7464,12 +7545,15 @@ struct nk_context {
   struct nk_command_buffer overlay;
 
   /** text shaping and its optional cache (nk_text_memory_init) */
-  struct nk_text_cache   text_cache;
-  struct nk_nav          nav;
-  struct nk_pointer      pointer;
-  struct nk_edit_revert  edit_revert;
-  float                  edit_blink;
-  struct nk_text_backend text_backend;
+  struct nk_text_cache            text_cache;
+  struct nk_nav                   nav;
+  struct nk_pointer               pointer;
+  struct nk_interaction_stats     interaction_stats;
+  struct nk_interaction_allocator interaction_allocator;
+  struct nk_allocator             interaction_default_allocator;
+  struct nk_edit_revert           edit_revert;
+  float                           edit_blink;
+  struct nk_text_backend          text_backend;
 
   struct nk_rect window_maximize_bounds;
 

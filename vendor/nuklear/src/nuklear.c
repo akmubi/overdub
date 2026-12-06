@@ -8,6 +8,12 @@
 #  define NK_PROFILE_SCOPE_END(SCOPE)
 #endif
 
+#if defined(BUILD_DEBUG)
+#  define NK_INTERACTION_DIAG(...) do { __VA_ARGS__; } while (0)
+#else
+#  define NK_INTERACTION_DIAG(...) ((void)0)
+#endif
+
 /* ===============================================================
  *
  *                              MATH
@@ -10424,6 +10430,148 @@ nk_pointer_released(const struct nk_context *ctx, nk_hash id)
   return id != 0 && ctx->pointer.released == id;
 }
 
+NK_INTERN nk_bool
+nk_interaction_reserve(
+  struct nk_context *ctx,
+  enum nk_interaction_storage_kind kind,
+  int buffer,
+  void **memory,
+  int *capacity,
+  int required,
+  int initial,
+  int limit,
+  nk_size element_size)
+{
+  int     next;
+  nk_size old_size;
+  nk_size new_size;
+  void   *result;
+
+  if (required <= *capacity) {
+    return nk_true;
+  }
+
+  if (required > limit || !ctx->interaction_allocator.resize) {
+    return nk_false;
+  }
+
+  next = *capacity > 0 ? *capacity : NK_MIN(initial, limit);
+  if (next <= 0) {
+    return nk_false;
+  }
+
+  while (next < required) {
+    if (next > limit / 2) {
+      next = limit;
+    } else {
+      next *= 2;
+    }
+  }
+
+  if (element_size == 0 || (nk_size)next > (nk_size)-1 / element_size) {
+    return nk_false;
+  }
+
+  old_size = (nk_size)*capacity * element_size;
+  new_size = (nk_size)next * element_size;
+
+  result = ctx->interaction_allocator.resize(
+    ctx->interaction_allocator.userdata,
+    kind,
+    buffer,
+    *memory,
+    old_size,
+    new_size);
+
+  if (!result) {
+    return nk_false;
+  }
+
+  *memory   = result;
+  *capacity = next;
+  return nk_true;
+}
+
+
+NK_INTERN nk_bool
+nk_pointer_reserve(
+  struct nk_context *ctx,
+  int buffer,
+  int required)
+{
+  struct nk_pointer *p = &ctx->pointer;
+
+  void *memory = p->targets[buffer];
+
+  if (!nk_interaction_reserve(
+        ctx,
+        NK_INTERACTION_STORAGE_POINTER,
+        buffer,
+        &memory,
+        &p->capacity[buffer],
+        required,
+        NK_POINTER_INITIAL_TARGETS,
+        NK_POINTER_MAX_TARGETS,
+        sizeof(struct nk_pointer_target))) {
+    return nk_false;
+  }
+
+  p->targets[buffer] = memory;
+
+  return nk_true;
+}
+
+NK_INTERN nk_bool
+nk_nav_reserve(
+  struct nk_context *ctx,
+  int buffer,
+  int required)
+{
+  struct nk_nav *nav = &ctx->nav;
+
+  void *memory = nav->stops[buffer];
+
+  if (!nk_interaction_reserve(
+        ctx,
+        NK_INTERACTION_STORAGE_NAV,
+        buffer,
+        &memory,
+        &nav->capacity[buffer],
+        required,
+        NK_NAV_INITIAL_STOPS,
+        NK_NAV_MAX_STOPS,
+        sizeof(struct nk_nav_stop))) {
+    return nk_false;
+  }
+
+  nav->stops[buffer] = memory;
+
+  return nk_true;
+}
+
+NK_INTERN nk_bool
+nk_nav_scroll_reserve(struct nk_context *ctx, int buffer, int required)
+{
+  struct nk_nav *nav    = &ctx->nav;
+  void          *memory = nav->scrolls[buffer];
+
+  if (!nk_interaction_reserve(
+        ctx,
+        NK_INTERACTION_STORAGE_SCROLL,
+        buffer,
+        &memory,
+        &nav->scroll_capacity[buffer],
+        required,
+        NK_NAV_INITIAL_SCROLLS,
+        NK_NAV_MAX_SCROLLS,
+        sizeof(struct nk_nav_scroll))) {
+    return nk_false;
+  }
+
+  nav->scrolls[buffer] = memory;
+  return nk_true;
+}
+
 NK_LIB void
 nk_pointer_register(
   struct nk_context *ctx,
@@ -10443,8 +10591,20 @@ nk_pointer_register(
 
   p = &ctx->pointer;
 
-  if (p->count[p->current] >= NK_POINTER_MAX_TARGETS) {
-    NK_ASSERT(0 && "pointer target capacity exceeded");
+  /* invisible targets cannot receive a new pointer gesture */
+  /* keep them registered only while they own an existing gesture */
+  if (p->owner != id) {
+    if (bounds.w <= 0.0f || bounds.h <= 0.0f || clip.w <= 0.0f || clip.h <= 0.0f) {
+      return;
+    }
+
+    if (!NK_INTERSECT(bounds.x, bounds.y, bounds.w, bounds.h, clip.x, clip.y, clip.w, clip.h)) {
+      return;
+    }
+  }
+
+  if (!nk_pointer_reserve(ctx, p->current, p->count[p->current] + 1)) {
+    NK_INTERACTION_DIAG(ctx->interaction_stats.pointer_overflows++);
     return;
   }
 
@@ -11419,7 +11579,7 @@ nk_nav_register(struct nk_context *ctx, nk_hash id, struct nk_rect bounds, nk_fl
     flags |= NK_NAV_STOP_HIDDEN;
   }
 
-  if (nav->count[nav->current] < NK_NAV_MAX_STOPS) {
+  if (nk_nav_reserve(ctx, nav->current, nav->count[nav->current] + 1)) {
     stop         = &nav->stops[nav->current][nav->count[nav->current]++];
     stop->id     = id;
     stop->scope  = layout->id;
@@ -11438,6 +11598,9 @@ nk_nav_register(struct nk_context *ctx, nk_hash id, struct nk_rect bounds, nk_fl
     stop->scroll_y     = (layout->flags & NK_WINDOW_NO_SCROLLBAR_V) ? 0 : layout->offset_y;
     stop->scroll_max_x = layout->prev_max_x;
     stop->scroll_max_y = layout->prev_max_y;
+  } else {
+    NK_INTERACTION_DIAG(ctx->interaction_stats.nav_overflows++);
+    return nk_false;
   }
 
   if (id != nav->focus) {
@@ -14596,6 +14759,181 @@ nk_style_load_all_cursors(struct nk_context *ctx, const struct nk_cursor *cursor
  *                          CONTEXT
  *
  * ===============================================================*/
+NK_INTERN void *
+nk_interaction_default_resize(
+  nk_handle userdata,
+  enum nk_interaction_storage_kind kind,
+  int buffer,
+  void *memory,
+  nk_size old_size,
+  nk_size new_size)
+{
+  struct nk_allocator *allocator = (struct nk_allocator *)userdata.ptr;
+  void                *result;
+
+  NK_UNUSED(kind);
+  NK_UNUSED(buffer);
+
+  if (new_size == 0) {
+    if (memory) {
+      allocator->free(allocator->userdata, memory);
+    }
+    return 0;
+  }
+
+  /* nuklear's allocator callback is not necessarily realloc-compatible */
+  result = allocator->alloc(allocator->userdata, 0, new_size);
+  if (!result) {
+    return 0;
+  }
+
+  if (memory) {
+    NK_MEMCPY(result, memory, NK_MIN(old_size, new_size));
+    allocator->free(allocator->userdata, memory);
+  }
+  return result;
+}
+
+NK_INTERN void
+nk_interaction_use_default_allocator(struct nk_context *ctx, const struct nk_allocator *allocator)
+{
+  ctx->interaction_default_allocator      = *allocator;
+  ctx->interaction_allocator.userdata.ptr = &ctx->interaction_default_allocator;
+  ctx->interaction_allocator.resize       = nk_interaction_default_resize;
+}
+
+NK_INTERN nk_bool
+nk_interaction_init_dynamic(struct nk_context *ctx)
+{
+  for (int i = 0; i < 2; ++i) {
+    if (!nk_nav_reserve(ctx, i, NK_NAV_INITIAL_STOPS) ||
+        !nk_pointer_reserve(ctx, i, NK_POINTER_INITIAL_TARGETS) ||
+        !nk_nav_scroll_reserve(ctx, i, NK_NAV_INITIAL_SCROLLS)) {
+      return nk_false;
+    }
+  }
+  return nk_true;
+}
+
+NK_INTERN void
+nk_interaction_storage_free(struct nk_context *ctx)
+{
+  struct nk_interaction_allocator *a = &ctx->interaction_allocator;
+  for (int i = 0; i < 2; ++i) {
+    if (a->resize) {
+      if (ctx->nav.stops[i]) {
+        a->resize(
+          a->userdata,
+          NK_INTERACTION_STORAGE_NAV,
+          i,
+          ctx->nav.stops[i],
+          (nk_size)ctx->nav.capacity[i] * sizeof(struct nk_nav_stop),
+          0);
+      }
+
+      if (ctx->pointer.targets[i]) {
+        a->resize(
+          a->userdata,
+          NK_INTERACTION_STORAGE_POINTER,
+          i,
+          ctx->pointer.targets[i],
+          (nk_size)ctx->pointer.capacity[i] * sizeof(struct nk_pointer_target),
+          0);
+      }
+
+      if (ctx->nav.scrolls[i]) {
+        a->resize(
+          a->userdata,
+          NK_INTERACTION_STORAGE_SCROLL,
+          i,
+          ctx->nav.scrolls[i],
+          (nk_size)ctx->nav.scroll_capacity[i] * sizeof(struct nk_nav_scroll),
+          0);
+      }
+    }
+
+    ctx->nav.stops[i]    = 0;
+    ctx->nav.capacity[i] = 0;
+    ctx->nav.count[i]    = 0;
+
+    ctx->pointer.targets[i]  = 0;
+    ctx->pointer.capacity[i] = 0;
+    ctx->pointer.count[i]    = 0;
+
+    ctx->nav.scrolls[i]         = 0;
+    ctx->nav.scroll_capacity[i] = 0;
+    ctx->nav.scroll_count[i]    = 0;
+  }
+
+  nk_zero_struct(ctx->interaction_allocator);
+  nk_zero_struct(ctx->interaction_default_allocator);
+}
+
+
+NK_INTERN void *
+nk_interaction_fixed_take(
+  nk_byte **memory,
+  nk_size *remaining,
+  nk_size size,
+  nk_size align)
+{
+  nk_size padding = 0;
+
+  void *result = nk_buffer_align(
+    *memory,
+    align,
+    &padding,
+    NK_BUFFER_FRONT);
+
+  if (padding > *remaining ||
+      size > *remaining - padding) {
+    return 0;
+  }
+
+  *memory += padding + size;
+  *remaining -= padding + size;
+
+  return result;
+}
+
+NK_INTERN nk_bool
+nk_interaction_init_fixed(struct nk_context *ctx, nk_byte **memory, nk_size *remaining)
+{
+  for (int i = 0; i < 2; ++i) {
+    ctx->nav.stops[i] =
+      nk_interaction_fixed_take(
+        memory,
+        remaining,
+        NK_NAV_FIXED_STOPS * sizeof(struct nk_nav_stop),
+        NK_ALIGNOF(struct nk_nav_stop));
+
+    ctx->pointer.targets[i] =
+      nk_interaction_fixed_take(
+        memory,
+        remaining,
+        NK_POINTER_FIXED_TARGETS * sizeof(struct nk_pointer_target),
+        NK_ALIGNOF(struct nk_pointer_target));
+
+    ctx->nav.scrolls[i] =
+      nk_interaction_fixed_take(
+        memory,
+        remaining,
+        NK_NAV_FIXED_SCROLLS * sizeof(struct nk_nav_scroll),
+        NK_ALIGNOF(struct nk_nav_scroll));
+
+    if (!ctx->nav.stops[i] || !ctx->pointer.targets[i] || !ctx->nav.scrolls[i]) {
+      nk_interaction_storage_free(ctx);
+      return nk_false;
+    }
+
+    ctx->nav.capacity[i]        = NK_NAV_FIXED_STOPS;
+    ctx->pointer.capacity[i]    = NK_POINTER_FIXED_TARGETS;
+    ctx->nav.scroll_capacity[i] = NK_NAV_FIXED_SCROLLS;
+  }
+
+  return nk_true;
+}
+
 NK_INTERN void
 nk_setup(struct nk_context *ctx, const struct nk_user_font *font)
 {
@@ -14636,59 +14974,117 @@ nk_init_default(struct nk_context *ctx, const struct nk_user_font *font)
 NK_API nk_bool
 nk_init_fixed(struct nk_context *ctx, void *memory, nk_size size, const struct nk_user_font *font)
 {
-  NK_ASSERT(memory);
-
-  if (!memory) {
-    return 0;
+  nk_byte *remaining_memory = memory;
+  if (!ctx || !memory || !size) {
+    return nk_false;
   }
 
   nk_setup(ctx, font);
+  if (!nk_interaction_init_fixed(ctx, &remaining_memory, &size) || !size) {
+    nk_interaction_storage_free(ctx);
+    return nk_false;
+  }
+
+  nk_buffer_init_fixed(&ctx->memory, remaining_memory, size);
+  ctx->use_pool = nk_false;
+  return nk_true;
+}
+
+NK_API nk_bool
+nk_init_fixed_with_interactions(
+  struct nk_context *ctx,
+  void *memory,
+  nk_size size,
+  const struct nk_user_font *font,
+  const struct nk_interaction_allocator *allocator)
+{
+  if (!ctx || !memory || !size || !allocator || !allocator->resize) {
+    return nk_false;
+  }
+
+  nk_setup(ctx, font);
+
+  ctx->interaction_allocator = *allocator;
+  if (!nk_interaction_init_dynamic(ctx)) {
+    nk_interaction_storage_free(ctx);
+    return nk_false;
+  }
+
   nk_buffer_init_fixed(&ctx->memory, memory, size);
   ctx->use_pool = nk_false;
-  return 1;
+  return nk_true;
 }
 
 NK_API nk_bool
 nk_init_custom(struct nk_context *ctx, struct nk_buffer *cmds, struct nk_buffer *pool, const struct nk_user_font *font)
 {
-  NK_ASSERT(cmds);
-  NK_ASSERT(pool);
-
-  if (!cmds || !pool) {
-    return 0;
+  if (!ctx || !cmds || !pool) {
+    return nk_false;
   }
 
   nk_setup(ctx, font);
+
   ctx->memory = *cmds;
 
-  if (pool->type == NK_BUFFER_FIXED) {
-    /* take memory from buffer and alloc fixed pool */
-    nk_pool_init_fixed(&ctx->pool, pool->memory.ptr, pool->memory.size);
-  } else {
-    /* create dynamic pool from buffer allocator */
-    struct nk_allocator *alloc = &pool->pool;
+  if (pool->type == NK_BUFFER_DYNAMIC) {
+    nk_interaction_use_default_allocator(ctx, &pool->pool);
 
-    nk_pool_init(&ctx->pool, alloc, NK_POOL_DEFAULT_CAPACITY);
+    if (!nk_interaction_init_dynamic(ctx)) {
+      nk_interaction_storage_free(ctx);
+      return nk_false;
+    }
+  } else if (cmds->type == NK_BUFFER_DYNAMIC) {
+    nk_interaction_use_default_allocator(ctx, &cmds->pool);
+    if (!nk_interaction_init_dynamic(ctx)) {
+      nk_interaction_storage_free(ctx);
+      return nk_false;
+    }
+  } else {
+    nk_byte *memory = (nk_byte *)cmds->memory.ptr;
+    nk_size  size   = cmds->memory.size;
+
+    /* do not repartition a command buffer that already contains allocations */
+    if (!memory || cmds->allocated != 0 || cmds->size != cmds->memory.size) {
+      return nk_false;
+    }
+
+    if (!nk_interaction_init_fixed(ctx, &memory, &size) || !size) {
+      nk_interaction_storage_free(ctx);
+      return nk_false;
+    }
+
+    nk_buffer_init_fixed(&ctx->memory, memory, size);
   }
 
+  if (pool->type == NK_BUFFER_FIXED) {
+    nk_pool_init_fixed(&ctx->pool, pool->memory.ptr, pool->memory.size);
+  } else {
+    nk_pool_init(&ctx->pool, &pool->pool, NK_POOL_DEFAULT_CAPACITY);
+  }
   ctx->use_pool = nk_true;
-  return 1;
+  return nk_true;
 }
+
 
 NK_API nk_bool
 nk_init(struct nk_context *ctx, const struct nk_allocator *alloc, const struct nk_user_font *font)
 {
-  NK_ASSERT(alloc);
-
-  if (!alloc) {
-    return 0;
+  if (!ctx || !alloc || !alloc->alloc || !alloc->free) {
+    return nk_false;
   }
 
   nk_setup(ctx, font);
+
+  nk_interaction_use_default_allocator( ctx, alloc);
+  if (!nk_interaction_init_dynamic(ctx)) {
+    nk_interaction_storage_free(ctx);
+    return nk_false;
+  }
+
   nk_buffer_init(&ctx->memory, alloc, NK_DEFAULT_COMMAND_BUFFER_SIZE);
   nk_pool_init(&ctx->pool, alloc, NK_POOL_DEFAULT_CAPACITY);
   ctx->use_pool = nk_true;
-  return 1;
+  return nk_true;
 }
 
 #ifdef NK_INCLUDE_COMMAND_USERDATA
@@ -14716,6 +15112,7 @@ nk_free(struct nk_context *ctx)
     return;
   }
 
+  nk_interaction_storage_free(ctx);
   nk_buffer_free(&ctx->memory);
 
   if (ctx->use_pool) {
@@ -14736,6 +15133,45 @@ nk_free(struct nk_context *ctx)
   ctx->count    = 0;
 }
 
+#if defined(BUILD_DEBUG)
+
+NK_INTERN void
+nk_interaction_collect_stats(struct nk_context *ctx)
+{
+  struct nk_interaction_stats *stats = &ctx->interaction_stats;
+
+  const struct nk_nav      *nav     = &ctx->nav;
+  const struct nk_pointer  *pointer = &ctx->pointer;
+  const struct nk_nav_stop *stops   = nav->stops[nav->current];
+
+  stats->frames++;
+
+  stats->nav_count     = nav->count[nav->current];
+  stats->pointer_count = pointer->count[pointer->current];
+  stats->scroll_count  = nav->scroll_count[nav->current];
+
+  stats->hidden_count = 0;
+  stats->direct_count = 0;
+
+  for (int i = 0; i < stats->nav_count; ++i) {
+    if (stops[i].flags & NK_NAV_STOP_HIDDEN) {
+      stats->hidden_count++;
+    }
+
+    if (stops[i].flags & NK_NAV_STOP_DIRECT) {
+      stats->direct_count++;
+    }
+  }
+
+  stats->nav_peak     = NK_MAX(stats->nav_peak,     stats->nav_count);
+  stats->pointer_peak = NK_MAX(stats->pointer_peak, stats->pointer_count);
+  stats->scroll_peak  = NK_MAX(stats->scroll_peak,  stats->scroll_count);
+  stats->hidden_peak  = NK_MAX(stats->hidden_peak,  stats->hidden_count);
+  stats->direct_peak  = NK_MAX(stats->direct_peak,  stats->direct_count);
+}
+
+#endif
+
 NK_API void
 nk_clear(struct nk_context *ctx)
 {
@@ -14753,6 +15189,8 @@ nk_clear(struct nk_context *ctx)
   } else {
     nk_buffer_reset(&ctx->memory, NK_BUFFER_FRONT);
   }
+
+  NK_INTERACTION_DIAG(nk_interaction_collect_stats(ctx));
 
   nk_nav_next_frame(ctx);
   nk_pointer_next_frame(ctx);
@@ -20203,16 +20641,19 @@ nk_group_scrolled_end(struct nk_context *ctx)
   NK_ASSERT(g->parent);
   parent = g->parent;
 
-  if (ctx->nav.enabled && !(g->flags & NK_WINDOW_NO_SCROLLBAR_V) && g->offset_y &&
-      ctx->nav.scroll_count[ctx->nav.current] < NK_NAV_MAX_SCROLLS) {
-    struct nk_nav_scroll *target = &ctx->nav.scrolls[ctx->nav.current][ctx->nav.scroll_count[ctx->nav.current]++];
+  if (ctx->nav.enabled && !(g->flags & NK_WINDOW_NO_SCROLLBAR_V) && g->offset_y) {
+    if (nk_nav_scroll_reserve(ctx, ctx->nav.current, ctx->nav.scroll_count[ctx->nav.current] + 1)) {
+      struct nk_nav_scroll *target = &ctx->nav.scrolls[ctx->nav.current][ctx->nav.scroll_count[ctx->nav.current]++];
 
-    target->window = win->name;
-    target->x      = (g->flags & NK_WINDOW_NO_SCROLLBAR_H) ? 0 : g->offset_x;
-    target->y      = g->offset_y;
-    target->max_x  = g->prev_max_x;
-    target->max_y  = g->prev_max_y;
-    target->area   = g->bounds.w * g->bounds.h;
+      target->window = win->name;
+      target->x      = (g->flags & NK_WINDOW_NO_SCROLLBAR_H) ? 0 : g->offset_x;
+      target->y      = g->offset_y;
+      target->max_x  = g->prev_max_x;
+      target->max_y  = g->prev_max_y;
+      target->area   = g->bounds.w * g->bounds.h;
+    } else {
+      NK_INTERACTION_DIAG(ctx->interaction_stats.scroll_overflows++);
+    }
   }
 
   /* dummy window */

@@ -10,6 +10,7 @@
 #include "sigscan.h"
 #include "unreal.h"
 #include "pool.h"
+#include "mod.h"
 
 /* Helpers */
 #ifndef OVERDUB_NO_HELPERS

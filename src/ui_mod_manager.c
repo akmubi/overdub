@@ -98,6 +98,22 @@ draw_key_value(struct nk_context *ctx, struct nk_grid_state *state, str_t key, s
 }
 
 static void
+draw_error(struct nk_context *ctx, str_t message)
+{
+  if (str_is_empty(message)) {
+    return;
+  }
+
+  struct nk_text_options options = {
+    .alignment = NK_TEXT_LEFT,
+    .flags     = NK_TEXT_OPTION_WRAP | NK_TEXT_OPTION_SELECTABLE | NK_TEXT_OPTION_AUTO_HEIGHT,
+    .color     = UI_C_RED,
+  };
+
+  ui_str_ex(ctx, message, &options);
+}
+
+static void
 form_key_value_begin(struct nk_context *ctx, struct nk_grid *grid, struct nk_grid_state *state,
                      str_t key, str_t key_desc, struct nk_color key_color)
 {
@@ -875,10 +891,7 @@ draw_code_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *m
       draw_key_value(ctx, &runtime_grid, STR_LIT("Running:"), STR_BOOL(m->dll.active),            (m->dll.active) ? UI_C_GREEN : UI_C_RED, false);
 
       if (m->dll.err_stage != MOD_DLL_ERROR_NONE) {
-        str_t err_msg = err_msg_as_str(m->dll.err_msg);
-        if (!str_is_empty(err_msg)) {
-          draw_key_value(ctx, &runtime_grid, STR_LIT("Error:"), err_msg, UI_C_RED, false);
-        }
+        draw_error(ctx, err_msg_as_str(m->dll.err_msg));
       }
 
       nk_layout_row_dynamic(ctx, 28.0f, 3);
@@ -959,10 +972,7 @@ draw_assets_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t 
         draw_key_value(ctx, &runtime_grid, STR_LIT("Mount state:"), mod_asset_state_to_str(m->asset.state), UI_C_TEXT, false);
         draw_key_value(ctx, &runtime_grid, STR_LIT("Priority:"), str_fmt(tmp.alloc, "%d", m->asset.priority), UI_C_TEXT, false);
         if (m->asset.state == MOD_ASSET_STATE_ERROR) {
-          str_t err_msg = err_msg_as_str(m->asset.last_error);
-          if (!str_is_empty(err_msg)) {
-            draw_key_value(ctx, &runtime_grid, STR_LIT("Error:"), err_msg, UI_C_RED, false);
-          }
+          draw_error(ctx, err_msg_as_str(m->asset.last_error));
         }
       }
       temp_end(tmp);
@@ -990,7 +1000,7 @@ draw_lua_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_t *m)
     if (nk_tree_state_push(ctx, NK_TREE_NODE, "Runtime", &ui->inspector.lua_runtime_open)) {
       draw_key_value(ctx, &runtime_grid, STR_LIT("Running:"), STR_BOOL(m->lua.active), m->lua.active ? UI_C_GREEN : UI_C_RED, false);
       if (m->lua.err_msg.len > 0) {
-        draw_key_value(ctx, &runtime_grid, STR_LIT("Error:"), err_msg_as_str(m->lua.err_msg), UI_C_RED, false);
+        draw_error(ctx, err_msg_as_str(m->lua.err_msg));
       }
       nk_tree_pop(ctx);
     }
@@ -1042,17 +1052,14 @@ draw_blueprints_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manage
         {
           temp_t tmp = temp_begin();
           {
-            draw_key_value(ctx, &runtime_grid, STR_LIT("Active:"),   STR_BOOL(rt->active),                     (rt->active) ? UI_C_GREEN : UI_C_RED, false);
-            draw_key_value(ctx, &runtime_grid, STR_LIT("Instance:"), str_fmt(tmp.alloc, "%p", rt->actor), UI_C_TEXT,                            false);
+            draw_key_value(ctx, &runtime_grid, STR_LIT("Active:"),   STR_BOOL(rt->active), (rt->active) ? UI_C_GREEN : UI_C_RED, false);
+            draw_key_value(ctx, &runtime_grid, STR_LIT("Instance:"), str_fmt(tmp.alloc, "%p", rt->actor), UI_C_TEXT, false);
           }
           temp_end(tmp);
         }
 
         if (rt->err_stage != MOD_BP_ERROR_NONE) {
-          str_t err_msg = err_msg_as_str(rt->err_msg);
-          if (!str_is_empty(err_msg)) {
-            draw_key_value(ctx, &runtime_grid, STR_LIT("Error:"), err_msg, UI_C_RED, false);
-          }
+          draw_error(ctx, err_msg_as_str(rt->err_msg));
         }
 
         nk_layout_row_dynamic(ctx, 28.0f, 1);

@@ -7,10 +7,7 @@ mod_init(mod_handle_t mod)
   return true;
 }
 
-MOD_ABI_VERSION_ENTRY()
-{
-  return MOD_ABI_VERSION;
-}
+MOD_DECLARE_ABI_VERSION();
 
 MOD_ENTRY()
 {

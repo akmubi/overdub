@@ -27,6 +27,12 @@
     }                         \
   } while (0)
 
+#if defined(BUILD_DEBUG)
+#  define NK_D3D12_DIAG(...) do { __VA_ARGS__; } while (0)
+#else
+#  define NK_D3D12_DIAG(...) ((void)0)
+#endif
+
 #define DXGI_SWAPCHAIN_PRESENT_VTIDX       (8)
 #define DXGI_SWAPCHAIN_RESIZEBUFFERS_VTIDX (13)
 
@@ -93,6 +99,8 @@ typedef enum nk_d3d12_snapshot_state_e {
   NK_D3D12_SNAPSHOT_READING,
 } nk_d3d12_snapshot_state_t;
 
+#if defined(BUILD_DEBUG)
+
 typedef struct nk_d3d12_geom_buffer_stats_s {
   uint64_t used;
   uint64_t peak_used;
@@ -131,6 +139,8 @@ typedef struct nk_d3d12_geom_stats_s {
   uint64_t last_report_rejected;
   uint64_t no_free_snapshot;
 } nk_d3d12_geom_stats_t;
+
+#endif
 
 struct nk_d3d12_state {
   arena_t     arena;
@@ -192,6 +202,7 @@ struct nk_d3d12_state {
 
   /* nuklear */
   struct nk_context         nk_ctx;
+  arena_t                   interaction_arenas[NK_INTERACTION_STORAGE_COUNT][2];
   struct nk_buffer          nk_cmds; // command buffer for nk_convert
   struct nk_runtime_fonts   fonts;
   struct nk_font           *font_faces[NK_RUNTIME_FONT_CAPACITY];
@@ -220,11 +231,93 @@ struct nk_d3d12_state {
   unsigned int height;
   bool         inited;
 
+#if defined(BUILD_DEBUG)
   nk_d3d12_geom_stats_t geom_stats;
+#endif
 };
 
 static struct nk_d3d12_state *g_nk           = NULL;
 static SRWLOCK                g_nk_font_lock = SRWLOCK_INIT;
+
+static void *
+nk_d3d12_interaction_resize(
+  nk_handle userdata,
+  enum nk_interaction_storage_kind kind,
+  int buffer,
+  void *memory,
+  nk_size old_size,
+  nk_size new_size)
+{
+  struct nk_d3d12_state *state = userdata.ptr;
+
+  uint64_t limit;
+  arena_t *arena;
+
+  if (!state || (unsigned int)kind >= NK_INTERACTION_STORAGE_COUNT || buffer < 0 || buffer >= 2) {
+    return NULL;
+  }
+
+  arena = &state->interaction_arenas[kind][buffer];
+  if (new_size == 0) {
+    arena_destroy(arena);
+    return NULL;
+  }
+
+  switch (kind) {
+    case NK_INTERACTION_STORAGE_NAV:
+      limit = (uint64_t)NK_NAV_MAX_STOPS * sizeof(struct nk_nav_stop);
+      break;
+
+    case NK_INTERACTION_STORAGE_POINTER:
+      limit = (uint64_t)NK_POINTER_MAX_TARGETS * sizeof(struct nk_pointer_target);
+      break;
+
+    case NK_INTERACTION_STORAGE_SCROLL:
+      limit = (uint64_t)NK_NAV_MAX_SCROLLS * sizeof(struct nk_nav_scroll);
+      break;
+
+    default:
+      return NULL;
+  }
+
+  if (new_size > limit) {
+    return NULL;
+  }
+
+  if (!memory) {
+    if (arena->backing) {
+      return NULL;
+    }
+
+    /* reserve address space for the hard limit, but commit physical memory on demand */
+    *arena = arena_new_dynamic(limit + 4096, 4096);
+    if (!arena->backing) {
+      return NULL;
+    }
+
+    void *result = allocator_alloc(arena_allocator(arena), new_size, 16);
+    if (!result) {
+      arena_destroy(arena);
+      return NULL;
+    }
+
+    return result;
+  }
+
+#if defined(BUILD_DEBUG)
+  uint64_t old_committed = arena->committed;
+#endif
+  void    *result        = allocator_resize(arena_allocator(arena), memory, old_size, new_size, 16);
+  if (!result) {
+    return NULL;
+  }
+
+#if defined(BUILD_DEBUG)
+  LOG_DEBUG("UI registry[%d][%d]: grew %llu -> %llu bytes (committed=%llu, previous_committed=%llu)",
+            (int)kind, buffer, (uint64_t)old_size, (uint64_t)new_size, arena->committed, old_committed);
+#endif
+  return result;
+}
 
 static bool
 nk_d3d12_geom_storage_init(nk_d3d12_geom_storage_t *storage, int slot, const char *name, uint64_t initial, uint64_t limit)
@@ -264,7 +357,9 @@ nk_d3d12_geom_storage_grow(nk_d3d12_geom_storage_t *storage, uint64_t size)
   }
 
   uint64_t old_capacity  = storage->capacity;
+#if defined(BUILD_DEBUG)
   uint64_t old_committed = storage->arena.committed;
+#endif
   void *memory = allocator_resize(arena_allocator(&storage->arena), storage->memory, old_capacity, size, 16);
   if (!memory) {
     return false;
@@ -276,10 +371,12 @@ nk_d3d12_geom_storage_grow(nk_d3d12_geom_storage_t *storage, uint64_t size)
   }
 
   storage->capacity = size;
+#if defined(BUILD_DEBUG)
   if (storage->arena.committed != old_committed) {
     LOG_DEBUG("CPU geometry[%d] %s: grew %llu -> %llu bytes (committed=%llu)",
               storage->slot, storage->name, old_capacity, size, storage->arena.committed);
   }
+#endif
   return true;
 }
 
@@ -673,6 +770,7 @@ nk_d3d12_ensure_geometry_upload(UINT idx, uint64_t vb_required, uint64_t ib_requ
     g_nk->ib_capacity[idx] = ib_new;
   }
 
+#if defined(BUILD_DEBUG)
   uint64_t total = 0;
   for (UINT i = 0; i < CONFIG_NK_D3D12_MAX_BACK_BUFFERS; ++i) {
     total += g_nk->vb_capacity[i] + g_nk->ib_capacity[i];
@@ -680,6 +778,7 @@ nk_d3d12_ensure_geometry_upload(UINT idx, uint64_t vb_required, uint64_t ib_requ
 
   LOG_DEBUG("GPU geometry[%u]: vertex=%llu -> %llu, index=%llu -> %llu bytes; total=%.2f MiB",
             idx, vb_old, vb_new, ib_old, ib_new, (double)total / (double)MB);
+#endif
   return true;
 
 fail:
@@ -1083,6 +1182,38 @@ nk_d3d12_embedded_font(struct nk_runtime_font_source *source, const void *data, 
   return true;
 }
 
+static void
+nk_d3d12_interaction_memory_report(const struct nk_context *ctx)
+{
+  uint64_t nav     = ((uint64_t)ctx->nav.capacity[0] + (uint64_t)ctx->nav.capacity[1]) * sizeof(struct nk_nav_stop);
+  uint64_t pointer = ((uint64_t)ctx->pointer.capacity[0] + (uint64_t)ctx->pointer.capacity[1]) * sizeof(struct nk_pointer_target);
+  uint64_t scroll  = ((uint64_t)ctx->nav.scroll_capacity[0] + (uint64_t)ctx->nav.scroll_capacity[1]) * sizeof(struct nk_nav_scroll);
+
+  uint64_t committed = 0;
+  uint64_t reserved = 0;
+
+  for (int kind = 0; kind < NK_INTERACTION_STORAGE_COUNT; ++kind) {
+    for (int i = 0; i < 2; ++i) {
+      const arena_t *arena = &g_nk->interaction_arenas[kind][i];
+
+      committed += arena->committed;
+      reserved  += arena->reserved;
+    }
+  }
+
+  LOG_DEBUG("UI registry capacities: nav=[%d,%d], pointer=[%d,%d], scroll=[%d,%d]",
+            ctx->nav.capacity[0],
+            ctx->nav.capacity[1],
+            ctx->pointer.capacity[0],
+            ctx->pointer.capacity[1],
+            ctx->nav.scroll_capacity[0],
+            ctx->nav.scroll_capacity[1]);
+
+  LOG_DEBUG("UI registry storage: nav=%llu, pointer=%llu, scroll=%llu, total=%llu bytes",
+            nav, pointer, scroll, nav + pointer + scroll);
+  LOG_DEBUG("UI registry memory: committed=%llu, reserved=%llu bytes", committed, reserved);
+}
+
 static bool
 nk_d3d12_init_impl(IDXGISwapChain *swap)
 {
@@ -1333,11 +1464,41 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
   ASSERT(g_nk->nk_mem != NULL);
 
   nk_buffer_init_fixed(&g_nk->nk_cmds, g_nk->cmd_buf, CONFIG_NK_CMD_BUF_SIZE);
-  if (!nk_init_fixed(&g_nk->nk_ctx, g_nk->nk_mem, CONFIG_NK_INTERNAL_STATE_SIZE, NULL)) {
-    LOG_ERROR("%d: nk_init_fixed failed", __LINE__);
+  struct nk_interaction_allocator interaction_allocator = {
+    .userdata = {
+      .ptr = g_nk,
+    },
+    .resize = nk_d3d12_interaction_resize,
+  };
+
+  if (!nk_init_fixed_with_interactions(&g_nk->nk_ctx, g_nk->nk_mem, CONFIG_NK_INTERNAL_STATE_SIZE, NULL, &interaction_allocator)) {
+    LOG_ERROR("%d: Nuklear interaction initialization failed", __LINE__);
     return false;
   }
+
   g_nk->context_inited = true;
+
+  {
+    const struct nk_context *ctx = &g_nk->nk_ctx;
+
+    LOG_DEBUG("UI memory: context=%llu, nav=%llu, pointer=%llu, stats=%llu bytes",
+              (uint64_t)sizeof(*ctx),
+              (uint64_t)sizeof(ctx->nav),
+              (uint64_t)sizeof(ctx->pointer),
+              (uint64_t)sizeof(ctx->interaction_stats));
+
+    LOG_DEBUG("UI registry records: nav_stop=%llu, pointer_target=%llu, nav_scroll=%llu bytes",
+              (uint64_t)sizeof(struct nk_nav_stop),
+              (uint64_t)sizeof(struct nk_pointer_target),
+              (uint64_t)sizeof(struct nk_nav_scroll));
+
+    nk_d3d12_interaction_memory_report(ctx);
+
+    LOG_DEBUG("UI registry capacities per frame: nav=%d, pointer=%d, scroll=%d",
+              NK_NAV_MAX_STOPS,
+              NK_POINTER_MAX_TARGETS,
+              NK_NAV_MAX_SCROLLS);
+  }
 
   if (!nk_text_memory_init_fixed(&g_nk->nk_ctx, CONFIG_NK_TEXT_CACHE_SIZE)) {
     LOG_ERROR("%d: nk_text_memory_init_fixed failed", __LINE__);
@@ -1445,6 +1606,15 @@ nk_d3d12_cleanup(void)
   nk_d3d12_geom_destroy();
   arena_destroy(&g_nk->arena);
 
+  for (int kind = 0; kind < NK_INTERACTION_STORAGE_COUNT; ++kind) {
+    for (int i = 0; i < 2; ++i) {
+      arena_t *arena = &g_nk->interaction_arenas[kind][i];
+      if (arena->backing) {
+        arena_destroy(arena);
+      }
+    }
+  }
+
   /* The descriptor itself belongs to globals.perm.
    * It remains valid after destroying the renderer arena. */
   mem_zero(g_nk, sizeof(*g_nk));
@@ -1495,6 +1665,8 @@ nk_d3d12_init(IDXGISwapChain *swap)
   }
   return false;
 }
+
+#if defined(BUILD_DEBUG)
 
 static void
 nk_d3d12_geom_sample_buffer(nk_d3d12_geom_buffer_stats_t *stats, const struct nk_buffer *buffer)
@@ -1561,6 +1733,107 @@ nk_d3d12_geom_log_buffer(const char *name, const nk_d3d12_geom_buffer_stats_t *s
             name, stats->used, stats->peak_used, capacity, stats->needed, stats->peak_needed);
 }
 
+static bool
+nk_d3d12_rect_equal(struct nk_rect a, struct nk_rect b)
+{
+  return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+static void
+nk_d3d12_interaction_overlap_report(const struct nk_context *ctx)
+{
+  const struct nk_nav     *nav     = &ctx->nav;
+  const struct nk_pointer *pointer = &ctx->pointer;
+
+  /* called after nk_clear(): the previous buffers contain the completed frame */
+  int nav_buffer     = !nav->current;
+  int pointer_buffer = !pointer->current;
+
+  const struct nk_nav_stop       *stops   = nav->stops[nav_buffer];
+  const struct nk_pointer_target *targets = pointer->targets[pointer_buffer];
+
+  int nav_count     = nav->count[nav_buffer];
+  int pointer_count = pointer->count[pointer_buffer];
+
+  int shared_id       = 0;
+  int shared_geometry = 0;
+  int shared_window   = 0;
+  int pointer_only    = 0;
+
+  for (int i = 0; i < pointer_count; ++i) {
+    const struct nk_pointer_target *target = &targets[i];
+
+    bool found         = false;
+    bool same_geometry = false;
+    bool same_window  = false;
+
+    for (int j = 0; j < nav_count; ++j) {
+      const struct nk_nav_stop *stop = &stops[j];
+      if (target->id != stop->id) {
+        continue;
+      }
+
+      found = true;
+      if (target->window == stop->window) {
+        same_window = true;
+      }
+
+      if (nk_d3d12_rect_equal(target->bounds, stop->bounds) &&
+          nk_d3d12_rect_equal(target->clip, stop->clip)) {
+        same_geometry = true;
+      }
+    }
+
+    if (found) {
+      shared_id++;
+
+      if (same_geometry) {
+        shared_geometry++;
+      }
+
+      if (same_window) {
+        shared_window++;
+      }
+    } else {
+      pointer_only++;
+    }
+  }
+
+  LOG_DEBUG("Interaction overlap: shared_id=%d, shared_geometry=%d, shared_window=%d, pointer_only=%d",
+            shared_id, shared_geometry, shared_window, pointer_only);
+}
+
+static void
+nk_d3d12_interaction_report(const struct nk_context *ctx)
+{
+  const struct nk_interaction_stats *s = &ctx->interaction_stats;
+
+  LOG_DEBUG("Interaction registry: frames=%u, nav=%d/%d, pointer=%d/%d, scroll=%d/%d",
+            s->frames,
+            s->nav_count, NK_NAV_MAX_STOPS,
+            s->pointer_count, NK_POINTER_MAX_TARGETS,
+            s->scroll_count, NK_NAV_MAX_SCROLLS);
+
+  LOG_DEBUG("Interaction registry peaks: nav=%d/%d, pointer=%d/%d, scroll=%d/%d",
+            s->nav_peak, NK_NAV_MAX_STOPS,
+            s->pointer_peak, NK_POINTER_MAX_TARGETS,
+            s->scroll_peak, NK_NAV_MAX_SCROLLS);
+
+  LOG_DEBUG("Interaction navigation: hidden=%d, peak_hidden=%d, direct=%d, peak_direct=%d",
+            s->hidden_count,
+            s->hidden_peak,
+            s->direct_count,
+            s->direct_peak);
+
+  LOG_DEBUG("Interaction overflows: nav=%u, pointer=%u, scroll=%u",
+            s->nav_overflows,
+            s->pointer_overflows,
+            s->scroll_overflows);
+
+  nk_d3d12_interaction_overlap_report(ctx);
+  nk_d3d12_interaction_memory_report(ctx);
+}
+
 static void
 nk_d3d12_geom_report(nk_d3d12_geom_stats_t *stats)
 {
@@ -1577,6 +1850,8 @@ nk_d3d12_geom_report(nk_d3d12_geom_stats_t *stats)
 
   stats->last_report_ms       = now;
   stats->last_report_rejected = stats->rejected;
+
+  nk_d3d12_interaction_report(&g_nk->nk_ctx);
 
   LOG_DEBUG("Geometry: attempts=%llu, published=%llu, rejected=%llu",
             stats->attempts, stats->published, stats->rejected);
@@ -1611,23 +1886,27 @@ nk_d3d12_geom_report(nk_d3d12_geom_stats_t *stats)
   }
 }
 
+#endif
+
 void
 nk_d3d12_commit(struct nk_context *ctx)
 {
-  nk_d3d12_geom_stats_t *stats = &g_nk->geom_stats;
-
   PROF_SCOPE_BEGIN("nk_d3d12.commit", commit);
 
+#if defined(BUILD_DEBUG)
+  nk_d3d12_geom_stats_t *stats = &g_nk->geom_stats;
   stats->attempts += 1;
+#endif
 
   int write_idx = nk_d3d12_snapshot_begin_write();
-
   if (write_idx < 0) {
-    stats->no_free_snapshot += 1;
-    stats->rejected         += 1;
+    NK_D3D12_DIAG(stats->no_free_snapshot += 1);
+    NK_D3D12_DIAG(stats->rejected         += 1);
 
     nk_clear(ctx);
+#if defined(BUILD_DEBUG)
     nk_d3d12_geom_report(stats);
+#endif
 
     PROF_SCOPE_END(commit);
     return;
@@ -1635,7 +1914,7 @@ nk_d3d12_commit(struct nk_context *ctx)
 
   nk_d3d12_snapshot_t *snap = &g_nk->snap[write_idx];
   nk_d3d12_snapshot_storage_t *storage = &g_nk->snap_storage[write_idx];
-  stats->command_capacity = storage->commands.capacity / sizeof(nk_d3d12_draw_cmd_t);
+  NK_D3D12_DIAG(stats->command_capacity = storage->commands.capacity / sizeof(nk_d3d12_draw_cmd_t));
 
   snap->vertex_count  = 0;
   snap->index_count   = 0;
@@ -1644,7 +1923,7 @@ nk_d3d12_commit(struct nk_context *ctx)
   snap->viewport_h    = g_nk->height;
 
   if (!snap->vertices || !snap->indices || !snap->commands) {
-    stats->invalid_geometry += 1;
+    NK_D3D12_DIAG(stats->invalid_geometry += 1);
     goto reject;
   }
 
@@ -1684,9 +1963,11 @@ nk_d3d12_commit(struct nk_context *ctx)
 
   PROF_SCOPE_END(convert);
 
+#if defined(BUILD_DEBUG)
   nk_d3d12_geom_sample_buffer(&stats->vertex_buffer,  &vbuf);
   nk_d3d12_geom_sample_buffer(&stats->index_buffer,   &ibuf);
   nk_d3d12_geom_sample_buffer(&stats->command_buffer, &g_nk->nk_cmds);
+#endif
 
   uint64_t vertex_count = vbuf.allocated / sizeof(nk_d3d12_vertex_t);
   uint64_t index_count  = ibuf.allocated / sizeof(nk_draw_index);
@@ -1694,16 +1975,18 @@ nk_d3d12_commit(struct nk_context *ctx)
   uint64_t cmd_count  = 0;
   uint64_t idx_offset = 0;
 
+#if defined(BUILD_DEBUG)
   nk_d3d12_geom_sample_counts(stats, vertex_count, index_count, 0);
 
   if (convert_result != NK_CONVERT_SUCCESS) {
     nk_d3d12_geom_sample_result(stats, convert_result);
   }
+#endif
 
   /* A failed grow is sticky for this conversion, including temporary
    * vertex allocations used by anti-aliased geometry. Never publish it. */
   if (storage->vertices.failed || storage->indices.failed) {
-    stats->allocation_failures += 1;
+    NK_D3D12_DIAG(stats->allocation_failures += 1);
     goto reject;
   }
 
@@ -1722,10 +2005,12 @@ nk_d3d12_commit(struct nk_context *ctx)
     }
   }
 
+#if defined(BUILD_DEBUG)
   nk_d3d12_geom_sample_counts(stats, vertex_count, index_count, cmd_count);
+#endif
 
   if (cmd_count > CONFIG_NK_D3D12_MAX_DRAW_CMDS) {
-    stats->draw_command_overflow += 1;
+    NK_D3D12_DIAG(stats->draw_command_overflow += 1);
     goto reject;
   }
 
@@ -1741,7 +2026,7 @@ nk_d3d12_commit(struct nk_context *ctx)
       index_count  > UINT32_MAX ||
       idx_offset  != index_count ||
       (index_count != 0 && vertex_count == 0)) {
-    stats->invalid_geometry += 1;
+    NK_D3D12_DIAG(stats->invalid_geometry += 1);
     goto reject;
   }
 
@@ -1754,12 +2039,12 @@ nk_d3d12_commit(struct nk_context *ctx)
     }
 
     if (!nk_d3d12_geom_storage_grow(&storage->commands, new_capacity)) {
-      stats->allocation_failures += 1;
+      NK_D3D12_DIAG(stats->allocation_failures += 1);
       goto reject;
     }
   }
 
-  stats->command_capacity = storage->commands.capacity / sizeof(nk_d3d12_draw_cmd_t);
+  NK_D3D12_DIAG(stats->command_capacity = storage->commands.capacity / sizeof(nk_d3d12_draw_cmd_t));
 
   cmd_count  = 0;
   idx_offset = 0;
@@ -1789,9 +2074,10 @@ nk_d3d12_commit(struct nk_context *ctx)
 
   nk_d3d12_snapshot_publish(write_idx);
 
+#if defined(BUILD_DEBUG)
   stats->published += 1;
-
   nk_d3d12_geom_report(stats);
+#endif
 
   PROF_SCOPE_END(commit);
   return;
@@ -1805,9 +2091,10 @@ reject:
 
   nk_d3d12_snapshot_cancel_write(write_idx);
 
+#if defined(BUILD_DEBUG)
   stats->rejected += 1;
-
   nk_d3d12_geom_report(stats);
+#endif
 
   PROF_SCOPE_END(commit);
 }

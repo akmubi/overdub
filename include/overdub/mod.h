@@ -17,8 +17,9 @@ MOD_EXTERN_C_BEGIN
 
 /* Public ABI */
 
-#define MOD_ABI_VERSION_EXPORT "mod_abi_version"
-#define MOD_ENTRY_EXPORT       "mod_entry"
+#define MOD_ABI_VERSION_EXPORT      "mod_abi_version"
+#define MOD_ABI_VERSION_DATA_EXPORT "mod_abi_version_data"
+#define MOD_ENTRY_EXPORT            "mod_entry"
 
 typedef uint64_t mod_handle_t;
 typedef uint64_t mod_cfg_handle_t;
@@ -229,12 +230,11 @@ mod_logf(mod_handle_t mod, log_level_t level, const char *fmt, ...) ATTR_FORMAT(
 MOD_API void
 mod_logv(mod_handle_t mod, log_level_t level, const char *fmt, va_list args);
 
-#define MOD_ABI_VERSION_ENTRY() MOD_EXTERN_C MOD_EXPORT mod_version_t    MOD_CALL mod_abi_version(void)
-#define MOD_ENTRY()             MOD_EXTERN_C MOD_EXPORT const mod_api_t *MOD_CALL mod_entry(void)
+#define MOD_ENTRY()               MOD_EXTERN_C MOD_EXPORT const mod_api_t *MOD_CALL mod_entry(void)
+#define MOD_DECLARE_ABI_VERSION() MOD_EXTERN_C MOD_EXPORT const mod_version_t       mod_abi_version_data = MOD_ABI_VERSION
 
 #endif /* OVERDUB_NO_HELPERS */
 
 MOD_EXTERN_C_END
 
 #endif /* OVERDUB_MOD_H */
-

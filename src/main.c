@@ -929,7 +929,9 @@ game_left_stick_neutralize(void)
     axis->delivered_value = 0.0f;
 
     process_analog_input_event_real(axis->self, event);
+#if defined(BUILD_DEBUG)
     LOG_DEBUG("Neutralizing game left stick axis %d", i);
+#endif
   }
 }
 
@@ -943,10 +945,11 @@ game_left_stick_sync(void)
   bool  requested = ui_manager_wants_left_stick(&globals.ui_manager);
 
   g_left_stick.owner = input_stick_owner_update(previous, requested, x, y);
+#if defined(BUILD_DEBUG)
   if (previous != g_left_stick.owner) {
-    LOG_DEBUG("Left stick ownership: %d -> %d, x=%.3f, y=%.3f",
-              (int)previous, (int)g_left_stick.owner, x, y);
+    LOG_DEBUG("Left stick ownership: %d -> %d, x=%.3f, y=%.3f", (int)previous, (int)g_left_stick.owner, x, y);
   }
+#endif
 
   if (previous == INPUT_STICK_OWNER_GAME && g_left_stick.owner != INPUT_STICK_OWNER_GAME) {
     game_left_stick_neutralize();

@@ -2554,6 +2554,7 @@ struct mod_pe_file_s {
   IMAGE_FILE_HEADER     file_header;
   IMAGE_SECTION_HEADER *sections;
   uint32_t              size_of_headers;
+  IMAGE_DATA_DIRECTORY  export_directory;
   IMAGE_DATA_DIRECTORY  import_directory;
   bool                  is_pe64;
 };
@@ -2603,9 +2604,17 @@ mod_pe_file_parse(str_t file, mod_pe_file_t *pe)
     }
 
     mem_copy(&optional, file.data + optional_offset, sizeof(optional));
-    pe->size_of_headers  = optional.SizeOfHeaders;
-    pe->import_directory = optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    pe->is_pe64          = true;
+
+    if (optional.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_EXPORT) {
+      pe->export_directory = optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    }
+
+    if (optional.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_IMPORT) {
+      pe->import_directory = optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    }
+
+    pe->size_of_headers = optional.SizeOfHeaders;
+    pe->is_pe64         = true;
   } else if (optional_magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
     IMAGE_OPTIONAL_HEADER32 optional = {0};
     if (pe->file_header.SizeOfOptionalHeader < sizeof(optional)) {
@@ -2613,9 +2622,17 @@ mod_pe_file_parse(str_t file, mod_pe_file_t *pe)
     }
 
     mem_copy(&optional, file.data + optional_offset, sizeof(optional));
-    pe->size_of_headers  = optional.SizeOfHeaders;
-    pe->import_directory = optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    pe->is_pe64          = false;
+
+    if (optional.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_EXPORT) {
+      pe->export_directory = optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    }
+
+    if (optional.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_IMPORT) {
+      pe->import_directory = optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    }
+
+    pe->size_of_headers = optional.SizeOfHeaders;
+    pe->is_pe64         = false;
   } else {
     return false;
   }
@@ -2697,6 +2714,154 @@ mod_pe_read_cstr(mod_pe_file_t *pe, uint32_t rva)
   return str_make(data, len);
 }
 
+typedef enum {
+  MOD_PE_EXPORT_NOT_FOUND,
+  MOD_PE_EXPORT_FOUND,
+  MOD_PE_EXPORT_INVALID,
+} mod_pe_export_result_t;
+
+static mod_pe_export_result_t
+mod_pe_find_export(mod_pe_file_t *pe, str_t name, uint32_t *rva_out)
+{
+  IMAGE_DATA_DIRECTORY directory = pe->export_directory;
+  if (!directory.VirtualAddress || !directory.Size) {
+    return MOD_PE_EXPORT_NOT_FOUND;
+  }
+
+  if (directory.Size < sizeof(IMAGE_EXPORT_DIRECTORY)) {
+    return MOD_PE_EXPORT_INVALID;
+  }
+
+  uint8_t *data = mod_pe_rva_to_ptr(pe, directory.VirtualAddress, sizeof(IMAGE_EXPORT_DIRECTORY), NULL);
+  if (!data) {
+    return MOD_PE_EXPORT_INVALID;
+  }
+
+  IMAGE_EXPORT_DIRECTORY exports = {0};
+  mem_copy(&exports, data, sizeof(exports));
+  if (!exports.NumberOfNames) {
+    return MOD_PE_EXPORT_NOT_FOUND;
+  }
+
+  uint8_t *names     = mod_pe_rva_to_ptr(pe, exports.AddressOfNames,        (uint64_t)exports.NumberOfNames     * sizeof(DWORD), NULL);
+  uint8_t *ordinals  = mod_pe_rva_to_ptr(pe, exports.AddressOfNameOrdinals, (uint64_t)exports.NumberOfNames     * sizeof(WORD),  NULL);
+  uint8_t *functions = mod_pe_rva_to_ptr(pe, exports.AddressOfFunctions,    (uint64_t)exports.NumberOfFunctions * sizeof(DWORD), NULL);
+  if (!names || !ordinals || !functions) {
+    return MOD_PE_EXPORT_INVALID;
+  }
+
+  for (uint32_t i = 0; i < exports.NumberOfNames; ++i) {
+    DWORD name_rva;
+    mem_copy(&name_rva, names + (uint64_t)i * sizeof(DWORD), sizeof(name_rva));
+
+    str_t export_name = mod_pe_read_cstr(pe, name_rva);
+    if (str_is_empty(export_name)) {
+      return MOD_PE_EXPORT_INVALID;
+    }
+
+    if (!str_equal(export_name, name, 0)) {
+      continue;
+    }
+
+    WORD ordinal;
+    mem_copy(&ordinal, ordinals + (uint64_t)i * sizeof(WORD), sizeof(ordinal));
+    if (ordinal >= exports.NumberOfFunctions) {
+      return MOD_PE_EXPORT_INVALID;
+    }
+
+    DWORD rva;
+    mem_copy(&rva, functions + (uint64_t)ordinal * sizeof(DWORD), sizeof(rva));
+    if (!rva) {
+      return MOD_PE_EXPORT_INVALID;
+    }
+
+    *rva_out = rva;
+    return MOD_PE_EXPORT_FOUND;
+  }
+  return MOD_PE_EXPORT_NOT_FOUND;
+}
+
+static bool
+mod_pe_read_abi_version(mod_pe_file_t *pe, uint32_t rva, mod_version_t *version)
+{
+  IMAGE_DATA_DIRECTORY directory = pe->export_directory;
+
+  /* an RVA within the export directory represents a forwarded export */
+  if ((uint64_t)rva >= directory.VirtualAddress && (uint64_t)rva < (uint64_t)directory.VirtualAddress + directory.Size) {
+    return false;
+  }
+
+  for (uint16_t i = 0; i < pe->file_header.NumberOfSections; ++i) {
+    IMAGE_SECTION_HEADER section = {0};
+    mem_copy(&section, &pe->sections[i], sizeof(section));
+    if (rva < section.VirtualAddress) {
+      continue;
+    }
+
+    uint64_t delta = (uint64_t)rva - section.VirtualAddress;
+    if (!mod_pe_range_is_valid(section.SizeOfRawData, delta, sizeof(*version))) {
+      continue;
+    }
+
+    /* aBI metadata must be initialized data, not executable code or writable storage */
+    if (!(section.Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) ||
+        !(section.Characteristics & IMAGE_SCN_MEM_READ) ||
+        (section.Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE))) {
+      return false;
+    }
+
+    uint8_t *data = mod_pe_rva_to_ptr(pe, rva, sizeof(*version), NULL);
+    if (!data) {
+      return false;
+    }
+
+    mem_copy(version, data, sizeof(*version));
+    return MOD_VERSION_MAJOR(*version) != 0;
+  }
+  return false;
+}
+
+static bool
+mod_pe_check_abi(mod_pe_file_t *pe, err_msg_t *err)
+{
+  uint32_t               rva    = 0;
+  mod_pe_export_result_t result = mod_pe_find_export(pe, STR_LIT(MOD_ABI_VERSION_DATA_EXPORT), &rva);
+  if (result == MOD_PE_EXPORT_INVALID) {
+    err_msg_set(err, STR_LIT("Malformed ABI version export"));
+    return false;
+  }
+
+  if (result == MOD_PE_EXPORT_NOT_FOUND) {
+    result = mod_pe_find_export(pe, STR_LIT(MOD_ABI_VERSION_EXPORT), &rva);
+    if (result == MOD_PE_EXPORT_INVALID) {
+      err_msg_set(err, STR_LIT("Malformed legacy ABI export"));
+    } else if (result == MOD_PE_EXPORT_FOUND) {
+      err_msg_set(err, STR_LIT( "Incompatible legacy mod ABI.\nRebuild the mod using the current Overdub SDK."));
+    } else {
+      err_msg_set(err, STR_LIT( "Missing mod_abi_version_data export"));
+    }
+    return false;
+  }
+
+  mod_version_t version = 0;
+  if (!mod_pe_read_abi_version(pe, rva, &version)) {
+    err_msg_set(err, STR_LIT("Invalid ABI version metadata"));
+    return false;
+  }
+
+  if (!mod_abi_compatible(MOD_ABI_VERSION, version)) {
+    char message[256] = {0};
+    str_write_fmt(message, sizeof(message),
+                  "Incompatible ABI version.\nMod ABI: " MOD_VERSION_FMT "\nOverdub ABI: " MOD_VERSION_FMT,
+                  MOD_VERSION_ARG(version), MOD_VERSION_ARG(MOD_ABI_VERSION));
+
+    err_msg_set(err, str_from_cstr(message));
+    return false;
+  }
+
+  return true;
+}
+
 static bool
 mod_pe_check_import(HMODULE overdub, str_t name, err_msg_t *err, bool *header_written)
 {
@@ -2739,7 +2904,7 @@ mod_pe_check_ordinal_import(HMODULE overdub, WORD ordinal, err_msg_t *err, bool 
 }
 
 static bool
-mod_pe_preflight_overdub_imports(str_t path, err_msg_t *err)
+mod_pe_preflight(str_t path, err_msg_t *err)
 {
   bool   ok      = false;
   bool   missing = false;
@@ -2749,10 +2914,21 @@ mod_pe_preflight_overdub_imports(str_t path, err_msg_t *err)
     if (!str_is_empty(file)) {
       mod_pe_file_t pe = {0};
       if (mod_pe_file_parse(file, &pe)) {
+        if (!mod_pe_check_abi(&pe, err)) {
+          temp_end(tmp);
+          return false;
+        }
+
+        /* a compatible native mod may have no imported API functions */
+        if (pe.import_directory.VirtualAddress == 0 && pe.import_directory.Size == 0) {
+          temp_end(tmp);
+          return true;
+        }
+
         if (pe.import_directory.VirtualAddress != 0 && pe.import_directory.Size != 0) {
           HMODULE overdub = NULL;
           DWORD   flags   = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-          if (GetModuleHandleExW(flags, (LPCWSTR)(uintptr_t)&mod_pe_preflight_overdub_imports, &overdub)) {
+          if (GetModuleHandleExW(flags, (LPCWSTR)(uintptr_t)&mod_pe_preflight, &overdub)) {
             uint64_t                 descriptor_bytes = 0;
             IMAGE_IMPORT_DESCRIPTOR *descriptors      = (IMAGE_IMPORT_DESCRIPTOR *)mod_pe_rva_to_ptr(&pe, pe.import_directory.VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR), &descriptor_bytes);
             if (descriptors) {
@@ -2905,7 +3081,7 @@ mod_dll_load(mod_manager_t *manager, mod_handle_t h)
     return false;
   }
 
-  if (!mod_pe_preflight_overdub_imports(m->manifest.dll.path, &m->dll.err_msg)) {
+  if (!mod_pe_preflight(m->manifest.dll.path, &m->dll.err_msg)) {
     m->dll.err_stage = MOD_DLL_ERROR_LOAD;
     return false;
   }
@@ -2917,20 +3093,17 @@ mod_dll_load(mod_manager_t *manager, mod_handle_t h)
     return false;
   }
 
-  FARPROC abi_version_proc = mod_win32_get_proc(dll, MOD_ABI_VERSION_EXPORT);
-  if (!abi_version_proc) {
-    mod_win32_free_library(dll);
-    m->dll.err_stage = MOD_DLL_ERROR_LOAD;
-    err_msg_set(&m->dll.err_msg, STR_LIT("missing mod_abi_version export"));
-    return false;
+  FARPROC       abi_symbol  = mod_win32_get_proc(dll, MOD_ABI_VERSION_DATA_EXPORT);
+  mod_version_t abi_version = 0;
+
+  if (abi_symbol) {
+    mem_copy(&abi_version, (void *)(uintptr_t)abi_symbol, sizeof(abi_version));
   }
 
-  mod_abi_version_fn_t mod_abi_version = (mod_abi_version_fn_t)(uintptr_t)abi_version_proc;
-  mod_version_t        abi_version     = mod_abi_version();
-  if (!mod_abi_compatible(MOD_ABI_VERSION, abi_version)) {
+  if (!abi_symbol || !mod_abi_compatible( MOD_ABI_VERSION, abi_version)) {
     mod_win32_free_library(dll);
     m->dll.err_stage = MOD_DLL_ERROR_LOAD;
-    err_msg_set(&m->dll.err_msg, STR_LIT("incompatible ABI version"));
+    err_msg_set(&m->dll.err_msg, STR_LIT("Loaded DLL has incompatible ABI version metadata"));
     return false;
   }
 

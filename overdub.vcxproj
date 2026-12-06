@@ -110,12 +110,13 @@
     </ClCompile>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
-  <Target Name="DebugDeploy" DependsOnTargets="Build">
-    <Error Condition="'$(Configuration)' != 'Debug'"  Text="DebugDeploy requires the Debug configuration." />
+
+  <Target Name="Deploy" DependsOnTargets="Build">
     <Error Condition="'$(OverdubDeployDir)' == ''"    Text="OverdubDeployDir must be specified." />
     <Error Condition="!Exists('$(OverdubDeployDir)')" Text="Game directory not found: $(OverdubDeployDir)" />
     <Message Text="Deploying $(TargetFileName) to $(OverdubDeployDir)" Importance="high" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(OverdubDeployDir)" SkipUnchangedFiles="true" />
   </Target>
+
   <ImportGroup Label="ExtensionTargets" />
 </Project>
