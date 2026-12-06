@@ -320,7 +320,10 @@ static inline bool
 keybind_str_is_released(str_t keybind_str)
 {
   return keybind_is_released(keybind_parse(keybind_str, KEYBIND_NULL));
-}
+} 
+
+MOD_API bool
+input_is_gamepad_active(void);
 
 #endif /* OVERDUB_NO_HELPERS */
 

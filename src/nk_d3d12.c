@@ -1539,7 +1539,8 @@ nk_d3d12_init_impl(IDXGISwapChain *swap)
   nk_text_backend_set(&g_nk->nk_ctx, &g_nk->text_backend);
   nk_style_set_font(&g_nk->nk_ctx, &g_nk->font_faces[0]->handle);
 
-  ui_manager_init(&globals.ui_manager, &g_nk->nk_ctx, g_nk->font_faces[0], g_nk->width, g_nk->height);
+  struct nk_font *font_mono = nk_runtime_font(&g_nk->fonts, NK_RUNTIME_FONT_MONO, NK_RUNTIME_FONT_REGULAR);
+  ui_manager_init(&globals.ui_manager, &g_nk->nk_ctx, g_nk->font_faces[0], font_mono, g_nk->width, g_nk->height);
 
   g_nk->inited = true;
   return true;

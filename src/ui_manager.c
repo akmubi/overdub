@@ -11,6 +11,8 @@
 
 #include "vendor_nuklear.h"
 
+#include "globals.h"
+
 #include <math.h>
 #include <windows.h>
 
@@ -84,6 +86,8 @@ set_style(ui_manager_t *manager, struct nk_context *ctx)
   /* Navigation */
   s->nav_highlight = UI_C_BORDER_FOCUS;
   s->nav_active    = UI_C_ACCENT_HOVER;
+  s->nav_move      = UI_C_GOLD;
+  s->nav_resize    = UI_C_GREEN;
 
   /* Window */
   s->window.rounding         = 0.0f;
@@ -383,7 +387,7 @@ ui_manager_register_actions(ui_manager_t *manager, actions_t *registry)
 }
 
 void
-ui_manager_init(ui_manager_t *manager, struct nk_context *ctx, struct nk_font *font, unsigned int vw, unsigned int vh)
+ui_manager_init(ui_manager_t *manager, struct nk_context *ctx, struct nk_font *font, struct nk_font *font_mono, unsigned int vw, unsigned int vh)
 {
   if (manager->inited || !ctx) {
     return;
@@ -392,10 +396,11 @@ ui_manager_init(ui_manager_t *manager, struct nk_context *ctx, struct nk_font *f
   ctx->clip.paste = nk_clipboard_paste;
   ctx->clip.copy  = nk_clipboard_copy;
 
-  manager->ctx    = ctx;
-  manager->inited = true;
-  manager->vw     = vw;
-  manager->vh     = vh;
+  manager->ctx       = ctx;
+  manager->inited    = true;
+  manager->vw        = vw;
+  manager->vh        = vh;
+  manager->font_mono = font_mono ? &font_mono->handle : &font->handle;
 
   nk_style_set_font(ctx, &font->handle);
   ui_mod_manager_init(&manager->main, &manager->keybind_capture);
@@ -408,6 +413,7 @@ ui_manager_shutdown(ui_manager_t *manager)
   manager->ctx         = NULL;
   manager->inited      = false;
   manager->input_begun = false;
+  manager->font_mono   = NULL;
 }
 
 void
@@ -1286,11 +1292,21 @@ ui_manager_on_frame_end(ui_manager_t *manager, unsigned int vw, unsigned int vh)
 
   nk_window_set_maximize_bounds(ctx, nk_rect(0.0f, 0.0f, (float)vw, (float)vh));
 
-  ui_mod_manager_draw(&manager->main, ctx, manager->mod_manager, vw, vh);
+  ui_mod_manager_draw(&manager->main, ctx, manager->mod_manager, vw, vh, manager->gamepad_input);
   ui_keybind_capture_draw(&manager->keybind_capture, ctx, vw, vh);
 
   manager->console.gamepad_input = manager->gamepad_input;
+
+  nk_bool pushed_font = nk_false;
+  if (manager->font_mono) {
+    pushed_font = nk_style_push_font(ctx, manager->font_mono);
+  }
+
   ui_console_draw(&manager->console, ctx, manager->mod_manager, vw, vh);
+
+  if (pushed_font) {
+    nk_style_pop_font(ctx);
+  }
 
   if (nk_nav_text_requested(ctx, NULL) && manager->gamepad_input) {
     nk_osk_open(ctx);
@@ -1307,3 +1323,8 @@ ui_manager_on_frame_end(ui_manager_t *manager, unsigned int vw, unsigned int vh)
   nk_osk(ctx, nk_osk_place(ctx, nk_rect(0.0f, 0.0f, (float)vw, (float)vh), 640.0f, 280.0f));
 }
 
+bool
+input_is_gamepad_active(void)
+{
+  return globals.ui_manager.gamepad_input;
+}

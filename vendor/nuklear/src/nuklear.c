@@ -12512,12 +12512,26 @@ nk_nav_window_delta(struct nk_context *ctx, int key, float speed)
 }
 
 NK_INTERN void
+nk_nav_clamp_window(struct nk_context *ctx, struct nk_window *win)
+{
+  const struct nk_rect area = ctx->window_maximize_bounds;
+  if (area.w <= 0.0f || area.h <= 0.0f) {
+    return;
+  }
+
+  const float min_w = NK_MIN(ctx->style.window.min_size.x, area.w);
+  const float min_h = NK_MIN(ctx->style.window.min_size.y, area.h);
+
+  win->bounds.w = NK_CLAMP(min_w, win->bounds.w, area.w);
+  win->bounds.h = NK_CLAMP(min_h, win->bounds.h, area.h);
+  win->bounds.x = NK_CLAMP(area.x, win->bounds.x, area.x + area.w - win->bounds.w);
+  win->bounds.y = NK_CLAMP(area.y, win->bounds.y, area.y + area.h - win->bounds.h);
+}
+
+NK_INTERN void
 nk_nav_move_window(struct nk_context *ctx, struct nk_window *win, struct nk_vec2 delta)
 {
-  struct nk_rect area = ctx->window_maximize_bounds;
-
-  if (!win ||
-      !(win->flags & NK_WINDOW_MOVABLE) ||
+  if (!win || !(win->flags & NK_WINDOW_MOVABLE) ||
       (win->flags & (
         NK_WINDOW_MAXIMIZED |
         NK_WINDOW_MINIMIZED |
@@ -12530,19 +12544,13 @@ nk_nav_move_window(struct nk_context *ctx, struct nk_window *win, struct nk_vec2
   win->bounds.x += delta.x;
   win->bounds.y += delta.y;
 
-  if (area.w > 0.0f && area.h > 0.0f) {
-    win->bounds.x = NK_CLAMP(area.x - win->bounds.w + 32.0f, win->bounds.x, area.x + area.w - 32.0f);
-    win->bounds.y = NK_CLAMP(area.y,                         win->bounds.y, area.y + area.h - 32.0f);
-  }
+  nk_nav_clamp_window(ctx, win);
 }
 
 NK_INTERN void
 nk_nav_resize_window(struct nk_context *ctx, struct nk_window *win, struct nk_vec2 delta)
 {
-  struct nk_vec2 min = ctx->style.window.min_size;
-
-  if (!win ||
-      !(win->flags & NK_WINDOW_SCALABLE) ||
+  if (!win || !(win->flags & NK_WINDOW_SCALABLE) ||
       (win->flags & (
         NK_WINDOW_MAXIMIZED |
         NK_WINDOW_MINIMIZED |
@@ -12552,8 +12560,21 @@ nk_nav_resize_window(struct nk_context *ctx, struct nk_window *win, struct nk_ve
     return;
   }
 
-  win->bounds.w = NK_MAX(min.x, win->bounds.w + delta.x);
-  win->bounds.h = NK_MAX(min.y, win->bounds.h + delta.y);
+  const struct nk_rect area = ctx->window_maximize_bounds;
+  const struct nk_vec2 min  = ctx->style.window.min_size;
+
+  nk_nav_clamp_window(ctx, win);
+
+  if (area.w > 0.0f && area.h > 0.0f) {
+    const float max_w = area.x + area.w - win->bounds.x;
+    const float max_h = area.y + area.h - win->bounds.y;
+
+    win->bounds.w = NK_CLAMP(NK_MIN(min.x, max_w), win->bounds.w + delta.x, max_w);
+    win->bounds.h = NK_CLAMP(NK_MIN(min.y, max_h), win->bounds.h + delta.y, max_h);
+  } else {
+    win->bounds.w = NK_MAX(min.x, win->bounds.w + delta.x);
+    win->bounds.h = NK_MAX(min.y, win->bounds.h + delta.y);
+  }
 }
 
 NK_INTERN void
@@ -12674,7 +12695,7 @@ nk_nav_update(struct nk_context *ctx)
   if (nav->enabled && nav->cancel && !nav->close_window) {
     struct nk_window *w = nav->active && nav->focus ? nk_nav_find_window(ctx, nav->focus_window) : ctx->active;
 
-    if (w && (w->flags & (NK_WINDOW_CLOSABLE | NK_WINDOW_CLOSE_BUTTON_HIDES)) && !(w->flags & (NK_WINDOW_HIDDEN | NK_WINDOW_CLOSED))) {
+    if (w && (w->flags & ( NK_WINDOW_CLOSABLE | NK_WINDOW_CLOSE_BUTTON_HIDES)) && !(w->flags & ( NK_WINDOW_HIDDEN | NK_WINDOW_CLOSED | NK_WINDOW_MINIMIZED))) {
       nav->close_window = w->name;
     }
   }
@@ -13265,8 +13286,16 @@ nk_nav_update(struct nk_context *ctx)
   if (scroll) {
     nk_uint *x     = stops[focus].scroll_x, *y = stops[focus].scroll_y;
     nk_uint *max_x = stops[focus].scroll_max_x, *max_y = stops[focus].scroll_max_y;
-    float    step  = NK_NAV_SCROLL_SPEED * (ctx->delta_time_seconds > 0 ? ctx->delta_time_seconds : 1.0f / 60.0f);
-    nk_uint  by    = (nk_uint)NK_MAX(1.0f, step);
+
+    float dt    = ctx->delta_time_seconds > 0.0f ? ctx->delta_time_seconds : 1.0f / 60.0f;
+    dt = NK_MIN(dt, 0.1f);
+    float speed = NK_NAV_SCROLL_SPEED;
+
+    if (in->keyboard.keys[NK_KEY_NAV_WORD_NEXT].down) {
+      speed *= 3.0f;
+    }
+
+    nk_uint by = (nk_uint)NK_MAX(1.0f, speed * dt);
 
     for (i = 0; !y && i < count; ++i) {
       if (stops[i].window == stops[focus].window && stops[i].scroll_y) {
@@ -13985,6 +14014,8 @@ nk_style_from_table(struct nk_context *ctx, const struct nk_color *table)
   table                = (!table) ? nk_default_color_style : table;
   style->nav_highlight = table[NK_COLOR_TOGGLE_CURSOR];
   style->nav_active    = table[NK_COLOR_CHART_COLOR_HIGHLIGHT];
+  style->nav_move      = style->nav_active;
+  style->nav_resize    = style->nav_active;
 
   /* default text */
   text                  = &style->text;
@@ -16832,12 +16863,18 @@ nk_panel_end(struct nk_context *ctx)
       window->name == ctx->nav.focus_window;
 
     if ((layout->flags & NK_WINDOW_BORDER) || navigated || moving) {
-      struct nk_color border_color = moving      ? ctx->style.nav_active
-                                     : navigated ? ctx->style.nav_highlight
-                                                 : nk_panel_get_border_color(style, layout->type);
-      const float     padding_y = (layout->flags & NK_WINDOW_MINIMIZED)
-                                    ? (style->window.border + window->bounds.y + layout->header_height)
-                                    : ((layout->flags & NK_WINDOW_DYNAMIC) ? (layout->bounds.y + layout->bounds.h + layout->footer_height) : (window->bounds.y + window->bounds.h));
+      struct nk_color border_color = nk_panel_get_border_color(style, layout->type);
+
+      if (moving) {
+        border_color = ctx->nav.window_mode == NK_NAV_WINDOW_MODE_MOVE ? style->nav_move : style->nav_resize;
+      } else if (navigated) {
+        border_color = style->nav_highlight;
+      }
+
+      const float padding_y = (layout->flags & NK_WINDOW_MINIMIZED)
+                              ?  (style->window.border + window->bounds.y + layout->header_height)
+                              : ((layout->flags & NK_WINDOW_DYNAMIC) ? (layout->bounds.y + layout->bounds.h + layout->footer_height) : (window->bounds.y + window->bounds.h));
+
       struct nk_rect  b = window->bounds;
 
       b.h = padding_y - window->bounds.y;
@@ -22016,6 +22053,123 @@ nk_widget_text(struct nk_command_buffer *o, struct nk_rect b, const char *string
 
   label = nk_widget_text_layout(o->context, b, t, a, text_width);
   nk_draw_text_shaped(o, label, (const char *)string, len, f, t->background, t->text, shape);
+}
+
+NK_API void
+nk_input_prompts(struct nk_context *ctx, const struct nk_input_prompt *prompts, int count, enum nk_orientation orientation)
+{
+  if (!ctx || !ctx->current || !ctx->style.font || !prompts || count <= 0) {
+    return;
+  }
+
+  struct nk_rect bounds;
+  if (nk_widget(&bounds, ctx) == NK_WIDGET_INVALID) {
+    return;
+  }
+
+  struct nk_command_buffer *out   = nk_window_get_canvas(ctx);
+  const struct nk_style    *style = &ctx->style;
+
+  const nk_bool vertical = orientation == NK_VERTICAL;
+
+  const float font_h = style->font_size;
+  const float icon_h = font_h + 6.0f;
+  const float gap    = 5.0f;
+  const float gap_x  = 12.0f;
+  const float gap_y  = 4.0f;
+
+  const struct nk_color bg = style->button.normal.type == NK_STYLE_ITEM_COLOR ? style->button.normal.data.color : style->window.background;
+
+  float column_w = icon_h;
+
+  /* find a common icon column width for vertical lists */
+  if (vertical) {
+    for (int i = 0; i < count; ++i) {
+      const struct nk_input_prompt *p = &prompts[i];
+
+      if (!p->key || !p->label) {
+        continue;
+      }
+
+      float text_w = nk_text_width(ctx, style->font, font_h, p->key, nk_strlen(p->key));
+      float icon_w = p->icon == NK_PROMPT_GAMEPAD_BUTTON ? icon_h : NK_MAX(icon_h, text_w + 10.0f);
+      column_w = NK_MAX(column_w, icon_w);
+    }
+  }
+
+  float x = bounds.x;
+  float y = vertical ? bounds.y : bounds.y + (bounds.h - icon_h) * 0.5f;
+  for (int i = 0; i < count; ++i) {
+    const struct nk_input_prompt *p = &prompts[i];
+
+    if (!p->key || !p->label) {
+      continue;
+    }
+
+    int key_len   = nk_strlen(p->key);
+    int label_len = nk_strlen(p->label);
+
+    float key_text_w = nk_text_width(ctx, style->font, font_h, p->key, key_len);
+    float label_w    = nk_text_width(ctx, style->font, font_h, p->label, label_len);
+
+    nk_bool circular = p->icon == NK_PROMPT_GAMEPAD_BUTTON;
+
+    float icon_w  = circular ? icon_h : NK_MAX(icon_h, key_text_w + 10.0f);
+    float slot_w  = vertical ? column_w : icon_w;
+    float total_w = slot_w + gap + label_w + 2.0f;
+
+    if (y < bounds.y || y + icon_h > bounds.y + bounds.h) {
+      break;
+    }
+
+    if (x + total_w > bounds.x + bounds.w) {
+      if (vertical) {
+        continue;
+      }
+      break;
+    }
+
+    struct nk_rect icon_bounds = nk_rect(x + (slot_w - icon_w) * 0.5f, y, icon_w, icon_h);
+
+    if (circular) {
+      nk_fill_circle(out, icon_bounds, bg);
+      nk_stroke_circle(out, icon_bounds, 1.0f, p->color);
+    } else {
+      nk_fill_rect(out, icon_bounds, 3.0f, bg);
+      nk_stroke_rect(out, icon_bounds, 3.0f, 1.0f, p->color);
+    }
+
+    const float text_y = y + (icon_h - font_h) * 0.5f;
+
+    struct nk_rect key_bounds   = nk_rect(icon_bounds.x + (icon_w - key_text_w) * 0.5f, text_y, key_text_w + 2.0f, font_h);
+    struct nk_rect label_bounds = nk_rect(x + slot_w + gap, text_y, label_w + 2.0f, font_h);
+
+    nk_draw_text(out, key_bounds, p->key, key_len, style->font, nk_rgba(0, 0, 0, 0), p->color);
+    nk_draw_text(out, label_bounds, p->label, label_len, style->font, nk_rgba(0, 0, 0, 0), style->text.color);
+
+    if (vertical) {
+      y += icon_h + gap_y;
+    } else {
+      x += total_w + gap_x;
+    }
+  }
+}
+
+NK_API float
+nk_input_prompts_height(const struct nk_context *ctx, int count, enum nk_orientation orientation)
+{
+  if (!ctx || count <= 0) {
+    return 0.0f;
+  }
+
+  const float icon_h = ctx->style.font_size + 6.0f;
+  const float gap_y  = 4.0f;
+
+  if (orientation == NK_VERTICAL) {
+    return icon_h * count + gap_y * (count - 1);
+  }
+
+  return icon_h;
 }
 
 NK_LIB void

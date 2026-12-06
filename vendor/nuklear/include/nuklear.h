@@ -6656,6 +6656,8 @@ struct nk_style {
   int                        cursor_visible;
   struct nk_color            nav_highlight; /**!< navigation focus outline */
   struct nk_color            nav_active;    /**!< outline while active */
+  struct nk_color            nav_move;
+  struct nk_color            nav_resize;
 
   struct nk_style_text       text;
   struct nk_style_button     button;
@@ -6713,6 +6715,23 @@ nk_get_id(struct nk_context *ctx, nk_hash key);
 
 NK_API nk_hash
 nk_get_id_string(struct nk_context *ctx, const char *str, int len);
+
+enum nk_prompt_icon {
+  NK_PROMPT_KEY,
+  NK_PROMPT_GAMEPAD_BUTTON,
+};
+
+struct nk_input_prompt {
+  enum nk_prompt_icon icon;
+  const char         *key;
+  const char         *label;
+  struct nk_color     color;
+};
+
+NK_API void
+nk_input_prompts(struct nk_context *ctx, const struct nk_input_prompt *prompts, int count, enum nk_orientation orientation);
+NK_API float
+nk_input_prompts_height(const struct nk_context *ctx, int count, enum nk_orientation orientation);
 
 /*==============================================================
  *                          PANEL

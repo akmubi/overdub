@@ -303,4 +303,7 @@ struct ui_text_cell_s {
   nk_flags        align;
 };
 
+void
+ui_help_draw(struct nk_context *ctx, bool gamepad);
+
 #endif /* UI_NUKLEAR_H */

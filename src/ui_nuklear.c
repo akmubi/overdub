@@ -522,3 +522,100 @@ ui_text_span_make(struct nk_context *ctx, str_t str)
     .width = ui_text_width(ctx, str),
   };
 }
+
+void
+ui_help_draw(struct nk_context *ctx, bool gamepad)
+{
+  enum nk_nav_window_mode   mode = nk_nav_get_window_mode(ctx);
+
+  bool moving   = mode == NK_NAV_WINDOW_MODE_MOVE;
+  bool resizing = mode == NK_NAV_WINDOW_MODE_RESIZE;
+
+  nk_bool pushed_size = nk_style_push_font_size(ctx, 12.0f);
+
+  if (gamepad) {
+    if (moving || resizing) {
+      const struct nk_input_prompt move_resize_prompts[] = {
+        {
+          NK_PROMPT_KEY,
+          "LS", moving ? "Move" : "Resize", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_GAMEPAD_BUTTON,
+          "A", "Finish", UI_C_GREEN,
+        },
+        {
+          NK_PROMPT_GAMEPAD_BUTTON,
+          "B", "Exit mode", UI_C_RED,
+        },
+      };
+      nk_input_prompts(ctx, move_resize_prompts, COUNTOF(move_resize_prompts), NK_HORIZONTAL);
+    } else {
+      const struct nk_input_prompt gamepad_prompts[] = {
+        {
+          NK_PROMPT_GAMEPAD_BUTTON,
+          "A", "Select", UI_C_GREEN,
+        },
+        {
+          NK_PROMPT_GAMEPAD_BUTTON,
+          "B", "Back", UI_C_RED,
+        },
+        {
+          NK_PROMPT_KEY,
+          "RS", "Scroll", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_KEY,
+          "RT", "Fast scroll", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_KEY,
+          "Menu", "Window", UI_C_TEXT,
+        },
+      };
+      nk_input_prompts(ctx, gamepad_prompts, COUNTOF(gamepad_prompts), NK_HORIZONTAL);
+    }
+  } else {
+    if (moving || resizing) {
+      const struct nk_input_prompt move_resize_prompts[] = {
+        {
+          NK_PROMPT_KEY,
+          "Arrows", moving ? "Move" : "Resize", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_KEY,
+          "Enter", "Finish", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_KEY,
+          "Esc", "Exit mode", UI_C_TEXT,
+        },
+      };
+      nk_input_prompts(ctx, move_resize_prompts, COUNTOF(move_resize_prompts), NK_HORIZONTAL);
+    } else {
+      const struct nk_input_prompt keyboard_prompts[] = {
+        {
+          NK_PROMPT_KEY,
+          "Arrows", "Navigate", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_KEY,
+          "Enter", "Select", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_KEY,
+          "Esc", "Back", UI_C_TEXT,
+        },
+        {
+          NK_PROMPT_KEY,
+          "Alt+W", "Window", UI_C_TEXT,
+        },
+      };
+      nk_input_prompts(ctx, keyboard_prompts, COUNTOF(keyboard_prompts), NK_HORIZONTAL);
+    }
+  }
+
+  if (pushed_size) {
+    nk_style_pop_font_size(ctx);
+  }
+}

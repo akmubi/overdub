@@ -89,7 +89,8 @@ ui_mod_manager_draw(ui_mod_manager_t  *ui,
                     struct nk_context *ctx,
                     mod_manager_t     *manager,
                     unsigned int       viewport_width,
-                    unsigned int       viewport_height);
+                    unsigned int       viewport_height,
+                    bool               gamepad_input);
 
 void
 ui_mod_manager_toggle(ui_mod_manager_t *ui);

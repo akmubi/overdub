@@ -1464,45 +1464,45 @@ draw_right_panel(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *ma
 }
 
 static void
-draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager)
+draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, bool gamepad_input)
 {
   struct nk_rect content = nk_window_get_content_region(ctx);
 
-  float pad_x = ctx->style.window.padding.x;
-  float pad_y = ctx->style.window.padding.y;
+  const float pad_x = 8.0f;
+  const float pad_y = 8.0f;
 
-  content.x += pad_x;
-  content.y += pad_y;
-  content.w -= 2.0f * pad_x;
-  content.h -= 2.0f * pad_y;
+  const float gap_x = ctx->style.window.spacing.x;
+  const float gap_y = ctx->style.window.spacing.y;
 
-  float gap_x      = ctx->style.window.spacing.x;
-  float gap_y      = ctx->style.window.spacing.y;
-  float splitter_w = 8.0f;
-  float button_h   = 28.0f;
-  float footer_h   = button_h * 2.0f + gap_y;
-  float list_h     = content.h - footer_h;
+  const float help_h     = 28.0f;
+  const float help_gap   = 6.0f;
+  const float splitter_w = 8.0f;
+  const float button_h   = 28.0f;
 
-  float left_w  = content.w * ui->split.ratio;
-  float right_w = content.w - left_w - splitter_w - gap_x * 2.0f;
+  const float available_w = NK_MAX(0.0f, content.w - pad_x * 2.0f);
+  const float available_h = NK_MAX(0.0f, content.h - pad_y * 2.0f);
 
-  list_h = NK_MAX(list_h, 80.0f);
-  left_w = NK_MAX(left_w, 120.0f);
+  const float body_h   = NK_MAX(0.0f, available_h - help_h - help_gap);
+  const float footer_h = button_h * 2.0f + gap_y;
+  const float list_h   = NK_MAX(0.0f, body_h - footer_h);
 
-  if (right_w < 240.0f) {
-    right_w = 240.0f;
-    left_w  = content.w - right_w - splitter_w - gap_x * 2.0f;
-  }
+  const float split_w   = NK_MAX(0.0f, available_w - splitter_w - gap_x * 2.0f);
+  const float min_left  = NK_MIN(120.0f, split_w);
+  const float min_right = NK_MIN(240.0f, split_w - min_left);
 
-  struct nk_rect list_r     = nk_rect(0, 0, left_w, list_h - gap_y);
-  struct nk_rect button1_r  = nk_rect(0, list_h, left_w, button_h);
-  struct nk_rect button2_r  = nk_rect(0, list_h + button_h + gap_y, left_w, button_h);
-  struct nk_rect splitter_r = nk_rect(left_w + gap_x, 0, splitter_w, content.h);
-  struct nk_rect right_r    = nk_rect(splitter_r.x + splitter_r.w + gap_x, 0, right_w, content.h);
+  float left_w  = NK_CLAMP(min_left, available_w * ui->split.ratio, split_w - min_right);
+  float right_w = split_w - left_w;
 
-  nk_layout_space_begin(ctx, NK_STATIC, content.h, 5);
+  struct nk_rect list_r     = nk_rect(pad_x, pad_y, left_w, NK_MAX(0.0f, list_h - gap_y));
+  struct nk_rect button1_r  = nk_rect(pad_x, pad_y + list_h, left_w, button_h);
+  struct nk_rect button2_r  = nk_rect(pad_x, pad_y + list_h + button_h + gap_y, left_w, button_h);
+  struct nk_rect splitter_r = nk_rect(pad_x + left_w + gap_x, pad_y, splitter_w, body_h);
+  struct nk_rect right_r    = nk_rect(splitter_r.x + splitter_w + gap_x, pad_y, right_w, body_h);
+  struct nk_rect help_r     = nk_rect(pad_x, pad_y + body_h + help_gap, available_w, help_h);
+
+  nk_layout_space_begin(ctx, NK_STATIC, content.h, 6);
   {
-    struct nk_rect track_screen = nk_layout_space_rect_to_screen(ctx, nk_rect(0.0f, 0.0f, content.w, content.h));
+    struct nk_rect track_screen = nk_layout_space_rect_to_screen(ctx, nk_rect(pad_x, pad_y, available_w, body_h));
 
     nk_layout_space_push(ctx, list_r);
     if (nk_group_begin(ctx, "left.list", NK_WINDOW_NO_SCROLLBAR_H)) {
@@ -1554,12 +1554,17 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager)
       draw_right_panel(ui, ctx, manager);
       nk_group_end(ctx);
     }
+
+    nk_layout_space_push(ctx, help_r);
+    {
+      ui_help_draw(ctx, gamepad_input);
+    }
   }
   nk_layout_space_end(ctx);
 }
 
 void
-ui_mod_manager_draw(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, unsigned int viewport_width, unsigned int viewport_height)
+ui_mod_manager_draw(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, unsigned int viewport_width, unsigned int viewport_height, bool gamepad_input)
 {
   const char *name = "mod_manager";
 
@@ -1617,7 +1622,7 @@ ui_mod_manager_draw(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t 
       ui->focus_on_open = false;
     }
 
-    draw_body(ui, ctx, manager);
+    draw_body(ui, ctx, manager, gamepad_input);
   }
   nk_end(ctx);
 
