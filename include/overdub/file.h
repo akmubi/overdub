@@ -70,6 +70,38 @@ dir_delete(str_t path);
 MOD_API bool
 dir_delete_recursive(str_t path);
 
+/*
+ * Returns zero on success, including an empty directory.
+ * Otherwise returns a Win32 error code.
+ *
+ * The returned entries are owned by the supplied allocator.
+ * On failure, out is empty.
+ */
+MOD_API uint32_t
+dir_list_ex(str_t path, allocator_t a, dir_entry_list_t *out);
+
+/*
+ * Returns a bitmask of available logical drives.
+ * Bit 0 represents A:, bit 25 represents Z:.
+ */
+MOD_API uint32_t
+file_get_logical_drives(void);
+
+typedef uint32_t file_known_folder_t;
+
+enum {
+  FILE_KNOWN_FOLDER_HOME,
+  FILE_KNOWN_FOLDER_DESKTOP,
+  FILE_KNOWN_FOLDER_DOCUMENTS,
+  FILE_KNOWN_FOLDER_DOWNLOADS,
+  FILE_KNOWN_FOLDER_MUSIC,
+  FILE_KNOWN_FOLDER_PICTURES,
+  FILE_KNOWN_FOLDER_VIDEOS,
+};
+
+MOD_API str_t
+file_get_known_folder(allocator_t a, file_known_folder_t folder);
+
 MOD_EXTERN_C_END
 
 #endif /* OVERDUB_FILE_H */

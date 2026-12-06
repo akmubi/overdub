@@ -1,5 +1,6 @@
 #include "overdub/types.h"
 #include "overdub/path.h"
+#include "overdub/arena.h"
 
 #include <windows.h>
 
@@ -250,3 +251,123 @@ path_join(allocator_t a, str_t head, str_t tail)
   return path_replace_slashes_inplace(result, '/');
 }
 
+str_t
+path_absolute(allocator_t a, str_t path)
+{
+  if (str_is_empty(path)) {
+    return STR_NULL;
+  }
+
+  /* reject embedded null characters */
+  for (uint64_t i = 0; i < path.len; ++i) {
+    if (path.data[i] == 0) {
+      return STR_NULL;
+    }
+  }
+
+  temp_t  tmp    = temp_begin_conflict(a);
+  str_t   result = STR_NULL;
+  str16_t input  = str16_from_str(tmp.alloc, path);
+
+  if (input.data) {
+    DWORD capacity = GetFullPathNameW(input.data, 0, NULL, NULL);
+    if (capacity > 0) {
+      wchar_t *buffer = ALLOCATOR_ALLOC_ARRAY(tmp.alloc, wchar_t, capacity);
+      if (buffer) {
+        DWORD length = GetFullPathNameW(input.data, capacity, buffer, NULL);
+        if (length > 0 && length < capacity) {
+          result = str_from_str16(a, str16_make((uint16_t *)buffer, length));
+          if (result.data) {
+            path_replace_slashes_inplace(result, '/');
+          }
+        }
+      }
+    }
+  }
+
+  temp_end(tmp);
+  return result;
+}
+
+static uint64_t
+path_root_length(str_t path)
+{
+  if (str_has_prefix(path, STR_LIT("//?/"), STR_CMP_IGNORE_SLASHES) ||
+      str_has_prefix(path, STR_LIT("//./"), STR_CMP_IGNORE_SLASHES)) {
+    return 0;
+  }
+
+  /* drive root: C:/ */
+  if (path.len >= 3 && ascii_is_alpha(path.data[0]) && path.data[1] == ':' && path_is_sep(path.data[2])) {
+    return 3;
+  }
+
+  /* UNC root: //server/share */
+  if (path.len >= 2 && path_is_sep(path.data[0]) && path_is_sep(path.data[1])) {
+    uint64_t i = 2;
+
+    /* server name */
+    while (i < path.len && !path_is_sep(path.data[i])) {
+      i += 1;
+    }
+
+    if (i == 2 || i == path.len) {
+      return 0;
+    }
+
+    i += 1;
+
+    uint64_t share_begin = i;
+
+    /* share name */
+    while (i < path.len && !path_is_sep(path.data[i])) {
+      i += 1;
+    }
+
+    if (i == share_begin) {
+      return 0;
+    }
+
+    return i;
+  }
+
+  return 0;
+}
+
+str_t
+path_parent(allocator_t a, str_t path)
+{
+  temp_t tmp = temp_begin_conflict(a);
+
+  str_t result   = STR_NULL;
+  str_t absolute = path_absolute(tmp.alloc, path);
+
+  if (!str_is_empty(absolute)) {
+    uint64_t root = path_root_length(absolute);
+    if (root > 0) {
+      uint64_t end = absolute.len;
+
+      /* remove trailing separators, except at root */
+      while (end > root && path_is_sep(absolute.data[end - 1])) {
+        end -= 1;
+      }
+
+      if (end > root) {
+        /* remove the final path component */
+        while (end > root && !path_is_sep(absolute.data[end - 1])) {
+          end -= 1;
+        }
+
+        /* remove the separator before that component */
+        while (end > root && path_is_sep(absolute.data[end - 1])) {
+          end -= 1;
+        }
+
+        result = str_copy(a, str_slice(absolute, 0, end));
+      }
+    }
+  }
+
+  temp_end(tmp);
+  return result;
+}

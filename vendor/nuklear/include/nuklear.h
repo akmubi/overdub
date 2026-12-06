@@ -6950,6 +6950,7 @@ struct nk_window {
   struct nk_window *parent;
 };
 
+
 /*==============================================================
  *                          STACK
  * =============================================================*/
@@ -7425,6 +7426,121 @@ nk_osk(struct nk_context *ctx, struct nk_rect bounds);
 /** At the bottom, or at the top when the bottom would cover the field. */
 NK_API struct nk_rect
 nk_osk_place(const struct nk_context *ctx, struct nk_rect screen, float width, float height);
+
+/*==============================================================
+ *                       FILE PICKER
+ * =============================================================*/
+
+enum nk_file_picker_mode {
+  NK_FILE_PICKER_OPEN_FILE,
+  NK_FILE_PICKER_OPEN_FILES,
+  NK_FILE_PICKER_OPEN_DIRECTORY,
+};
+
+enum nk_file_picker_result {
+  NK_FILE_PICKER_PENDING,
+  NK_FILE_PICKER_ACCEPTED,
+  NK_FILE_PICKER_CANCELLED,
+};
+
+struct nk_file_picker_entry {
+  const char *name;
+  const char *path;
+  nk_bool     directory;
+};
+
+struct nk_file_picker_place {
+  const char *name;
+  const char *path;
+};
+
+struct nk_file_picker_listing {
+  struct nk_file_picker_entry *entries;
+  int                          count;
+  void                        *memory;
+};
+
+struct nk_file_picker_places {
+  struct nk_file_picker_place *entries;
+  int                          count;
+  void                        *memory;
+};
+
+/*
+ * Provider callbacks return zero on success.
+ * Returned memory must be allocated with the supplied allocator and released through allocator.free().
+ * The listing and places structures each own one allocation through their memory field.
+ */
+struct nk_file_picker_fs {
+  nk_handle userdata;
+
+  int     (*list)   (nk_handle userdata, const struct nk_allocator *allocator, const char *directory, struct nk_file_picker_listing *out);
+  int     (*places) (nk_handle userdata, const struct nk_allocator *allocator, struct nk_file_picker_places *out);
+  char   *(*resolve)(nk_handle userdata, const struct nk_allocator *allocator, const char *directory, const char *path);
+  char   *(*parent) (nk_handle userdata, const struct nk_allocator *allocator, const char *path);
+  nk_bool (*exists) (nk_handle userdata, const char *path, nk_bool directory);
+};
+
+struct nk_file_picker_filter {
+  const char *name;
+  const char *extensions; /* example: "mp3;ogg;flac;wav", or "*" */
+};
+
+struct nk_file_picker_options {
+  const char                         *title;
+  const char                         *initial_directory;
+  enum nk_file_picker_mode            mode;
+  const struct nk_file_picker_filter *filters;
+  int                                 filter_count;
+};
+
+struct nk_file_picker {
+  struct nk_allocator           allocator;
+  struct nk_file_picker_fs      fs;
+  struct nk_file_picker_listing listing;
+  struct nk_file_picker_places  places;
+  struct nk_file_picker_options options;
+
+  char *directory;
+  char *parent;
+
+  char *path_edit;
+  int   path_capacity;
+  int   path_length;
+
+  char search[256];
+  int  search_length;
+
+  nk_byte *selected;
+  int selected_count;
+
+  int filter_index;
+  int error;
+
+  nk_bool opened;
+  nk_bool popup_started;
+  nk_bool reset_scroll;
+
+  struct nk_nav_bookmark return_focus;
+};
+
+NK_API nk_bool
+nk_file_picker_init(struct nk_file_picker *picker, const struct nk_allocator *allocator, const struct nk_file_picker_fs *fs);
+
+NK_API void
+nk_file_picker_free(struct nk_file_picker *picker);
+
+NK_API nk_bool
+nk_file_picker_open(struct nk_context *ctx, struct nk_file_picker *picker, const struct nk_file_picker_options *options);
+
+NK_API enum nk_file_picker_result
+nk_file_picker_draw(struct nk_context *ctx, struct nk_file_picker *picker, struct nk_rect bounds);
+
+NK_API int
+nk_file_picker_selected_count(const struct nk_file_picker *picker);
+
+NK_API const char *
+nk_file_picker_selected_path(const struct nk_file_picker *picker, int index);
 
 #ifndef NK_EDIT_REVERT_SIZE
 #  define NK_EDIT_REVERT_SIZE 1024

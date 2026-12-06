@@ -7,7 +7,7 @@ OBJ_DIR_RELEASE := $(BUILD_DIR)/obj/release
 INC            := -I. -Iinclude -Ivendor
 CFLAGS_COMMON  := -std=c11 -Wall -Wextra -Wno-unused-function -mcx16 -DWIN32_LEAN_AND_MEAN -DCOBJMACROS $(INC)
 LDFLAGS_COMMON := -shared -static-libgcc
-LIBS_DLL       := -luser32 -lkernel32 -ladvapi32 -lshlwapi -ld3d12 -ld3d11 -ldxgi -ldxguid -luuid -ldbghelp
+LIBS_DLL       := -luser32 -lkernel32 -ladvapi32 -lshlwapi -ld3d12 -ld3d11 -ldxgi -ldxguid -luuid -ldbghelp -lshell32 -lole32
 
 CFLAGS_DEBUG  := -g3 -O0
 LDFLAGS_DEBUG :=

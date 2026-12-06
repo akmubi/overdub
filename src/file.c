@@ -3,6 +3,9 @@
 #include "overdub/str.h"
 #include "overdub/arena.h"
 
+#include <limits.h>
+#include <shlobj.h>
+#include <knownfolders.h>
 #include <windows.h>
 
 bool
@@ -390,6 +393,172 @@ dir_list_filter(str_t path, str_t pattern, allocator_t a)
   return dir_list_internal(path, pattern, a);
 }
 
+typedef struct dir_scan_node_s dir_scan_node_t;
+struct dir_scan_node_s {
+  dir_scan_node_t *next;
+  dir_entry_t      entry;
+};
+
+uint32_t
+dir_list_ex(str_t path, allocator_t a, dir_entry_list_t *out)
+{
+  if (!out) {
+    return ERROR_INVALID_PARAMETER;
+  }
+
+  *out = (dir_entry_list_t){0};
+
+  if (str_is_empty(path)) {
+    return ERROR_INVALID_PARAMETER;
+  }
+
+  temp_t tmp = temp_begin_conflict(a);
+
+  DWORD  error = ERROR_SUCCESS;
+  HANDLE find  = INVALID_HANDLE_VALUE;
+
+  dir_scan_node_t *first = NULL;
+  dir_scan_node_t *last  = NULL;
+
+  int      count        = 0;
+  uint64_t string_bytes = 0;
+
+  str_t pattern = path_join(tmp.alloc, path, STR_LIT("*"));
+  if (!pattern.data) {
+    error = ERROR_NOT_ENOUGH_MEMORY;
+    goto cleanup;
+  }
+
+  path_replace_slashes_inplace(pattern, '\\');
+
+  str16_t pattern16 = str16_from_str(tmp.alloc, pattern);
+  if (!pattern16.data) {
+    error = ERROR_NOT_ENOUGH_MEMORY;
+    goto cleanup;
+  }
+
+  WIN32_FIND_DATAW fd;
+  find = FindFirstFileW(pattern16.data, &fd);
+  if (find == INVALID_HANDLE_VALUE) {
+    error = GetLastError();
+    /* FindFirstFileW may report FILE_NOT_FOUND for an existing but empty directory */
+    if (error == ERROR_FILE_NOT_FOUND && dir_exists(path)) {
+      error = ERROR_SUCCESS;
+    }
+    goto cleanup;
+  }
+
+  do {
+    if (is_current_or_parent_dir(fd.cFileName)) {
+      continue;
+    }
+
+    if (count == INT_MAX) {
+      error = ERROR_ARITHMETIC_OVERFLOW;
+      goto cleanup;
+    }
+
+    dir_scan_node_t *node = ALLOCATOR_ALLOC_ZERO(tmp.alloc, dir_scan_node_t);
+    if (!node) {
+      error = ERROR_NOT_ENOUGH_MEMORY;
+      goto cleanup;
+    }
+
+    node->entry.name = str_from_str16(tmp.alloc, str16_from_wstr(fd.cFileName));
+    if (str_is_empty(node->entry.name)) {
+      error = ERROR_NOT_ENOUGH_MEMORY;
+      goto cleanup;
+    }
+
+    node->entry.path = path_join(tmp.alloc, path, node->entry.name);
+    if (str_is_empty(node->entry.path)) {
+      error = ERROR_NOT_ENOUGH_MEMORY;
+      goto cleanup;
+    }
+
+    node->entry.kind = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DIR_ENTRY_DIR : DIR_ENTRY_FILE;
+    if (node->entry.kind == DIR_ENTRY_FILE) {
+      node->entry.size = ((uint64_t)fd.nFileSizeHigh << 32) | (uint64_t)fd.nFileSizeLow;
+    }
+
+    uint64_t bytes = node->entry.name.len + 1 + node->entry.path.len + 1;
+    if (bytes > UINT64_MAX - string_bytes) {
+      error = ERROR_ARITHMETIC_OVERFLOW;
+      goto cleanup;
+    }
+
+    string_bytes += bytes;
+    if (last) {
+      last->next = node;
+    } else {
+      first = node;
+    }
+
+    last   = node;
+    count += 1;
+  } while (FindNextFileW(find, &fd));
+
+  error = GetLastError();
+  if (error != ERROR_NO_MORE_FILES) {
+    goto cleanup;
+  }
+
+  error = ERROR_SUCCESS;
+  if (count > 0) {
+    uint64_t entry_bytes = (uint64_t)count * sizeof(dir_entry_t);
+    if (string_bytes > UINT64_MAX - entry_bytes) {
+      error = ERROR_ARITHMETIC_OVERFLOW;
+      goto cleanup;
+    }
+
+    uint64_t     total_bytes = entry_bytes + string_bytes;
+    dir_entry_t *items       = allocator_alloc(a, total_bytes, ALIGNOF(dir_entry_t));
+    if (!items) {
+      error = ERROR_NOT_ENOUGH_MEMORY;
+      goto cleanup;
+    }
+
+    uint8_t *strings = (uint8_t *)items + entry_bytes;
+
+    int i = 0;
+
+    for (dir_scan_node_t *node = first; node; node = node->next) {
+      items[i] = node->entry;
+      mem_copy(strings, node->entry.name.data, node->entry.name.len);
+
+      strings[node->entry.name.len] = 0;
+      items[i].name.data            = strings;
+      strings                      += node->entry.name.len + 1;
+
+      mem_copy(strings, node->entry.path.data, node->entry.path.len);
+
+      strings[node->entry.path.len] = 0;
+
+      items[i].path.data = strings;
+      strings           += node->entry.path.len + 1;
+
+      i += 1;
+    }
+
+    out->items = items;
+    out->count = count;
+  }
+
+cleanup:
+  if (find != INVALID_HANDLE_VALUE) {
+    FindClose(find);
+  }
+
+  temp_end(tmp);
+  return error;
+}
+
+uint32_t
+file_get_logical_drives(void)
+{
+  return (uint32_t)GetLogicalDrives();
+}
+
 bool
 dir_delete(str_t path)
 {
@@ -424,3 +593,58 @@ dir_delete_recursive(str_t path)
   return dir_delete(path);
 }
 
+str_t
+file_get_known_folder(allocator_t a, file_known_folder_t folder)
+{
+  const KNOWNFOLDERID *id = NULL;
+
+  switch (folder) {
+    case FILE_KNOWN_FOLDER_HOME:
+      id = &FOLDERID_Profile;
+      break;
+
+    case FILE_KNOWN_FOLDER_DESKTOP:
+      id = &FOLDERID_Desktop;
+      break;
+
+    case FILE_KNOWN_FOLDER_DOCUMENTS:
+      id = &FOLDERID_Documents;
+      break;
+
+    case FILE_KNOWN_FOLDER_DOWNLOADS:
+      id = &FOLDERID_Downloads;
+      break;
+
+    case FILE_KNOWN_FOLDER_MUSIC:
+      id = &FOLDERID_Music;
+      break;
+
+    case FILE_KNOWN_FOLDER_PICTURES:
+      id = &FOLDERID_Pictures;
+      break;
+
+    case FILE_KNOWN_FOLDER_VIDEOS:
+      id = &FOLDERID_Videos;
+      break;
+
+    default:
+      return STR_NULL;
+  }
+
+  PWSTR wide_path = NULL;
+  str_t result    = STR_NULL;
+
+  HRESULT hr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, NULL, &wide_path);
+  if (SUCCEEDED(hr) && wide_path) {
+    result = str_from_str16(a, str16_from_wstr(wide_path));
+    if (result.data) {
+      path_replace_slashes_inplace(result, '/');
+    }
+  }
+
+  if (wide_path) {
+    CoTaskMemFree(wide_path);
+  }
+
+  return result;
+}

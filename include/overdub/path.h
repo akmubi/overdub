@@ -39,6 +39,13 @@ path_module_dir(allocator_t a);
 MOD_API str_t
 path_join(allocator_t a, str_t head, str_t tail);
 
+/* Resolve an absolute, normalized filesystem path. */
+MOD_API str_t
+path_absolute(allocator_t a, str_t path);
+/* Returns an empty string when already at a filesystem root. */
+MOD_API str_t
+path_parent(allocator_t a, str_t path);
+
 MOD_EXTERN_C_END
 
 #endif /* OVERDUB_PATH_H */
