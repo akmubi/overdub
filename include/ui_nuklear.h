@@ -6,6 +6,8 @@
 #include "ui_keybind_capture.h"
 #include "vendor_nuklear.h"
 
+#define NK_GET_ID_STRING(CTX, STR) nk_get_id_string((CTX), ENSURE_STR_LIT(STR), sizeof(STR) - 1)
+
 #if 0
 #define UI_ITEM(C) nk_style_item_color(C)
 

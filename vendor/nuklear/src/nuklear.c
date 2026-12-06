@@ -11635,10 +11635,11 @@ nk_nav_register(struct nk_context *ctx, nk_hash id, struct nk_rect bounds, nk_fl
   }
 
   if (nk_nav_reserve(ctx, nav->current, nav->count[nav->current] + 1)) {
-    stop         = &nav->stops[nav->current][nav->count[nav->current]++];
-    stop->id     = id;
-    stop->scope  = layout->id;
-    stop->window = win->name;
+    stop             = &nav->stops[nav->current][nav->count[nav->current]++];
+    stop->id         = id;
+    stop->scope      = layout->id;
+    stop->nav_region = layout->nav_region;
+    stop->window     = win->name;
 
     if (!stop->window && win->parent) {
       stop->window = nk_murmur_hash(&win->parent->name, (int)sizeof(win->parent->name), NK_PANEL_POPUP);
@@ -11655,10 +11656,34 @@ nk_nav_register(struct nk_context *ctx, nk_hash id, struct nk_rect bounds, nk_fl
     stop->bounds       = bounds;
     stop->clip         = layout->clip;
     /* NK_WINDOW_NO_SCROLLBAR is both bits */
-    stop->scroll_x     = (layout->flags & NK_WINDOW_NO_SCROLLBAR_H) ? 0 : layout->offset_x;
-    stop->scroll_y     = (layout->flags & NK_WINDOW_NO_SCROLLBAR_V) ? 0 : layout->offset_y;
-    stop->scroll_max_x = layout->prev_max_x;
-    stop->scroll_max_y = layout->prev_max_y;
+    stop->scroll_x     = 0;
+    stop->scroll_y     = 0;
+    stop->scroll_max_x = 0;
+    stop->scroll_max_y = 0;
+
+    for (const struct nk_panel *p = layout; p; p = p->parent) {
+      if (p->nav_region != layout->nav_region) {
+        break;
+      }
+
+      if (!stop->scroll_x && !(p->flags & NK_WINDOW_NO_SCROLLBAR_H) && p->offset_x && p->prev_max_x && *p->prev_max_x > 0) {
+        stop->scroll_x     = p->offset_x;
+        stop->scroll_max_x = p->prev_max_x;
+      }
+
+      if (!stop->scroll_y && !(p->flags & NK_WINDOW_NO_SCROLLBAR_V) && p->offset_y && p->prev_max_y && *p->prev_max_y > 0) {
+        stop->scroll_y     = p->offset_y;
+        stop->scroll_max_y = p->prev_max_y;
+      }
+
+      if (stop->scroll_x && stop->scroll_y) {
+        break;
+      }
+
+      if (p->type & NK_PANEL_SET_POPUP) {
+        break;
+      }
+    }
   } else {
     NK_INTERACTION_DIAG(ctx->interaction_stats.nav_overflows++);
     return nk_false;
@@ -11870,24 +11895,39 @@ nk_nav_aligned(struct nk_rect f, struct nk_rect c, int key)
   return nk_nav_interval_gap(f.y, f.y + f.h, c.y, c.y + c.h) == 0.0f;
 }
 
+NK_INTERN nk_bool
+nk_nav_direction_allowed(nk_flags flags, int key)
+{
+  nk_bool vertical = key == NK_KEY_NAV_UP || key == NK_KEY_NAV_DOWN;
+  if (vertical && (flags & NK_NAV_STOP_HORIZONTAL_ONLY)) {
+    return nk_false;
+  }
+
+  if (!vertical && (flags & NK_NAV_STOP_VERTICAL_ONLY)) {
+    return nk_false;
+  }
+
+  return nk_true;
+}
+
 NK_INTERN int
 nk_nav_find(const struct nk_nav_stop *stops, int count, int from, int key)
 {
   const struct nk_nav_stop *origin = &stops[from];
 
-  float best_score = 0.0f;
-  int   best_rank  = 0;
-  int   found      = -1;
+  const nk_bool vertical = key == NK_KEY_NAV_UP || key == NK_KEY_NAV_DOWN;
+
+  int   found        = -1;
+  int   best_rank    = 0;
+  float best_forward = 0.0f;
+  float best_score   = 0.0f;
+
+  if (!nk_nav_direction_allowed(origin->flags, key)) {
+    return -1;
+  }
 
   for (int i = 0; i < count; ++i) {
     const struct nk_nav_stop *candidate = &stops[i];
-
-    nk_bool same_scope;
-    nk_bool aligned;
-    nk_bool hidden;
-
-    float score;
-    int   rank;
 
     if (i == from || candidate->id == origin->id || candidate->window != origin->window || candidate->popup != origin->popup) {
       continue;
@@ -11897,35 +11937,91 @@ nk_nav_find(const struct nk_nav_stop *stops, int count, int from, int key)
       continue;
     }
 
-    same_scope = candidate->scope == origin->scope;
-    aligned    = nk_nav_aligned(origin->bounds, candidate->bounds, key);
-    hidden     = (candidate->flags & NK_NAV_STOP_HIDDEN) != 0;
-
-    /* do not jump to invisible controls in unrelated scrollable panels */
-    if (hidden && !same_scope) {
+    if (!nk_nav_direction_allowed(candidate->flags, key)) {
       continue;
     }
 
-    if (!nk_nav_score(origin->bounds, candidate->bounds, key, &score)) {
+    const nk_bool same_region = origin->nav_region == candidate->nav_region;
+    const nk_bool same_scope  = origin->scope == candidate->scope;
+    const nk_bool hidden      = (candidate->flags & NK_NAV_STOP_HIDDEN) != 0;
+
+    /* up/down stays within the current navigation region */
+    if (vertical && !same_region) {
       continue;
     }
 
-    if (aligned) {
-      rank = same_scope ? 0 : 1;
+    /* preserve the existing restriction on invisible controls in unrelated panels */
+    if (hidden && (!same_scope || !same_region)) {
+      continue;
+    }
+
+    const struct nk_rect f = origin->bounds;
+    const struct nk_rect c = candidate->bounds;
+
+    float score;
+    if (!nk_nav_score(f, c, key, &score)) {
+      continue;
+    }
+
+    float forward;
+    int   rank;
+
+    if (vertical) {
+      const float fy = f.y + f.h * 0.5f;
+      const float cy = c.y + c.h * 0.5f;
+
+      /* do not interpret controls occupying the same row as another vertical navigation destination */
+      if (key == NK_KEY_NAV_DOWN) {
+        if (cy < f.y + f.h || c.y + c.h <= fy) {
+          continue;
+        }
+
+        forward = NK_MAX(0.0f, c.y - (f.y + f.h));
+      } else {
+        if (cy > f.y || c.y >= fy) {
+          continue;
+        }
+
+        forward = NK_MAX(0.0f, f.y - (c.y + c.h));
+      }
+
+      /*
+       * Within the region, select the nearest row first.
+       * Horizontal alignment determines which control
+       * in that row is selected.
+       */
+      rank = 0;
     } else {
-      rank = same_scope ? 2 : 3;
+      const nk_bool aligned = nk_nav_aligned(f, c, key);
+
+      /*
+       * Preserve predictable horizontal navigation.
+       * An aligned neighbouring region is preferable
+       * to a diagonal control in the same region.
+       */
+      if (aligned) {
+        rank = same_region ? 0 : 1;
+      } else {
+        rank = same_region ? 2 : 3;
+      }
+
+      /* the original spatial score is sufficient for horizontal candidate selection */
+      forward = 0.0f;
     }
 
-    if (found < 0 || rank < best_rank || (rank == best_rank && score < best_score)) {
-      found = i;
-      best_rank = rank;
-      best_score = score;
+    if (found < 0 || rank < best_rank ||
+        (rank == best_rank && forward < best_forward) ||
+        (rank == best_rank && forward == best_forward && score < best_score)) {
+
+      found        = i;
+      best_rank    = rank;
+      best_forward = forward;
+      best_score   = score;
     }
   }
 
   return found;
 }
-
 
 NK_INTERN struct nk_vec2
 nk_nav_scroll_into_view(const struct nk_nav_stop *stop)
@@ -12432,6 +12528,20 @@ nk_nav_restore_focus(struct nk_context *ctx, struct nk_nav_bookmark bookmark)
     return;
   }
   ctx->nav.restore_request = bookmark;
+}
+
+NK_API nk_hash
+nk_nav_set_region(struct nk_context *ctx, nk_hash region)
+{
+  if (!ctx || !ctx->current || !ctx->current->layout) {
+    return 0;
+  }
+
+  struct nk_panel *layout  = ctx->current->layout;
+  nk_hash          previous = layout->nav_region;
+
+  layout->nav_region = region;
+  return previous;
 }
 
 NK_INTERN int
@@ -13284,56 +13394,71 @@ nk_nav_update(struct nk_context *ctx)
   }
 
   if (scroll) {
-    nk_uint *x     = stops[focus].scroll_x, *y = stops[focus].scroll_y;
-    nk_uint *max_x = stops[focus].scroll_max_x, *max_y = stops[focus].scroll_max_y;
+    const struct nk_nav_stop *stop = &stops[focus];
 
-    float dt    = ctx->delta_time_seconds > 0.0f ? ctx->delta_time_seconds : 1.0f / 60.0f;
-    dt = NK_MIN(dt, 0.1f);
-    float speed = NK_NAV_SCROLL_SPEED;
+    const nk_bool vertical = scroll == NK_KEY_NAV_SCROLL_UP || scroll == NK_KEY_NAV_SCROLL_DOWN;
 
-    if (in->keyboard.keys[NK_KEY_NAV_WORD_NEXT].down) {
-      speed *= 3.0f;
-    }
+    nk_uint *offset  = vertical ? stop->scroll_y : stop->scroll_x;
+    nk_uint *maximum = vertical ? stop->scroll_max_y : stop->scroll_max_x;
 
-    nk_uint by = (nk_uint)NK_MAX(1.0f, speed * dt);
+    /* a valid pointer is not necessarily a usable scroll target */
+    if (!offset || !maximum || !*maximum) {
+      offset  = 0;
+      maximum = 0;
 
-    for (i = 0; !y && i < count; ++i) {
-      if (stops[i].window == stops[focus].window && stops[i].scroll_y) {
-        x     = stops[i].scroll_x;
-        y     = stops[i].scroll_y;
-        max_x = stops[i].scroll_max_x;
-        max_y = stops[i].scroll_max_y;
-      }
-    }
-
-    /* the window's biggest scrollable group, e.g. a log made of text that is not focusable */
-    if (!y) {
       const struct nk_nav_scroll *scrolls = nav->scrolls[!nav->current];
-      float                       best    = 0;
 
-      for (i = 0; i < nav->scroll_count[!nav->current]; ++i) {
-        if (scrolls[i].window == stops[focus].window && scrolls[i].max_y && *scrolls[i].max_y > 0 && scrolls[i].area > best) {
-          best  = scrolls[i].area;
-          x     = scrolls[i].x;
-          y     = scrolls[i].y;
-          max_x = scrolls[i].max_x;
-          max_y = scrolls[i].max_y;
+      float best_area = 0.0f;
+
+      for (int j = 0; j < nav->scroll_count[!nav->current]; ++j) {
+        const struct nk_nav_scroll *target = &scrolls[j];
+
+        if (target->window != stop->window || target->nav_region != stop->nav_region || target->popup != stop->popup) {
+          continue;
+        }
+
+        nk_uint *target_offset  = vertical ? target->y     : target->x;
+        nk_uint *target_maximum = vertical ? target->max_y : target->max_x;
+
+        if (!target_offset || !target_maximum || !*target_maximum) {
+          continue;
+        }
+
+        if (!offset || target->area > best_area) {
+          offset    = target_offset;
+          maximum   = target_maximum;
+          best_area = target->area;
         }
       }
     }
 
-    /* or the panel jitters */
-    if (y && scroll == NK_KEY_NAV_SCROLL_DOWN) {
-      *y = NK_MIN(*y + by, max_y ? NK_MAX(*max_y, *y) : *y + by);
-    } else if (y && scroll == NK_KEY_NAV_SCROLL_UP) {
-      *y = *y > by ? *y - by : 0;
-    } else if (x && scroll == NK_KEY_NAV_SCROLL_RIGHT) {
-      *x = NK_MIN(*x + by, max_x ? NK_MAX(*max_x, *x) : *x + by);
-    } else if (x && scroll == NK_KEY_NAV_SCROLL_LEFT) {
-      *x = *x > by ? *x - by : 0;
-    }
+    if (offset && maximum) {
+      float dt = ctx->delta_time_seconds > 0.0f ? ctx->delta_time_seconds : 1.0f / 60.0f;
 
-    ctx->animating = nk_true;
+      dt = NK_MIN(dt, 0.1f);
+
+      float speed = NK_NAV_SCROLL_SPEED;
+
+      if (in->keyboard.keys[NK_KEY_NAV_WORD_NEXT].down) {
+        speed *= 3.0f;
+      }
+
+      nk_uint by         = (nk_uint)NK_MAX(1.0f, speed * dt);
+      nk_uint old_offset = *offset;
+
+      if (scroll == NK_KEY_NAV_SCROLL_DOWN || scroll == NK_KEY_NAV_SCROLL_RIGHT) {
+        nk_uint limit = NK_MAX(*maximum, *offset);
+        nk_uint room  = limit - *offset;
+
+        *offset += NK_MIN(by, room);
+      } else {
+        *offset = *offset > by ? *offset - by : 0;
+      }
+
+      if (*offset != old_offset) {
+        ctx->animating = nk_true;
+      }
+    }
   }
 
   /* a focus scrolled out of view leaves the mouse away from everything, not over what is drawn there instead */
@@ -16174,6 +16299,7 @@ nk_panel_begin(struct nk_context *ctx, const char *title, enum nk_panel_type pan
   in     = (win->flags & NK_WINDOW_NO_INPUT) ? 0 : &ctx->input;
 
   layout->id_stack.count = 0;
+  layout->nav_region     = 0;
 
   if (panel_type == NK_PANEL_WINDOW) {
     layout->id                   = nk_id_hash_domain(&win->name, (int)sizeof(win->name), 0, NK_ID_DOMAIN_WINDOW);
@@ -20878,6 +21004,7 @@ nk_group_scrolled_offset_begin_id(struct nk_context *ctx,
   panel.layout->prev_max_y           = prev_max_y;
   panel.layout->scroll_flags         = scroll_flags;
   panel.layout->parent               = win->layout;
+  panel.layout->nav_region           = win->layout->nav_region;
   panel.layout->id                   = id;
   panel.layout->text_selection_scope = nk_murmur_hash(title ? title : "", title ? (int)nk_strlen(title) : 0, win->layout->text_selection_scope);
   win->layout                        = panel.layout;
@@ -20951,16 +21078,33 @@ nk_group_scrolled_end(struct nk_context *ctx)
   NK_ASSERT(g->parent);
   parent = g->parent;
 
-  if (ctx->nav.enabled && !(g->flags & NK_WINDOW_NO_SCROLLBAR_V) && g->offset_y) {
-    if (nk_nav_scroll_reserve(ctx, ctx->nav.current, ctx->nav.scroll_count[ctx->nav.current] + 1)) {
-      struct nk_nav_scroll *target = &ctx->nav.scrolls[ctx->nav.current][ctx->nav.scroll_count[ctx->nav.current]++];
+  nk_bool scroll_x = !(g->flags & NK_WINDOW_NO_SCROLLBAR_H) && g->offset_x;
+  nk_bool scroll_y = !(g->flags & NK_WINDOW_NO_SCROLLBAR_V) && g->offset_y;
 
-      target->window = win->name;
-      target->x      = (g->flags & NK_WINDOW_NO_SCROLLBAR_H) ? 0 : g->offset_x;
-      target->y      = g->offset_y;
-      target->max_x  = g->prev_max_x;
-      target->max_y  = g->prev_max_y;
-      target->area   = g->bounds.w * g->bounds.h;
+  if (ctx->nav.enabled && (scroll_x || scroll_y)) {
+    struct nk_nav *nav = &ctx->nav;
+
+    if (nk_nav_scroll_reserve(ctx, nav->current, nav->scroll_count[nav->current] + 1)) {
+      struct nk_nav_scroll *target = &nav->scrolls[nav->current][nav->scroll_count[nav->current]++];
+
+      target->window     = win->name;
+      target->nav_region = g->nav_region;
+      target->popup      = nk_false;
+
+      for (const struct nk_panel *p = g; p; p = p->parent) {
+        if (p->type & NK_PANEL_SET_POPUP) {
+          target->popup = nk_true;
+          break;
+        }
+      }
+
+      target->x = scroll_x ? g->offset_x : 0;
+      target->y = scroll_y ? g->offset_y : 0;
+
+      target->max_x = g->prev_max_x;
+      target->max_y = g->prev_max_y;
+
+      target->area = g->bounds.w * g->bounds.h;
     } else {
       NK_INTERACTION_DIAG(ctx->interaction_stats.scroll_overflows++);
     }

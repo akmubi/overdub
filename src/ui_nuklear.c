@@ -366,7 +366,8 @@ ui_splitter(struct nk_context *ctx, ui_nk_splitter_state_t *state, ui_nk_splitte
     NK_NAV_STOP_ADJUST |
     NK_NAV_STOP_NO_CLICK |
     NK_NAV_STOP_NO_DEFAULT |
-    NK_NAV_STOP_CONTINUOUS,
+    NK_NAV_STOP_CONTINUOUS |
+    (opts->axis == UI_NK_AXIS_X ? NK_NAV_STOP_HORIZONTAL_ONLY : NK_NAV_STOP_VERTICAL_ONLY),
     nk_vec2(0, 0),
     !opts->disabled
   );

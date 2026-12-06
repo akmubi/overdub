@@ -1504,6 +1504,12 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, 
   {
     struct nk_rect track_screen = nk_layout_space_rect_to_screen(ctx, nk_rect(pad_x, pad_y, available_w, body_h));
 
+    const nk_hash region_left     = NK_GET_ID_STRING(ctx, "navigation.left");
+    const nk_hash region_splitter = NK_GET_ID_STRING(ctx, "navigation.splitter");
+    const nk_hash region_right    = NK_GET_ID_STRING(ctx, "navigation.right");
+
+    nk_hash previous_region = nk_nav_set_region(ctx, region_left);
+
     nk_layout_space_push(ctx, list_r);
     if (nk_group_begin(ctx, "left.list", NK_WINDOW_NO_SCROLLBAR_H)) {
       nk_layout_row_dynamic(ctx, 24.0f, 1);
@@ -1534,6 +1540,7 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, 
       dialog_open(ui, ctx, UI_DIALOG_CONFIG, manager);
     }
 
+    nk_nav_set_region(ctx, region_splitter);
     nk_layout_space_push(ctx, splitter_r);
     {
       ui_nk_splitter_opts_t split_opts = {
@@ -1549,11 +1556,14 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, 
       ui_splitter(ctx, &ui->split, &split_opts);
     }
 
+    nk_nav_set_region(ctx, region_right);
     nk_layout_space_push(ctx, right_r);
     if (nk_group_begin(ctx, "right.panel", NK_WINDOW_NO_SCROLLBAR_H)) {
       draw_right_panel(ui, ctx, manager);
       nk_group_end(ctx);
     }
+
+    nk_nav_set_region(ctx, previous_region);
 
     nk_layout_space_push(ctx, help_r);
     {

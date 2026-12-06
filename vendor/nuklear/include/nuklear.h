@@ -6847,6 +6847,7 @@ struct nk_panel {
   nk_hash                          id;
   struct nk_id_stack               id_stack;
   nk_flags                         next_nav_flags;
+  nk_hash                          nav_region;
 };
 
 /*==============================================================
@@ -7140,17 +7141,19 @@ struct nk_pool {
 #endif
 
 enum nk_nav_stop_flags {
-  NK_NAV_STOP_ADJUST     = NK_FLAG(0), /**!< left and right change the value */
-  NK_NAV_STOP_NO_CLICK   = NK_FLAG(1), /**!< activate does not click it */
-  NK_NAV_STOP_CAPTURE    = NK_FLAG(2), /**!< activate captures the directions */
-  NK_NAV_STOP_PANEL      = NK_FLAG(3), /**!< a window without widgets */
-  NK_NAV_STOP_ACTIVE     = NK_FLAG(4), /**!< being edited */
-  NK_NAV_STOP_HIDDEN     = NK_FLAG(5), /**!< scrolled out of view */
-  NK_NAV_STOP_TEXT       = NK_FLAG(6), /**!< an edit field */
-  NK_NAV_STOP_DIRECT     = NK_FLAG(7),
-  NK_NAV_STOP_DEFAULT    = NK_FLAG(8),
-  NK_NAV_STOP_NO_DEFAULT = NK_FLAG(9),
-  NK_NAV_STOP_CONTINUOUS = NK_FLAG(10),
+  NK_NAV_STOP_ADJUST          = NK_FLAG(0), /**!< left and right change the value */
+  NK_NAV_STOP_NO_CLICK        = NK_FLAG(1), /**!< activate does not click it */
+  NK_NAV_STOP_CAPTURE         = NK_FLAG(2), /**!< activate captures the directions */
+  NK_NAV_STOP_PANEL           = NK_FLAG(3), /**!< a window without widgets */
+  NK_NAV_STOP_ACTIVE          = NK_FLAG(4), /**!< being edited */
+  NK_NAV_STOP_HIDDEN          = NK_FLAG(5), /**!< scrolled out of view */
+  NK_NAV_STOP_TEXT            = NK_FLAG(6), /**!< an edit field */
+  NK_NAV_STOP_DIRECT          = NK_FLAG(7),
+  NK_NAV_STOP_DEFAULT         = NK_FLAG(8),
+  NK_NAV_STOP_NO_DEFAULT      = NK_FLAG(9),
+  NK_NAV_STOP_CONTINUOUS      = NK_FLAG(10),
+  NK_NAV_STOP_HORIZONTAL_ONLY = NK_FLAG(11),
+  NK_NAV_STOP_VERTICAL_ONLY   = NK_FLAG(12),
 };
 
 enum nk_activation_policy {
@@ -7214,6 +7217,7 @@ struct nk_nav_stop {
   nk_hash        id;
   nk_hash        scope;
   nk_hash        window;
+  nk_hash        nav_region;
   nk_bool        popup;
   nk_flags       flags;
   struct nk_rect bounds;
@@ -7274,6 +7278,8 @@ struct nk_nav_scroll {
   nk_uint *x, *y;
   nk_uint *max_x, *max_y;
   float    area;
+  nk_hash  nav_region;
+  nk_bool  popup;
 };
 
 struct nk_nav_activation {
@@ -7357,6 +7363,9 @@ NK_API struct nk_nav_bookmark
 nk_nav_save_focus(const struct nk_context *ctx);
 NK_API void
 nk_nav_restore_focus(struct nk_context *ctx, struct nk_nav_bookmark bookmark);
+
+NK_API nk_hash
+nk_nav_set_region(struct nk_context *ctx, nk_hash region);
 
 /**
  * Continuous navigation input.
