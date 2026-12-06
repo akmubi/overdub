@@ -7426,7 +7426,8 @@ struct nk_text_cache {
 };
 
 enum nk_pointer_target_flags {
-  NK_POINTER_TARGET_CAPTURE = NK_FLAG(0)
+  NK_POINTER_TARGET_CAPTURE = NK_FLAG(0),
+  NK_POINTER_TARGET_POPUP   = NK_FLAG(1),
 };
 
 enum nk_pointer_priority {
@@ -8091,8 +8092,7 @@ nk_layout_peek(struct nk_rect *bounds, const struct nk_context *ctx);
 
 /* popup */
 NK_LIB nk_bool
-nk_nonblock_begin(
-  struct nk_context *ctx, nk_flags flags, struct nk_rect body, struct nk_rect header, enum nk_panel_type panel_type);
+nk_nonblock_begin(struct nk_context *ctx, nk_flags flags, struct nk_rect body, struct nk_rect header, enum nk_panel_type panel_type, nk_hash identity);
 
 /* text */
 struct nk_text {
@@ -8274,7 +8274,8 @@ nk_do_toggle(nk_flags                     *state,
              const struct nk_input        *in,
              const struct nk_user_font    *font,
              nk_flags                      widget_alignment,
-             nk_flags                      text_alignment);
+             nk_flags                      text_alignment,
+             nk_hash                       id);
 
 /* progress */
 NK_LIB nk_size
@@ -8437,7 +8438,8 @@ nk_do_selectable(nk_flags                         *state,
                  nk_bool                          *value,
                  const struct nk_style_selectable *style,
                  const struct nk_input            *in,
-                 const struct nk_user_font        *font);
+                 const struct nk_user_font        *font,
+                 nk_hash                           id);
 NK_LIB nk_bool
 nk_do_selectable_image(nk_flags                         *state,
                        struct nk_command_buffer         *out,
@@ -8449,7 +8451,8 @@ nk_do_selectable_image(nk_flags                         *state,
                        const struct nk_image            *img,
                        const struct nk_style_selectable *style,
                        const struct nk_input            *in,
-                       const struct nk_user_font        *font);
+                       const struct nk_user_font        *font,
+                       nk_hash                           id);
 
 /* edit */
 NK_LIB void

@@ -10622,6 +10622,8 @@ NK_INTERN void
 nk_pointer_register_current(struct nk_context *ctx, nk_hash id, struct nk_rect bounds, struct nk_rect clip, int priority)
 {
   const struct nk_window *win;
+  const struct nk_panel *panel;
+  nk_flags flags = NK_POINTER_TARGET_CAPTURE;
 
   if (!ctx || !ctx->current || !ctx->current->layout) {
     return;
@@ -10633,12 +10635,19 @@ nk_pointer_register_current(struct nk_context *ctx, nk_hash id, struct nk_rect b
     return;
   }
 
+  for (panel = win->layout; panel; panel = panel->parent) {
+    if (panel->type & (enum nk_panel_type)NK_PANEL_SET_POPUP) {
+      flags |= NK_POINTER_TARGET_POPUP;
+      break;
+    }
+  }
+
   /* groups use temporary windows */
   while (win->parent) {
     win = win->parent;
   }
 
-  nk_pointer_register(ctx, id, win->name, bounds, clip, NK_POINTER_TARGET_CAPTURE, priority);
+  nk_pointer_register(ctx, id, win->name, bounds, clip, flags, priority);
 }
 
 NK_INTERN nk_bool
@@ -10662,6 +10671,30 @@ nk_pointer_hit_test(struct nk_context *ctx, struct nk_vec2 position)
 
   struct nk_window *win;
 
+  /* A live popup is modal to pointer targets. Its body can extend beyond
+   * the owner window, and a dismissal click must not activate underlying UI. */
+  for (win = ctx->end; win; win = win->prev) {
+    int best = -1;
+    if (win->flags & (NK_WINDOW_HIDDEN | NK_WINDOW_CLOSED | (enum nk_window_flags)NK_WINDOW_NO_INPUT)) {
+      continue;
+    }
+    if (!win->popup.active || !win->popup.win || win->popup.type == NK_PANEL_TOOLTIP ||
+        (win->popup.win->flags & (NK_WINDOW_HIDDEN | NK_WINDOW_CLOSED | (enum nk_window_flags)NK_WINDOW_NO_INPUT))) {
+      continue;
+    }
+    for (int i = 0; i < count; ++i) {
+      const struct nk_pointer_target *target = &targets[i];
+      if (target->window != win->name || !(target->flags & NK_POINTER_TARGET_POPUP) ||
+          !nk_pointer_target_contains(target, position)) {
+        continue;
+      }
+      if (best < 0 || target->priority >= targets[best].priority) {
+        best = i;
+      }
+    }
+    return best;
+  }
+
   /* walk windows in reverse drawing order; the topmost eligible window gets first refusal */
   for (win = ctx->end; win; win = win->prev) {
     int best = -1;
@@ -10676,7 +10709,7 @@ nk_pointer_hit_test(struct nk_context *ctx, struct nk_vec2 position)
 
     for (int i = 0; i < count; ++i) {
       const struct nk_pointer_target *target = &targets[i];
-      if (target->window != win->name) {
+      if (target->window != win->name || (target->flags & NK_POINTER_TARGET_POPUP)) {
         continue;
       }
 
@@ -11378,6 +11411,9 @@ enum nk_widget_kind {
   NK_WIDGET_KIND_TEXT,
   NK_WIDGET_KIND_SCROLLBAR,
   NK_WIDGET_KIND_SPLITTER,
+  NK_WIDGET_KIND_MENU,
+  NK_WIDGET_KIND_COMBO,
+  NK_WIDGET_KIND_POPUP_ITEM,
 };
 
 /* ===============================================================
@@ -11608,7 +11644,13 @@ nk_nav_register(struct nk_context *ctx, nk_hash id, struct nk_rect bounds, nk_fl
       stop->window = nk_murmur_hash(&win->parent->name, (int)sizeof(win->parent->name), NK_PANEL_POPUP);
     }
 
-    stop->popup        = (layout->type & (enum nk_panel_type)NK_PANEL_SET_POPUP) != 0;
+    stop->popup = nk_false;
+    for (const struct nk_panel *ancestor = layout; ancestor; ancestor = ancestor->parent) {
+      if (ancestor->type & (enum nk_panel_type)NK_PANEL_SET_POPUP) {
+        stop->popup = nk_true;
+        break;
+      }
+    }
     stop->flags        = flags;
     stop->bounds       = bounds;
     stop->clip         = layout->clip;
@@ -18062,7 +18104,7 @@ nk_popup_begin(struct nk_context *ctx, enum nk_popup_type type, const char *titl
 }
 
 NK_LIB nk_bool
-nk_nonblock_begin(struct nk_context *ctx, nk_flags flags, struct nk_rect body, struct nk_rect header, enum nk_panel_type panel_type)
+nk_nonblock_begin(struct nk_context *ctx, nk_flags flags, struct nk_rect body, struct nk_rect header, enum nk_panel_type panel_type, nk_hash identity)
 {
   struct nk_window *popup;
   struct nk_window *win;
@@ -18099,13 +18141,17 @@ nk_nonblock_begin(struct nk_context *ctx, nk_flags flags, struct nk_rect body, s
   } else {
     /* close the popup if user pressed outside or in the header */
     int pressed, in_body, in_header;
+    struct nk_vec2 event_pos;
 #ifdef NK_BUTTON_TRIGGER_ON_RELEASE
-    pressed = nk_input_is_mouse_released(&ctx->input, NK_BUTTON_LEFT);
+    pressed   = ctx->pointer.physical_released;
+    event_pos = ctx->pointer.physical_release;
 #else
-    pressed = nk_input_is_mouse_pressed(&ctx->input, NK_BUTTON_LEFT);
+    pressed = ctx->pointer.physical_pressed;
+    event_pos = ctx->pointer.physical_click;
 #endif
-    in_body   = nk_input_is_mouse_hovering_rect(&ctx->input, body);
-    in_header = nk_input_is_mouse_hovering_rect(&ctx->input, header);
+    in_body   = NK_INBOX(event_pos.x, event_pos.y, body.x, body.y, body.w, body.h);
+    in_header = header.w > 0 && header.h > 0 &&
+      NK_INBOX(event_pos.x, event_pos.y, header.x, header.y, header.w, header.h);
 
     if ((pressed && (!in_body || in_header)) || (ctx->nav.cancel && !ctx->nav.editing_last)) {
       is_active       = nk_false;
@@ -18116,6 +18162,9 @@ nk_nonblock_begin(struct nk_context *ctx, nk_flags flags, struct nk_rect body, s
   win->popup.header = header;
 
   if (!is_active) {
+    win->popup.active = 0;
+    popup->flags |= NK_WINDOW_HIDDEN;
+    popup->seq    = 0;
     /* remove read only mode from all parent panels */
     struct nk_panel *root = win->layout;
 
@@ -18142,13 +18191,15 @@ nk_nonblock_begin(struct nk_context *ctx, nk_flags flags, struct nk_rect body, s
   ctx->current = popup;
 
   nk_panel_begin(ctx, 0, panel_type);
-  win->buffer                 = popup->buffer;
-  popup->layout->parent       = win->layout;
-  popup->layout->offset_x     = &popup->scrollbar.x;
-  popup->layout->offset_y     = &popup->scrollbar.y;
-  popup->layout->prev_max_x   = &popup->scrollbar.prev_max_x;
-  popup->layout->prev_max_y   = &popup->scrollbar.prev_max_y;
-  popup->layout->scroll_flags = &popup->scrollbar.flags;
+  popup->layout->id                   = nk_id_hash_domain(&identity, (int)sizeof(identity), popup->layout->id, NK_ID_DOMAIN_POPUP);
+  popup->layout->text_selection_scope = popup->layout->id;
+  win->buffer                         = popup->buffer;
+  popup->layout->parent               = win->layout;
+  popup->layout->offset_x             = &popup->scrollbar.x;
+  popup->layout->offset_y             = &popup->scrollbar.y;
+  popup->layout->prev_max_x           = &popup->scrollbar.prev_max_x;
+  popup->layout->prev_max_y           = &popup->scrollbar.prev_max_y;
+  popup->layout->scroll_flags         = &popup->scrollbar.flags;
 
   /* set read only mode to all parent panels */
   {
@@ -18210,11 +18261,12 @@ nk_popup_end(struct nk_context *ctx)
     int buffer = nav->current;
     int write  = 0;
 
-    nk_hash popup_scope = popup->layout->id;
+    nk_hash popup_window = popup->name ? popup->name :
+      nk_murmur_hash(&win->name, (int)sizeof(win->name), NK_PANEL_POPUP);
 
     for (int read = 0; read < nav->count[buffer]; ++read) {
       struct nk_nav_stop *stop = &nav->stops[buffer][read];
-      if (stop->popup && stop->scope == popup_scope) {
+      if (stop->popup && stop->window == popup_window) {
         continue;
       }
 
@@ -18226,6 +18278,22 @@ nk_popup_end(struct nk_context *ctx)
     }
 
     nav->count[buffer] = write;
+
+    {
+      struct nk_pointer *p = &ctx->pointer;
+      int current = p->current;
+      int kept = 0;
+      for (int i = 0; i < p->count[current]; ++i) {
+        struct nk_pointer_target *target = &p->targets[current][i];
+        if (target->window == win->name && (target->flags & NK_POINTER_TARGET_POPUP)) {
+          continue;
+        }
+
+        if (kept != i) p->targets[current][kept] = *target;
+        kept += 1;
+      }
+      p->count[current] = kept;
+    }
 
     root = win->layout;
 
@@ -18389,7 +18457,7 @@ nk_contextual_begin(struct nk_context *ctx, nk_flags flags, struct nk_vec2 size,
       }
     }
 
-    ret = nk_nonblock_begin(ctx, flags | NK_WINDOW_NO_SCROLLBAR, body, null_rect, NK_PANEL_CONTEXTUAL);
+    ret = nk_nonblock_begin(ctx, flags | NK_WINDOW_NO_SCROLLBAR, body, null_rect, NK_PANEL_CONTEXTUAL, (nk_hash)win->popup.con_count);
 
     if (ret) {
       win->popup.type = NK_PANEL_CONTEXTUAL;
@@ -18404,6 +18472,104 @@ nk_contextual_begin(struct nk_context *ctx, nk_flags flags, struct nk_vec2 size,
   }
   return ret;
 }
+
+NK_INTERN enum nk_widget_layout_states
+nk_widget_begin_interactive(
+  struct nk_context *ctx,
+  nk_hash id,
+  struct nk_rect *bounds,
+  nk_flags nav_flags,
+  struct nk_vec2 touch_padding
+);
+
+NK_INTERN nk_bool
+nk_button_activate_owned(
+  struct nk_context *ctx,
+  nk_flags *state,
+  nk_hash id,
+  struct nk_rect bounds,
+  enum nk_button_behavior behavior,
+  nk_bool enabled
+);
+
+NK_INTERN void
+nk_button_content_bounds(
+  struct nk_rect *content,
+  struct nk_rect r,
+  const struct nk_style_button *style
+);
+
+NK_INTERN nk_bool
+nk_do_button_symbol_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  enum nk_symbol_type symbol,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  const struct nk_user_font *font,
+  nk_hash id
+);
+
+NK_INTERN nk_bool
+nk_do_button_text_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  const char *string,
+  int len,
+  nk_flags align,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  const struct nk_user_font *font,
+  nk_hash id
+);
+
+NK_INTERN nk_bool
+nk_do_button_image_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  struct nk_image img,
+  enum nk_button_behavior b,
+  const struct nk_style_button *style,
+  const struct nk_input *in,
+  nk_hash id
+);
+
+NK_INTERN nk_bool
+nk_do_button_text_symbol_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  enum nk_symbol_type symbol,
+  const char *str,
+  int len,
+  nk_flags align,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_user_font *font,
+  const struct nk_input *in,
+  nk_hash id
+);
+
+NK_INTERN nk_bool
+nk_do_button_text_image_internal(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect bounds,
+  struct nk_image img,
+  const char *str,
+  int len,
+  nk_flags align,
+  enum nk_button_behavior behavior,
+  const struct nk_style_button *style,
+  const struct nk_user_font *font,
+  const struct nk_input *in,
+  nk_hash id
+);
 
 NK_API nk_bool
 nk_contextual_item_text(struct nk_context *ctx, const char *text, int len, nk_flags alignment)
@@ -18425,15 +18591,17 @@ nk_contextual_item_text(struct nk_context *ctx, const char *text, int len, nk_fl
 
   win   = ctx->current;
   style = &ctx->style;
-  state = nk_widget_fitting(&bounds, ctx, style->contextual_button.padding);
+
+  nk_hash item_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_POPUP_ITEM);
+  state = nk_widget_begin_interactive(ctx, item_id, &bounds, NK_NAV_STOP_DIRECT, style->contextual_button.touch_padding);
 
   if (!state) {
     return nk_false;
   }
 
-  in = (state == NK_WIDGET_ROM || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
 
-  if (nk_do_button_text(&ctx->last_widget_state, &win->buffer, bounds, text, len, alignment, NK_BUTTON_DEFAULT, &style->contextual_button, in, style->font)) {
+  if (nk_do_button_text_internal(&ctx->last_widget_state, &win->buffer, bounds, text, len, alignment, NK_BUTTON_DEFAULT, &style->contextual_button, in, style->font, item_id)) {
     nk_contextual_close(ctx);
     return nk_true;
   }
@@ -18466,15 +18634,17 @@ nk_contextual_item_image_text(struct nk_context *ctx, struct nk_image img, const
 
   win   = ctx->current;
   style = &ctx->style;
-  state = nk_widget_fitting(&bounds, ctx, style->contextual_button.padding);
+
+  nk_hash item_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_POPUP_ITEM);
+  state = nk_widget_begin_interactive(ctx, item_id, &bounds, NK_NAV_STOP_DIRECT, style->contextual_button.touch_padding);
 
   if (!state) {
     return nk_false;
   }
 
-  in = (state == NK_WIDGET_ROM || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
 
-  if (nk_do_button_text_image(&ctx->last_widget_state, &win->buffer, bounds, img, text, len, align, NK_BUTTON_DEFAULT, &style->contextual_button, style->font, in)) {
+  if (nk_do_button_text_image_internal(&ctx->last_widget_state, &win->buffer, bounds, img, text, len, align, NK_BUTTON_DEFAULT, &style->contextual_button, style->font, in, item_id)) {
     nk_contextual_close(ctx);
     return nk_true;
   }
@@ -18507,15 +18677,17 @@ nk_contextual_item_symbol_text(struct nk_context *ctx, enum nk_symbol_type symbo
 
   win   = ctx->current;
   style = &ctx->style;
-  state = nk_widget_fitting(&bounds, ctx, style->contextual_button.padding);
+
+  nk_hash item_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_POPUP_ITEM);
+  state = nk_widget_begin_interactive(ctx, item_id, &bounds, NK_NAV_STOP_DIRECT, style->contextual_button.touch_padding);
 
   if (!state) {
     return nk_false;
   }
 
-  in = (state == NK_WIDGET_ROM || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
 
-  if (nk_do_button_text_symbol(&ctx->last_widget_state, &win->buffer, bounds, symbol, text, len, align, NK_BUTTON_DEFAULT, &style->contextual_button, style->font, in)) {
+  if (nk_do_button_text_symbol_internal(&ctx->last_widget_state, &win->buffer, bounds, symbol, text, len, align, NK_BUTTON_DEFAULT, &style->contextual_button, style->font, in, item_id)) {
     nk_contextual_close(ctx);
     return nk_true;
   }
@@ -18577,9 +18749,8 @@ nk_contextual_end(struct nk_context *ctx)
     }
 
     {
-      int pressed = nk_input_is_mouse_pressed(&ctx->input, NK_BUTTON_LEFT);
-      int in_body = nk_input_is_mouse_hovering_rect(&ctx->input, body);
-
+      int pressed = ctx->pointer.physical_pressed;
+      int in_body = body.w > 0 && body.h > 0 && NK_INBOX(ctx->pointer.physical_click.x, ctx->pointer.physical_click.y, body.x, body.y, body.w, body.h);
       if (pressed && in_body) {
         popup->flags |= NK_WINDOW_HIDDEN;
       }
@@ -18681,13 +18852,12 @@ nk_menubar_end(struct nk_context *ctx)
 }
 
 NK_INTERN int
-nk_menu_begin(struct nk_context *ctx, struct nk_window *win, const char *id, int is_clicked, struct nk_rect header, struct nk_vec2 size)
+nk_menu_begin(struct nk_context *ctx, struct nk_window *win, nk_hash hash, int is_clicked, struct nk_rect header, struct nk_vec2 size)
 {
   int               is_open   = 0;
   int               is_active = 0;
   struct nk_rect    body;
   struct nk_window *popup;
-  nk_hash           hash = nk_murmur_hash(id, (int)nk_strlen(id), NK_PANEL_MENU);
 
   NK_ASSERT(ctx);
   NK_ASSERT(ctx->current);
@@ -18710,7 +18880,7 @@ nk_menu_begin(struct nk_context *ctx, struct nk_window *win, const char *id, int
     return 0;
   }
 
-  if (!nk_nonblock_begin(ctx, NK_WINDOW_NO_SCROLLBAR, body, header, NK_PANEL_MENU)) {
+  if (!nk_nonblock_begin(ctx, NK_WINDOW_NO_SCROLLBAR, body, header, NK_PANEL_MENU, hash)) {
     return 0;
   }
 
@@ -18736,19 +18906,21 @@ nk_menu_begin_text(struct nk_context *ctx, const char *title, int len, nk_flags 
     return 0;
   }
 
-  win   = ctx->current;
-  state = nk_widget_nav(&header, ctx);
+  win = ctx->current;
+
+  nk_hash header_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_MENU);
+  state = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, ctx->style.menu_button.touch_padding);
 
   if (!state) {
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || win->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || win->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
 
-  if (nk_do_button_text(&ctx->last_widget_state, &win->buffer, header, title, len, align, NK_BUTTON_DEFAULT, &ctx->style.menu_button, in, ctx->style.font)) {
+  if (nk_do_button_text_internal(&ctx->last_widget_state, &win->buffer, header, title, len, align, NK_BUTTON_DEFAULT, &ctx->style.menu_button, in, ctx->style.font, header_id)) {
     is_clicked = nk_true;
   }
-  return nk_menu_begin(ctx, win, title, is_clicked, header, size);
+  return nk_menu_begin(ctx, win, header_id, is_clicked, header, size);
 }
 
 NK_API nk_bool
@@ -18774,19 +18946,21 @@ nk_menu_begin_image(struct nk_context *ctx, const char *id, struct nk_image img,
     return 0;
   }
 
-  win   = ctx->current;
-  state = nk_widget_nav(&header, ctx);
+  win = ctx->current;
+
+  nk_hash header_id = nk_widget_id_named(ctx, NK_WIDGET_KIND_MENU, id, nk_strlen(id));
+  state = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, ctx->style.menu_button.touch_padding);
 
   if (!state) {
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
 
-  if (nk_do_button_image(&ctx->last_widget_state, &win->buffer, header, img, NK_BUTTON_DEFAULT, &ctx->style.menu_button, in)) {
+  if (nk_do_button_image_internal(&ctx->last_widget_state, &win->buffer, header, img, NK_BUTTON_DEFAULT, &ctx->style.menu_button, in, header_id)) {
     is_clicked = nk_true;
   }
-  return nk_menu_begin(ctx, win, id, is_clicked, header, size);
+  return nk_menu_begin(ctx, win, header_id, is_clicked, header, size);
 }
 
 NK_API nk_bool
@@ -18806,19 +18980,21 @@ nk_menu_begin_symbol(struct nk_context *ctx, const char *id, enum nk_symbol_type
     return 0;
   }
 
-  win   = ctx->current;
-  state = nk_widget_nav(&header, ctx);
+  win = ctx->current;
+
+  nk_hash header_id = nk_widget_id_named(ctx, NK_WIDGET_KIND_MENU, id, nk_strlen(id));
+  state = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, ctx->style.menu_button.touch_padding);
 
   if (!state) {
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
 
-  if (nk_do_button_symbol(&ctx->last_widget_state, &win->buffer, header, sym, NK_BUTTON_DEFAULT, &ctx->style.menu_button, in, ctx->style.font)) {
+  if (nk_do_button_symbol_internal(&ctx->last_widget_state, &win->buffer, header, sym, NK_BUTTON_DEFAULT, &ctx->style.menu_button, in, ctx->style.font, header_id)) {
     is_clicked = nk_true;
   }
-  return nk_menu_begin(ctx, win, id, is_clicked, header, size);
+  return nk_menu_begin(ctx, win, header_id, is_clicked, header, size);
 }
 
 NK_API nk_bool
@@ -18839,18 +19015,19 @@ nk_menu_begin_image_text(struct nk_context *ctx, const char *title, int len, nk_
   }
 
   win   = ctx->current;
-  state = nk_widget_nav(&header, ctx);
+  nk_hash header_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_MENU);
+  state = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, ctx->style.menu_button.touch_padding);
 
   if (!state) {
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
 
-  if (nk_do_button_text_image(&ctx->last_widget_state, &win->buffer, header, img, title, len, align, NK_BUTTON_DEFAULT, &ctx->style.menu_button, ctx->style.font, in)) {
+  if (nk_do_button_text_image_internal(&ctx->last_widget_state, &win->buffer, header, img, title, len, align, NK_BUTTON_DEFAULT, &ctx->style.menu_button, ctx->style.font, in, header_id)) {
     is_clicked = nk_true;
   }
-  return nk_menu_begin(ctx, win, title, is_clicked, header, size);
+  return nk_menu_begin(ctx, win, header_id, is_clicked, header, size);
 }
 
 NK_API nk_bool
@@ -18877,18 +19054,19 @@ nk_menu_begin_symbol_text(struct nk_context *ctx, const char *title, int len, nk
   }
 
   win   = ctx->current;
-  state = nk_widget_nav(&header, ctx);
+  nk_hash header_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_MENU);
+  state = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, ctx->style.menu_button.touch_padding);
 
   if (!state) {
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || win->layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
 
-  if (nk_do_button_text_symbol(&ctx->last_widget_state, &win->buffer, header, sym, title, len, align, NK_BUTTON_DEFAULT, &ctx->style.menu_button, ctx->style.font, in)) {
+  if (nk_do_button_text_symbol_internal(&ctx->last_widget_state, &win->buffer, header, sym, title, len, align, NK_BUTTON_DEFAULT, &ctx->style.menu_button, ctx->style.font, in, header_id)) {
     is_clicked = nk_true;
   }
-  return nk_menu_begin(ctx, win, title, is_clicked, header, size);
+  return nk_menu_begin(ctx, win, header_id, is_clicked, header, size);
 }
 
 NK_API nk_bool
@@ -20132,14 +20310,28 @@ nk_layout_get_remaining_height(const struct nk_context *ctx)
  *                              TREE
  *
  * ===============================================================*/
+
+NK_INTERN nk_hash
+nk_tree_hash(struct nk_context *ctx, const char *hash, int len, int line)
+{
+  nk_hash seed = nk_widget_id_seed(ctx, NK_WIDGET_KIND_TREE);
+  seed = nk_id_hash(&line, (int)sizeof(line), seed);
+  return nk_id_hash_domain(hash, len, seed, NK_ID_DOMAIN_WIDGET_NAMED);
+}
+
+NK_INTERN nk_hash
+nk_tree_external_id(struct nk_context *ctx, const enum nk_collapse_states *state)
+{
+  return nk_id_hash_domain(&state, (int)sizeof(state), nk_widget_id_seed(ctx, NK_WIDGET_KIND_TREE), NK_ID_DOMAIN_WIDGET_NAMED);
+}
+
 NK_INTERN int
-nk_tree_state_base(struct nk_context *ctx, enum nk_tree_type type, struct nk_image *img, const char *title, int title_len, enum nk_collapse_states *state)
+nk_tree_state_base(struct nk_context *ctx, enum nk_tree_type type, struct nk_image *img, const char *title, int title_len, enum nk_collapse_states *state, nk_hash id)
 {
   struct nk_window             *win;
   struct nk_panel              *layout;
   const struct nk_style        *style;
   struct nk_command_buffer     *out;
-  const struct nk_input        *in;
   const struct nk_style_button *button;
   enum nk_symbol_type           symbol;
   float                         row_height;
@@ -20173,7 +20365,7 @@ nk_tree_state_base(struct nk_context *ctx, enum nk_tree_type type, struct nk_ima
   nk_layout_row_dynamic(ctx, row_height, 1);
   nk_layout_reset_min_row_height(ctx);
 
-  widget_state = nk_widget_nav(&header, ctx);
+  widget_state = nk_widget_begin_interactive(ctx, id, &header, NK_NAV_STOP_DIRECT, nk_vec2(0, 0));
 
   if (type == NK_TREE_TAB) {
     const struct nk_style_item *background = &style->tab.background;
@@ -20197,11 +20389,8 @@ nk_tree_state_base(struct nk_context *ctx, enum nk_tree_type type, struct nk_ima
   }
 
   /* update node state */
-  in = (!(layout->flags & NK_WINDOW_ROM)) ? &ctx->input : 0;
-  in = (in && widget_state == NK_WIDGET_VALID) ? &ctx->input : 0;
-  nk_nav_stop(ctx, header, 0);
-
-  if (nk_button_behavior(&ws, header, in, NK_BUTTON_DEFAULT)) {
+  if (nk_button_activate_owned(ctx, &ws, id, header, NK_BUTTON_DEFAULT,
+        widget_state != NK_WIDGET_INVALID && widget_state != NK_WIDGET_DISABLED)) {
     *state = (*state == NK_MAXIMIZED) ? NK_MINIMIZED : NK_MAXIMIZED;
   }
 
@@ -20230,10 +20419,16 @@ nk_tree_state_base(struct nk_context *ctx, enum nk_tree_type type, struct nk_ima
     sym.x = header.x + style->tab.padding.x;
 
     /* the whole header is the stop: the triangle takes no input of its own */
-    nk_bool suppress  = ctx->nav.suppress;
-    ctx->nav.suppress = nk_true;
-    nk_do_button_symbol(&ws, &win->buffer, sym, symbol, NK_BUTTON_DEFAULT, button, 0, style->font);
-    ctx->nav.suppress = suppress;
+    struct nk_rect content;
+    nk_button_content_bounds(&content, sym, button);
+    if (button->draw_begin) {
+      button->draw_begin(out, button->userdata);
+    }
+
+    nk_draw_button_symbol(out, &sym, &content, ws, button, symbol, style->font);
+    if (button->draw_end) {
+      button->draw_end(out, button->userdata);
+    }
 
     if (img) {
       /* draw optional image icon */
@@ -20285,36 +20480,41 @@ nk_tree_base(struct nk_context      *ctx,
 
   /* retrieve tree state from internal widget state tables */
   if (!hash) {
-    tree_hash = nk_murmur_hash(title, title_len, (nk_hash)line);
+    tree_hash = nk_tree_hash(ctx, title, title_len, line);
   } else {
-    tree_hash = nk_murmur_hash(hash, len, (nk_hash)line);
+    tree_hash = nk_tree_hash(ctx, hash, len, line);
   }
 
   state = nk_find_value(win, tree_hash);
 
   if (!state) {
     state  = nk_add_value(ctx, win, tree_hash, 0);
+    if (!state) return nk_false;
     *state = initial_state;
   }
-  return nk_tree_state_base(ctx, type, img, title, title_len, (enum nk_collapse_states *)state);
+  if (!state) return nk_false;
+  return nk_tree_state_base(ctx, type, img, title, title_len, (enum nk_collapse_states *)state, tree_hash);
 }
 
 NK_API nk_bool
 nk_tree_state_push(struct nk_context *ctx, enum nk_tree_type type, const char *title, enum nk_collapse_states *state)
 {
-  return nk_tree_state_base(ctx, type, 0, title, nk_strlen(title), state);
+  if (!ctx || !ctx->current || !ctx->current->layout || !state) return nk_false;
+  return nk_tree_state_base(ctx, type, 0, title, nk_strlen(title), state, nk_tree_external_id(ctx, state));
 }
 
 NK_API nk_bool
 nk_tree_state_push_text(struct nk_context *ctx, enum nk_tree_type type, const char *title, int title_len, enum nk_collapse_states *state)
 {
-  return nk_tree_state_base(ctx, type, 0, title, title_len, state);
+  if (!ctx || !ctx->current || !ctx->current->layout || !state) return nk_false;
+  return nk_tree_state_base(ctx, type, 0, title, title_len, state, nk_tree_external_id(ctx, state));
 }
 
 NK_API nk_bool
 nk_tree_state_image_push(struct nk_context *ctx, enum nk_tree_type type, struct nk_image img, const char *title, enum nk_collapse_states *state)
 {
-  return nk_tree_state_base(ctx, type, &img, title, nk_strlen(title), state);
+  if (!ctx || !ctx->current || !ctx->current->layout || !state) return nk_false;
+  return nk_tree_state_base(ctx, type, &img, title, nk_strlen(title), state, nk_tree_external_id(ctx, state));
 }
 
 NK_API void
@@ -20367,7 +20567,7 @@ nk_tree_pop(struct nk_context *ctx)
 
 NK_INTERN int
 nk_tree_element_image_push_hashed_base(
-  struct nk_context *ctx, enum nk_tree_type type, struct nk_image *img, const char *title, int title_len, enum nk_collapse_states *state, nk_bool *selected)
+  struct nk_context *ctx, enum nk_tree_type type, struct nk_image *img, const char *title, int title_len, enum nk_collapse_states *state, nk_bool *selected, nk_hash tree_id)
 {
   struct nk_window             *win;
   struct nk_panel              *layout;
@@ -20411,7 +20611,8 @@ nk_tree_element_image_push_hashed_base(
   nk_layout_row_dynamic(ctx, row_height, 1);
   nk_layout_reset_min_row_height(ctx);
 
-  widget_state = nk_widget_nav(&header, ctx);
+  widget_state = nk_widget(&header, ctx);
+  if (ctx->current->widgets_disabled) layout->next_nav_flags = 0;
 
   if (type == NK_TREE_TAB) {
     const struct nk_style_item *background = &style->tab.background;
@@ -20434,7 +20635,7 @@ nk_tree_element_image_push_hashed_base(
   }
 
   in = (!(layout->flags & NK_WINDOW_ROM)) ? &ctx->input : 0;
-  in = (in && widget_state == NK_WIDGET_VALID) ? &ctx->input : 0;
+  in = (in && widget_state != NK_WIDGET_INVALID && widget_state != NK_WIDGET_DISABLED) ? &ctx->input : 0;
 
   /* select correct button style */
   if (*state == NK_MAXIMIZED) {
@@ -20460,7 +20661,15 @@ nk_tree_element_image_push_hashed_base(
     sym.y = header.y + style->tab.padding.y;
     sym.x = header.x + style->tab.padding.x;
 
-    if (nk_do_button_symbol(&ws, &win->buffer, sym, symbol, NK_BUTTON_DEFAULT, button, in, style->font)) {
+    const nk_uint part = 0;
+    nk_hash expand_id = nk_id_hash(&part, (int)sizeof(part), tree_id);
+    struct nk_rect hit = nk_rect(sym.x - button->touch_padding.x, sym.y - button->touch_padding.y,
+      sym.w + 2.0f * button->touch_padding.x, sym.h + 2.0f * button->touch_padding.y);
+    if (!win->widgets_disabled && widget_state != NK_WIDGET_DISABLED) {
+      nk_nav_register(ctx, expand_id, sym, NK_NAV_STOP_DIRECT | (widget_state == NK_WIDGET_INVALID ? NK_NAV_STOP_HIDDEN : 0));
+      nk_pointer_register_current(ctx, expand_id, hit, layout->clip, NK_POINTER_PRIORITY_CONTROL);
+    }
+    if (nk_do_button_symbol_internal(&ws, &win->buffer, sym, symbol, NK_BUTTON_DEFAULT, button, in, style->font, expand_id)) {
       *state = (*state == NK_MAXIMIZED) ? NK_MINIMIZED : NK_MAXIMIZED;
     }
   }
@@ -20481,10 +20690,25 @@ nk_tree_element_image_push_hashed_base(
     label.w  = NK_MIN(header.w - (sym.w + item_spacing.y + style->tab.indent), text_width);
     label.h  = style->font_size;
 
+    const nk_uint part = 1;
+    nk_hash label_id = nk_id_hash(&part, (int)sizeof(part), tree_id);
+
+    struct nk_rect hit_bounds = label;
+
+    hit_bounds.x -= style->selectable.touch_padding.x;
+    hit_bounds.y -= style->selectable.touch_padding.y;
+    hit_bounds.w += style->selectable.touch_padding.x * 2.0f;
+    hit_bounds.h += style->selectable.touch_padding.y * 2.0f;
+
+    if (!win->widgets_disabled && widget_state != NK_WIDGET_DISABLED) {
+      nk_nav_register(ctx, label_id, label, NK_NAV_STOP_DIRECT | (widget_state == NK_WIDGET_INVALID ? NK_NAV_STOP_HIDDEN : 0));
+      nk_pointer_register_current(ctx, label_id, hit_bounds, ctx->current->layout->clip, NK_POINTER_PRIORITY_CONTROL);
+    }
+
     if (img) {
-      nk_do_selectable_image(&dummy, &win->buffer, label, title, title_len, NK_TEXT_LEFT, selected, img, &style->selectable, in, style->font);
+      nk_do_selectable_image(&dummy, &win->buffer, label, title, title_len, NK_TEXT_LEFT, selected, img, &style->selectable, in, style->font, label_id);
     } else {
-      nk_do_selectable(&dummy, &win->buffer, label, title, title_len, NK_TEXT_LEFT, selected, &style->selectable, in, style->font);
+      nk_do_selectable(&dummy, &win->buffer, label, title, title_len, NK_TEXT_LEFT, selected, &style->selectable, in, style->font, label_id);
     }
   }
 
@@ -20519,18 +20743,20 @@ nk_tree_element_base(struct nk_context      *ctx,
   /* retrieve tree state from internal widget state tables */
   if (!hash) {
     title_len = (int)nk_strlen(title);
-    tree_hash = nk_murmur_hash(title, (int)title_len, (nk_hash)line);
+    tree_hash = nk_tree_hash(ctx, title, title_len, line);
   } else {
-    tree_hash = nk_murmur_hash(hash, len, (nk_hash)line);
+    tree_hash = nk_tree_hash(ctx, hash, len, line);
   }
 
   state = nk_find_value(win, tree_hash);
 
   if (!state) {
     state  = nk_add_value(ctx, win, tree_hash, 0);
+    if (!state) return nk_false;
     *state = initial_state;
   }
-  return nk_tree_element_image_push_hashed_base(ctx, type, img, title, nk_strlen(title), (enum nk_collapse_states *)state, selected);
+  if (!state) return nk_false;
+  return nk_tree_element_image_push_hashed_base(ctx, type, img, title, nk_strlen(title), (enum nk_collapse_states *)state, selected, tree_hash);
 }
 
 NK_API nk_bool
@@ -23988,6 +24214,43 @@ nk_button_content_bounds(struct nk_rect *content, struct nk_rect r, const struct
 }
 
 NK_INTERN nk_bool
+nk_button_activate_owned(
+  struct nk_context *ctx,
+  nk_flags *state,
+  nk_hash id,
+  struct nk_rect bounds,
+  enum nk_button_behavior behavior,
+  nk_bool enabled)
+{
+  nk_widget_state_reset(state);
+
+  if (!enabled ||
+      !ctx ||
+      !id ||
+      !ctx->current ||
+      !ctx->current->layout ||
+      ctx->current->widgets_disabled ||
+      (ctx->current->flags & NK_WINDOW_NO_INPUT) ||
+      (ctx->current->layout->flags & NK_WINDOW_ROM)) {
+
+    return nk_false;
+  }
+
+  nk_bool activated = nk_button_behavior_owned(ctx, state, id, bounds, behavior);
+  if (ctx->nav.enabled && ctx->nav.active) {
+    if (ctx->nav.activation.owner == id) {
+      *state = NK_WIDGET_STATE_ACTIVE;
+    }
+
+    if (nk_nav_activation_consume(ctx, id, behavior)) {
+      activated = nk_true;
+    }
+  }
+
+  return activated;
+}
+
+NK_INTERN nk_bool
 nk_do_button_internal(
   nk_flags *state,
   struct nk_command_buffer *out,
@@ -24021,34 +24284,11 @@ nk_do_button_internal(
   bounds.w = r.w + 2 * style->touch_padding.x;
   bounds.h = r.h + 2 * style->touch_padding.y;
 
-  {
-    struct nk_context *ctx = out->context;
-    nk_bool activated;
-
-    if (id && ctx) {
-      activated = nk_button_behavior_owned(ctx, state, id, bounds, behavior);
-    } else {
-      activated = nk_button_behavior(state, bounds, in, behavior);
-    }
-
-    if (id && ctx && ctx->nav.active && ctx->current &&
-        !ctx->current->widgets_disabled &&
-        !(ctx->current->flags & NK_WINDOW_NO_INPUT) &&
-        !(ctx->current->layout->flags & NK_WINDOW_ROM)) {
-
-      if (ctx->nav.activation.owner == id) {
-        *state = NK_WIDGET_STATE_ACTIVE;
-      }
-
-      if (nk_nav_activation_consume(ctx, id, behavior)) {
-        activated = nk_true;
-      }
-    }
-
-    return activated;
+  if (id) {
+    return nk_button_activate_owned(out->context, state, id, bounds, behavior, in != 0);
   }
+  return nk_button_behavior(state, bounds, in, behavior);
 }
-
 
 NK_LIB nk_bool
 nk_do_button(
@@ -24625,7 +24865,7 @@ nk_button_text_styled(struct nk_context *ctx, const struct nk_style_button *styl
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
   return nk_do_button_text_internal(
     &ctx->last_widget_state,
     &win->buffer,
@@ -24699,7 +24939,7 @@ nk_button_color(struct nk_context *ctx, struct nk_color color)
     return nk_false;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? NULL : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? NULL : &ctx->input;
 
   button        = ctx->style.button;
   button.normal = nk_style_item_color(color);
@@ -24741,7 +24981,7 @@ nk_button_symbol_styled(struct nk_context *ctx, const struct nk_style_button *st
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
   return nk_do_button_symbol_internal(
     &ctx->last_widget_state,
     &win->buffer,
@@ -24795,7 +25035,7 @@ nk_button_image_styled(struct nk_context *ctx, const struct nk_style_button *sty
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
   return nk_do_button_image_internal(
     &ctx->last_widget_state,
     &win->buffer,
@@ -24848,7 +25088,7 @@ nk_button_symbol_text_styled(struct nk_context *ctx, const struct nk_style_butto
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
   return nk_do_button_text_symbol_internal(
     &ctx->last_widget_state,
     &win->buffer,
@@ -24917,7 +25157,7 @@ nk_button_image_text_styled(struct nk_context *ctx, const struct nk_style_button
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
   return nk_do_button_text_image_internal(
     &ctx->last_widget_state,
     &win->buffer,
@@ -24957,24 +25197,6 @@ nk_button_image_label_styled(struct nk_context *ctx, const struct nk_style_butto
  *                              TOGGLE
  *
  * ===============================================================*/
-NK_LIB nk_bool
-nk_toggle_behavior(const struct nk_input *in, struct nk_rect select, nk_flags *state, nk_bool active)
-{
-  nk_widget_state_reset(state);
-
-  if (nk_button_behavior(state, select, in, NK_BUTTON_DEFAULT)) {
-    *state = NK_WIDGET_STATE_ACTIVE;
-    active = !active;
-  }
-
-  if (*state & NK_WIDGET_STATE_HOVER && !nk_input_is_mouse_prev_hovering_rect(in, select)) {
-    *state |= NK_WIDGET_STATE_ENTERED;
-  } else if (nk_input_is_mouse_prev_hovering_rect(in, select)) {
-    *state |= NK_WIDGET_STATE_LEFT;
-  }
-  return active;
-}
-
 NK_LIB void
 nk_draw_checkbox(struct nk_command_buffer     *out,
                  nk_flags                      state,
@@ -25086,18 +25308,20 @@ nk_draw_option(struct nk_command_buffer     *out,
 }
 
 NK_LIB nk_bool
-nk_do_toggle(nk_flags                     *state,
-             struct nk_command_buffer     *out,
-             struct nk_rect                r,
-             nk_bool                      *active,
-             const char                   *str,
-             int                           len,
-             enum nk_toggle_type           type,
-             const struct nk_style_toggle *style,
-             const struct nk_input        *in,
-             const struct nk_user_font    *font,
-             nk_flags                      widget_alignment,
-             nk_flags                      text_alignment)
+nk_do_toggle(
+  nk_flags *state,
+  struct nk_command_buffer *out,
+  struct nk_rect r,
+  nk_bool *active,
+  const char *str,
+  int len,
+  enum nk_toggle_type type,
+  const struct nk_style_toggle *style,
+  const struct nk_input *in,
+  const struct nk_user_font *font,
+  nk_flags widget_alignment,
+  nk_flags text_alignment,
+  nk_hash id)
 {
   int            was_active;
   struct nk_rect bounds;
@@ -25165,8 +25389,9 @@ nk_do_toggle(nk_flags                     *state,
 
   /* update selector */
   was_active = *active;
-  nk_nav_stop(out->context, r, 0);
-  *active = nk_toggle_behavior(in, bounds, state, *active);
+  if (nk_button_activate_owned(out->context, state, id, bounds, NK_BUTTON_DEFAULT, in != 0)) {
+    *active = !*active;
+  }
 
   /* draw selector */
   if (style->draw_begin) {
@@ -25213,14 +25438,15 @@ nk_check_text(struct nk_context *ctx, const char *text, int len, nk_bool active)
   style  = &ctx->style;
   layout = win->layout;
 
-  state = nk_widget_nav(&bounds, ctx);
+  nk_hash id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_TOGGLE);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->checkbox.touch_padding);
 
   if (!state) {
     return active;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  nk_do_toggle(&ctx->last_widget_state, &win->buffer, bounds, &active, text, len, NK_TOGGLE_CHECK, &style->checkbox, in, style->font, NK_WIDGET_LEFT, NK_TEXT_LEFT);
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  nk_do_toggle(&ctx->last_widget_state, &win->buffer, bounds, &active, text, len, NK_TOGGLE_CHECK, &style->checkbox, in, style->font, NK_WIDGET_LEFT, NK_TEXT_LEFT, id);
   return active;
 }
 
@@ -25247,14 +25473,15 @@ nk_check_text_align(struct nk_context *ctx, const char *text, int len, nk_bool a
   style  = &ctx->style;
   layout = win->layout;
 
-  state = nk_widget_nav(&bounds, ctx);
+  nk_hash id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_TOGGLE);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->checkbox.touch_padding);
 
   if (!state) {
     return active;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  nk_do_toggle(&ctx->last_widget_state, &win->buffer, bounds, &active, text, len, NK_TOGGLE_CHECK, &style->checkbox, in, style->font, widget_alignment, text_alignment);
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  nk_do_toggle(&ctx->last_widget_state, &win->buffer, bounds, &active, text, len, NK_TOGGLE_CHECK, &style->checkbox, in, style->font, widget_alignment, text_alignment, id);
   return active;
 }
 
@@ -25400,14 +25627,15 @@ nk_option_text(struct nk_context *ctx, const char *text, int len, nk_bool is_act
   style  = &ctx->style;
   layout = win->layout;
 
-  state = nk_widget_nav(&bounds, ctx);
+  nk_hash id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_TOGGLE);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->option.touch_padding);
 
   if (!state) {
-    return (int)state;
+    return is_active;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  nk_do_toggle(&ctx->last_widget_state, &win->buffer, bounds, &is_active, text, len, NK_TOGGLE_OPTION, &style->option, in, style->font, NK_WIDGET_LEFT, NK_TEXT_LEFT);
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  nk_do_toggle(&ctx->last_widget_state, &win->buffer, bounds, &is_active, text, len, NK_TOGGLE_OPTION, &style->option, in, style->font, NK_WIDGET_LEFT, NK_TEXT_LEFT, id);
   return is_active;
 }
 
@@ -25434,14 +25662,15 @@ nk_option_text_align(struct nk_context *ctx, const char *text, int len, nk_bool 
   style  = &ctx->style;
   layout = win->layout;
 
-  state = nk_widget_nav(&bounds, ctx);
+  nk_hash id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_TOGGLE);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->option.touch_padding);
 
   if (!state) {
-    return (int)state;
+    return is_active;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  nk_do_toggle(&ctx->last_widget_state, &win->buffer, bounds, &is_active, text, len, NK_TOGGLE_OPTION, &style->option, in, style->font, widget_alignment, text_alignment);
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  nk_do_toggle(&ctx->last_widget_state, &win->buffer, bounds, &is_active, text, len, NK_TOGGLE_OPTION, &style->option, in, style->font, widget_alignment, text_alignment, id);
   return is_active;
 }
 
@@ -25595,7 +25824,8 @@ nk_do_selectable(nk_flags                         *state,
                  nk_bool                          *value,
                  const struct nk_style_selectable *style,
                  const struct nk_input            *in,
-                 const struct nk_user_font        *font)
+                 const struct nk_user_font        *font,
+                 nk_hash                           id)
 {
   int            old_value;
   struct nk_rect touch;
@@ -25621,9 +25851,7 @@ nk_do_selectable(nk_flags                         *state,
   touch.h = bounds.h + style->touch_padding.y * 2;
 
   /* update button */
-  nk_nav_stop(out->context, bounds, 0);
-
-  if (nk_button_behavior(state, touch, in, NK_BUTTON_DEFAULT)) {
+  if (nk_button_activate_owned(out->context, state, id, touch, NK_BUTTON_DEFAULT, in != 0)) {
     *value = !(*value);
   }
 
@@ -25651,7 +25879,8 @@ nk_do_selectable_image(nk_flags                         *state,
                        const struct nk_image            *img,
                        const struct nk_style_selectable *style,
                        const struct nk_input            *in,
-                       const struct nk_user_font        *font)
+                       const struct nk_user_font        *font,
+                       nk_hash                           id)
 {
   nk_bool        old_value;
   struct nk_rect touch;
@@ -25676,9 +25905,8 @@ nk_do_selectable_image(nk_flags                         *state,
   touch.y = bounds.y - style->touch_padding.y;
   touch.w = bounds.w + style->touch_padding.x * 2;
   touch.h = bounds.h + style->touch_padding.y * 2;
-  nk_nav_stop(out->context, bounds, 0);
 
-  if (nk_button_behavior(state, touch, in, NK_BUTTON_DEFAULT)) {
+  if (nk_button_activate_owned(out->context, state, id, touch, NK_BUTTON_DEFAULT, in != 0)) {
     *value = !(*value);
   }
 
@@ -25721,7 +25949,8 @@ nk_do_selectable_symbol(nk_flags                         *state,
                         enum nk_symbol_type               sym,
                         const struct nk_style_selectable *style,
                         const struct nk_input            *in,
-                        const struct nk_user_font        *font)
+                        const struct nk_user_font        *font,
+                        nk_hash                           id)
 {
   int            old_value;
   struct nk_rect touch;
@@ -25746,9 +25975,8 @@ nk_do_selectable_symbol(nk_flags                         *state,
   touch.y = bounds.y - style->touch_padding.y;
   touch.w = bounds.w + style->touch_padding.x * 2;
   touch.h = bounds.h + style->touch_padding.y * 2;
-  nk_nav_stop(out->context, bounds, 0);
 
-  if (nk_button_behavior(state, touch, in, NK_BUTTON_DEFAULT)) {
+  if (nk_button_activate_owned(out->context, state, id, touch, NK_BUTTON_DEFAULT, in != 0)) {
     *value = !(*value);
   }
 
@@ -25804,14 +26032,15 @@ nk_selectable_text(struct nk_context *ctx, const char *str, int len, nk_flags al
   layout = win->layout;
   style  = &ctx->style;
 
-  state = nk_widget_nav(&bounds, ctx);
+  nk_hash id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_SELECTABLE);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->selectable.touch_padding);
 
   if (!state) {
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  return nk_do_selectable(&ctx->last_widget_state, &win->buffer, bounds, str, len, align, value, &style->selectable, in, style->font);
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  return nk_do_selectable(&ctx->last_widget_state, &win->buffer, bounds, str, len, align, value, &style->selectable, in, style->font, id);
 }
 
 NK_API nk_bool
@@ -25838,14 +26067,15 @@ nk_selectable_image_text(struct nk_context *ctx, struct nk_image img, const char
   layout = win->layout;
   style  = &ctx->style;
 
-  state = nk_widget_nav(&bounds, ctx);
+  nk_hash id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_SELECTABLE);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->selectable.touch_padding);
 
   if (!state) {
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  return nk_do_selectable_image(&ctx->last_widget_state, &win->buffer, bounds, str, len, align, value, &img, &style->selectable, in, style->font);
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  return nk_do_selectable_image(&ctx->last_widget_state, &win->buffer, bounds, str, len, align, value, &img, &style->selectable, in, style->font, id);
 }
 
 NK_API nk_bool
@@ -25872,14 +26102,15 @@ nk_selectable_symbol_text(struct nk_context *ctx, enum nk_symbol_type sym, const
   layout = win->layout;
   style  = &ctx->style;
 
-  state = nk_widget_nav(&bounds, ctx);
+  nk_hash id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_SELECTABLE);
+  state = nk_widget_begin_interactive(ctx, id, &bounds, NK_NAV_STOP_DIRECT, style->selectable.touch_padding);
 
   if (!state) {
     return 0;
   }
 
-  in = (state == NK_WIDGET_ROM || state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
-  return nk_do_selectable_symbol(&ctx->last_widget_state, &win->buffer, bounds, str, len, align, value, sym, &style->selectable, in, style->font);
+  in = (state == NK_WIDGET_DISABLED || layout->flags & NK_WINDOW_ROM) ? 0 : &ctx->input;
+  return nk_do_selectable_symbol(&ctx->last_widget_state, &win->buffer, bounds, str, len, align, value, sym, &style->selectable, in, style->font, id);
 }
 
 NK_API nk_bool
@@ -31585,14 +31816,13 @@ nk_color_picker(struct nk_context *ctx, struct nk_colorf color, enum nk_color_fo
  *
  * ===============================================================*/
 NK_INTERN nk_bool
-nk_combo_begin(struct nk_context *ctx, struct nk_window *win, struct nk_vec2 size, nk_bool is_clicked, struct nk_rect header)
+nk_combo_begin(struct nk_context *ctx, struct nk_window *win, struct nk_vec2 size, nk_bool is_clicked, struct nk_rect header, nk_hash hash)
 {
   struct nk_window *popup;
   int               is_open   = 0;
   int               is_active = 0;
   struct nk_rect    body;
   struct nk_rect    limits;
-  nk_hash           hash;
   float             border;
   float             down_y;
   float             limits_right;
@@ -31646,7 +31876,6 @@ nk_combo_begin(struct nk_context *ctx, struct nk_window *win, struct nk_vec2 siz
     body.h = NK_MAX(body.h, 1.0f);
   }
 
-  hash      = win->popup.combo_count++;
   is_open   = (popup) ? nk_true : nk_false;
   is_active = (popup && (win->popup.name == hash) && win->popup.type == NK_PANEL_COMBO);
 
@@ -31654,7 +31883,7 @@ nk_combo_begin(struct nk_context *ctx, struct nk_window *win, struct nk_vec2 siz
     return 0;
   }
 
-  if (!nk_nonblock_begin(ctx, 0, body, (is_clicked && is_open) ? nk_rect(0, 0, 0, 0) : header, NK_PANEL_COMBO)) {
+  if (!nk_nonblock_begin(ctx, 0, body, (is_clicked && is_open) ? nk_rect(0, 0, 0, 0) : header, NK_PANEL_COMBO, hash)) {
     return 0;
   }
 
@@ -31687,16 +31916,17 @@ nk_combo_begin_text(struct nk_context *ctx, const char *selected, int len, struc
 
   win   = ctx->current;
   style = &ctx->style;
-  s     = nk_widget_nav(&header, ctx);
+
+  nk_hash header_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_COMBO);
+  s = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, nk_vec2(0, 0));
 
   if (s == NK_WIDGET_INVALID) {
     return 0;
   }
 
-  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED || s == NK_WIDGET_ROM) ? 0 : &ctx->input;
-  nk_nav_stop(ctx, header, 0);
+  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED) ? 0 : &ctx->input;
 
-  if (nk_button_behavior(&ctx->last_widget_state, header, in, NK_BUTTON_DEFAULT)) {
+  if (nk_button_activate_owned(ctx, &ctx->last_widget_state, header_id, header, NK_BUTTON_DEFAULT, in != 0)) {
     is_clicked = nk_true;
   }
 
@@ -31782,7 +32012,7 @@ nk_combo_begin_text(struct nk_context *ctx, const char *selected, int len, struc
       nk_draw_button_symbol(&win->buffer, &button, &content, ctx->last_widget_state, &ctx->style.combo.button, sym, style->font);
     }
   }
-  return nk_combo_begin(ctx, win, size, is_clicked, header);
+  return nk_combo_begin(ctx, win, size, is_clicked, header, header_id);
 }
 
 NK_API nk_bool
@@ -31813,16 +32043,16 @@ nk_combo_begin_color(struct nk_context *ctx, struct nk_color color, struct nk_ve
 
   win   = ctx->current;
   style = &ctx->style;
-  s     = nk_widget_nav(&header, ctx);
+
+  nk_hash header_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_COMBO);
+  s = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, nk_vec2(0, 0));
 
   if (s == NK_WIDGET_INVALID) {
     return 0;
   }
 
-  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED || s == NK_WIDGET_ROM) ? 0 : &ctx->input;
-  nk_nav_stop(ctx, header, 0);
-
-  if (nk_button_behavior(&ctx->last_widget_state, header, in, NK_BUTTON_DEFAULT)) {
+  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED) ? 0 : &ctx->input;
+  if (nk_button_activate_owned(ctx, &ctx->last_widget_state, header_id, header, NK_BUTTON_DEFAULT, in != 0)) {
     is_clicked = nk_true;
   }
 
@@ -31898,7 +32128,7 @@ nk_combo_begin_color(struct nk_context *ctx, struct nk_color color, struct nk_ve
       nk_draw_button_symbol(&win->buffer, &button, &content, ctx->last_widget_state, &ctx->style.combo.button, sym, style->font);
     }
   }
-  return nk_combo_begin(ctx, win, size, is_clicked, header);
+  return nk_combo_begin(ctx, win, size, is_clicked, header, header_id);
 }
 
 NK_API nk_bool
@@ -31925,16 +32155,16 @@ nk_combo_begin_symbol(struct nk_context *ctx, enum nk_symbol_type symbol, struct
 
   win   = ctx->current;
   style = &ctx->style;
-  s     = nk_widget_nav(&header, ctx);
+
+  nk_hash header_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_COMBO);
+  s = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, nk_vec2(0, 0));
 
   if (s == NK_WIDGET_INVALID) {
     return 0;
   }
 
-  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED || s == NK_WIDGET_ROM) ? 0 : &ctx->input;
-  nk_nav_stop(ctx, header, 0);
-
-  if (nk_button_behavior(&ctx->last_widget_state, header, in, NK_BUTTON_DEFAULT)) {
+  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED) ? 0 : &ctx->input;
+  if (nk_button_activate_owned(ctx, &ctx->last_widget_state, header_id, header, NK_BUTTON_DEFAULT, in != 0)) {
     is_clicked = nk_true;
   }
 
@@ -32006,7 +32236,7 @@ nk_combo_begin_symbol(struct nk_context *ctx, enum nk_symbol_type symbol, struct
     /* draw open/close button */
     nk_draw_button_symbol(&win->buffer, &bounds, &content, ctx->last_widget_state, &ctx->style.combo.button, sym, style->font);
   }
-  return nk_combo_begin(ctx, win, size, is_clicked, header);
+  return nk_combo_begin(ctx, win, size, is_clicked, header, header_id);
 }
 
 NK_API nk_bool
@@ -32033,16 +32263,16 @@ nk_combo_begin_symbol_text(struct nk_context *ctx, const char *selected, int len
 
   win   = ctx->current;
   style = &ctx->style;
-  s     = nk_widget_nav(&header, ctx);
+
+  nk_hash header_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_COMBO);
+  s = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, nk_vec2(0, 0));
 
   if (!s) {
     return 0;
   }
 
-  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED || s == NK_WIDGET_ROM) ? 0 : &ctx->input;
-  nk_nav_stop(ctx, header, 0);
-
-  if (nk_button_behavior(&ctx->last_widget_state, header, in, NK_BUTTON_DEFAULT)) {
+  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED) ? 0 : &ctx->input;
+  if (nk_button_activate_owned(ctx, &ctx->last_widget_state, header_id, header, NK_BUTTON_DEFAULT, in != 0)) {
     is_clicked = nk_true;
   }
 
@@ -32125,7 +32355,7 @@ nk_combo_begin_symbol_text(struct nk_context *ctx, const char *selected, int len
     label.h      = header.h - 2 * style->combo.content_padding.y;
     nk_widget_text(&win->buffer, label, selected, len, &text, NK_TEXT_LEFT, style->font);
   }
-  return nk_combo_begin(ctx, win, size, is_clicked, header);
+  return nk_combo_begin(ctx, win, size, is_clicked, header, header_id);
 }
 
 NK_API nk_bool
@@ -32150,16 +32380,16 @@ nk_combo_begin_image(struct nk_context *ctx, struct nk_image img, struct nk_vec2
 
   win   = ctx->current;
   style = &ctx->style;
-  s     = nk_widget_nav(&header, ctx);
+
+  nk_hash header_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_COMBO);
+  s = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, nk_vec2(0, 0));
 
   if (s == NK_WIDGET_INVALID) {
     return 0;
   }
 
-  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED || s == NK_WIDGET_ROM) ? 0 : &ctx->input;
-  nk_nav_stop(ctx, header, 0);
-
-  if (nk_button_behavior(&ctx->last_widget_state, header, in, NK_BUTTON_DEFAULT)) {
+  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED) ? 0 : &ctx->input;
+  if (nk_button_activate_owned(ctx, &ctx->last_widget_state, header_id, header, NK_BUTTON_DEFAULT, in != 0)) {
     is_clicked = nk_true;
   }
 
@@ -32235,7 +32465,7 @@ nk_combo_begin_image(struct nk_context *ctx, struct nk_image img, struct nk_vec2
       nk_draw_button_symbol(&win->buffer, &bounds, &content, ctx->last_widget_state, &ctx->style.combo.button, sym, style->font);
     }
   }
-  return nk_combo_begin(ctx, win, size, is_clicked, header);
+  return nk_combo_begin(ctx, win, size, is_clicked, header, header_id);
 }
 
 NK_API nk_bool
@@ -32261,16 +32491,16 @@ nk_combo_begin_image_text(struct nk_context *ctx, const char *selected, int len,
 
   win   = ctx->current;
   style = &ctx->style;
-  s     = nk_widget_nav(&header, ctx);
+
+  nk_hash header_id = nk_widget_id_anonymous(ctx, NK_WIDGET_KIND_COMBO);
+  s = nk_widget_begin_interactive(ctx, header_id, &header, NK_NAV_STOP_DIRECT, nk_vec2(0, 0));
 
   if (!s) {
     return 0;
   }
 
-  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED || s == NK_WIDGET_ROM) ? 0 : &ctx->input;
-  nk_nav_stop(ctx, header, 0);
-
-  if (nk_button_behavior(&ctx->last_widget_state, header, in, NK_BUTTON_DEFAULT)) {
+  in = (win->layout->flags & NK_WINDOW_ROM || s == NK_WIDGET_DISABLED) ? 0 : &ctx->input;
+  if (nk_button_activate_owned(ctx, &ctx->last_widget_state, header_id, header, NK_BUTTON_DEFAULT, in != 0)) {
     is_clicked = nk_true;
   }
 
@@ -32362,7 +32592,7 @@ nk_combo_begin_image_text(struct nk_context *ctx, const char *selected, int len,
 
     nk_widget_text(&win->buffer, label, selected, len, &text, NK_TEXT_LEFT, style->font);
   }
-  return nk_combo_begin(ctx, win, size, is_clicked, header);
+  return nk_combo_begin(ctx, win, size, is_clicked, header, header_id);
 }
 
 NK_API nk_bool
