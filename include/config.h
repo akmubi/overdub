@@ -122,11 +122,15 @@
 #define CONFIG_MOD_CONFIG_FILE_NAME          STR_LIT("config.ini")
 #define CONFIG_MOD_MANAGER_ERROR_MSG_MAX_LEN (1024)
 #define CONFIG_MOD_ASSET_BASE_PRIORITY       (200)
+#define CONFIG_MOD_MAX_ASSET_SETS            (64)
+#define CONFIG_SKIN_CACHE_DIR                STR_LIT("overdub-cache/skins")
 
 /* UObject array create/delete listeners */
 #define CONFIG_UOBJECT_ARRAY_MAX_LISTENERS (64)
 
 #define CONFIG_MAX_CUSTOM_GAMEPLAY_TAGS (1024)
+
+#define CONFIG_MAX_COSTUMES (1024)
 
 /* uobject cache */
 #define CONFIG_UOB_NAME_CACHE_ARENA_RESERVE (64 * MB)

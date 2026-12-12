@@ -729,8 +729,8 @@ draw_mod_header(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *man
 
     nk_layout_row_dynamic(ctx, 20.0f, 1);
     {
-      if (m->has_assets && nk_widget_is_hovered(ctx)) {
-        nk_tooltip(ctx, "Restart required. Asset archives cannot be mounted or unmounted safely while the game is running");
+      if ((m->has_assets || m->manifest.costume_count > 0) && nk_widget_is_hovered(ctx)) {
+        nk_tooltip(ctx, "Restart required for changes to asset archives and costume entries");
       }
 
       struct nk_color button_normal      = (m->enabled) ? UI_C_CONTROL : UI_C_ACCENT;
@@ -952,16 +952,19 @@ draw_assets_section(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t 
 
   if (nk_tree_state_push(ctx, NK_TREE_TAB, "Assets", &ui->inspector.assets_open)) {
     if (nk_tree_state_push(ctx, NK_TREE_NODE, "Asset files", &ui->inspector.assets_info_open)) {
-      if (!str_is_empty(m->manifest.asset.pak_path)) {
-        draw_key_value(ctx, &info_grid, STR_LIT("PAK:"), m->manifest.asset.pak_path, UI_C_TEXT, true);
-      }
+      for (int i = 0; i < m->manifest.asset.set_count; ++i) {
+        mod_asset_set_t *set = &m->manifest.asset.sets[i];
+        if (!str_is_empty(set->pak_path)) {
+          draw_key_value(ctx, &info_grid, set->skin ? STR_LIT("PAK (skin):") : STR_LIT("PAK:"), set->pak_path, UI_C_TEXT, true);
+        }
 
-      if (!str_is_empty(m->manifest.asset.utoc_path)) {
-        draw_key_value(ctx, &info_grid, STR_LIT("UTOC:"), m->manifest.asset.utoc_path, UI_C_TEXT, true);
-      }
+        if (!str_is_empty(set->utoc_path)) {
+          draw_key_value(ctx, &info_grid, set->skin ? STR_LIT("UTOC (skin):") : STR_LIT("UTOC:"), set->utoc_path, UI_C_TEXT, true);
+        }
 
-      if (!str_is_empty(m->manifest.asset.ucas_path)) {
-        draw_key_value(ctx, &info_grid, STR_LIT("UCAS:"), m->manifest.asset.ucas_path, UI_C_TEXT, true);
+        if (!str_is_empty(set->ucas_path)) {
+          draw_key_value(ctx, &info_grid, set->skin ? STR_LIT("UCAS (skin):") : STR_LIT("UCAS:"), set->ucas_path, UI_C_TEXT, true);
+        }
       }
       nk_tree_pop(ctx);
     }
@@ -1469,6 +1472,11 @@ draw_right_panel(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *ma
     draw_blueprints_section(ui, ctx, manager, m);
   }
 
+  if (m->manifest.costume_count > 0) {
+    nk_layout_row_dynamic(ctx, 20.0f, 1);
+    nk_labelf(ctx, NK_TEXT_LEFT, "Costume entries: %d (changes take effect after restart)", m->manifest.costume_count);
+  }
+
   if (m->has_code && m->dll.funcs.draw_panel) {
     m->dll.funcs.draw_panel(mod_handle_make(m), ctx);
   }
@@ -1477,7 +1485,7 @@ draw_right_panel(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *ma
     lua_mod_runtime_draw_panel(m, ctx);
   }
 
-  if (!m->has_options && !m->has_code && !m->has_lua && !m->has_assets && !m->has_blueprints) {
+  if (!m->has_options && !m->has_code && !m->has_lua && !m->has_assets && !m->has_blueprints && m->manifest.costume_count == 0) {
     nk_layout_row_dynamic(ctx, 20.0f, 1);
     nk_label(ctx, "This mod does not expose any settings or runtime controls", NK_TEXT_LEFT);
   }

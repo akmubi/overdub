@@ -13,6 +13,8 @@
 #include "actions.h"
 #include "hook_chain.h"
 #include "unreal.h"
+#include "costumes.h"
+#include "skins.h"
 
 #include "vendor_nuklear.h"
 
@@ -125,11 +127,18 @@ struct mod_lua_info_s {
   mod_lua_runtime_kind_t runtime_kind;
 };
 
-typedef struct mod_asset_info_s mod_asset_info_t;
-struct mod_asset_info_s {
+typedef struct mod_asset_set_s mod_asset_set_t;
+struct mod_asset_set_s {
   str_t pak_path;
   str_t utoc_path;
   str_t ucas_path;
+  bool  skin; /* mounted as a renamed copy, so it adds assets instead of replacing the game's */
+};
+
+typedef struct mod_asset_info_s mod_asset_info_t;
+struct mod_asset_info_s {
+  mod_asset_set_t *sets;
+  int              set_count;
 };
 
 typedef struct mod_blueprint_info_s mod_blueprint_info_t;
@@ -202,6 +211,8 @@ struct mod_manifest_s {
   int                   blueprint_count;
   mod_option_info_t    *options;
   int                   option_count;
+  costume_def_t        *costumes;
+  int                   costume_count;
 };
 
 typedef uint8_t mod_dll_state_t;
@@ -335,11 +346,10 @@ struct mod_lua_runtime_s {
 typedef struct mod_asset_runtime_s mod_asset_runtime_t;
 struct mod_asset_runtime_s {
   mod_asset_state_t state;
-  str_t             pak_path;
-  str_t             utoc_path;
-  str_t             ucas_path;
   int               priority;
   err_msg_t         last_error;
+  skin_t           *skins;
+  int               skin_count;
 };
 
 typedef struct mod_blueprint_cfg_s mod_blueprint_cfg_t;
@@ -461,6 +471,8 @@ void
 mod_manager_start_lua(mod_manager_t *manager);
 void
 mod_manager_start_blueprints(mod_manager_t *manager);
+void
+mod_manager_register_costumes(mod_manager_t *manager, costumes_t *costumes);
 
 void
 mod_manager_save_mod_cfg_all(mod_manager_t *manager);

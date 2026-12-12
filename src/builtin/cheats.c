@@ -16,7 +16,8 @@
 
 #define CFG_DISABLE_TUTORIALS     "disable-tutorials"
 #define CFG_RESTORE_JUKEBOX       "restore-jukebox-state"
-#define CFG_DEBUG_WIDGET_KEYBIND  "debug-widget-keybind"
+#define CFG_SKIP_DIALOG           "always-skip-dialog"
+#define CFG_HIDEOUT_PHOTO_MODE    "hideout-photo-mode"
 #define CFG_ENABLE_INFINITE_JUMPS "enable-infinite-jumps"
 #define CFG_INFINITE_DASH         "infinite-dash"
 #define CFG_GOD_MODE              "god-mode"
@@ -164,7 +165,8 @@ typedef struct cheats_cfg_s cheats_cfg_t;
 struct cheats_cfg_s {
   mod_cfg_handle_t disable_tutorials_h;
   mod_cfg_handle_t restore_jbox_h;
-  mod_cfg_handle_t debug_widget_keybind_h;
+  mod_cfg_handle_t skip_dialog_h;
+  mod_cfg_handle_t hideout_photo_mode_h;
   mod_cfg_handle_t enable_infinite_jumps_h;
   mod_cfg_handle_t infinite_dash_h;
   mod_cfg_handle_t god_mode_h;
@@ -303,6 +305,11 @@ struct cheats_s {
 };
 
 static cheats_t g_cheats = {0};
+
+typedef int64_t(__fastcall *cheats_pause_menu_fn_t)(uobject_t *menu, uint8_t *items, char unknown);
+#define CHEATS_PAUSE_ITEM_PHOTO_MODE 6
+
+static cheats_pause_menu_fn_t g_pause_menu_real = NULL;
 
 static bool
 fname_is(fname_t name, str_t text)
@@ -464,6 +471,12 @@ static void MOD_CALL
 cheats_cmd_give(mod_handle_t h, str_t name, str_t args, void *user);
 static void MOD_CALL
 cheats_cmd_teleport(mod_handle_t h, str_t name, str_t args, void *user);
+static void MOD_CALL
+cheats_cmd_unstuck(mod_handle_t h, str_t name, str_t args, void *user);
+static void MOD_CALL
+cheats_cmd_unlock(mod_handle_t h, str_t name, str_t args, void *user);
+static int64_t __fastcall
+cheats_pause_menu_hook(uobject_t *menu, uint8_t *items, char unknown);
 
 static bool MOD_CALL
 cheats_init(mod_handle_t h)
@@ -476,7 +489,8 @@ cheats_init(mod_handle_t h)
 
   cheats->cfg.disable_tutorials_h     = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_DISABLE_TUTORIALS));
   cheats->cfg.restore_jbox_h          = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_RESTORE_JUKEBOX));
-  cheats->cfg.debug_widget_keybind_h  = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_DEBUG_WIDGET_KEYBIND));
+  cheats->cfg.skip_dialog_h           = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_SKIP_DIALOG));
+  cheats->cfg.hideout_photo_mode_h    = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_HIDEOUT_PHOTO_MODE));
   cheats->cfg.enable_infinite_jumps_h = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_ENABLE_INFINITE_JUMPS));
   cheats->cfg.infinite_dash_h         = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_INFINITE_DASH));
   cheats->cfg.god_mode_h              = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_GOD_MODE));
@@ -500,9 +514,11 @@ cheats_init(mod_handle_t h)
     cheats->dash_cooldown_offset = *(int32_t *)((uint8_t *)dash_cooldown_sig.result_addr + 6);
   }
 
-  mod_register_cmd(h, STR_LIT("cheats.gears"), STR_LIT("[<amount> | +<amount>]: show or change the gears"), cheats_cmd_gears, NULL);
-  mod_register_cmd(h, STR_LIT("cheats.give"), STR_LIT("<item tag> [count]: give an item, e.g. Variable.LifeTank"), cheats_cmd_give, NULL);
+  mod_register_cmd(h, STR_LIT("cheats.gears"),    STR_LIT("[<amount> | +<amount>]: show or change the gears"), cheats_cmd_gears, NULL);
+  mod_register_cmd(h, STR_LIT("cheats.give"),     STR_LIT("<item tag> [count]: give an item, e.g. Variable.LifeTank"), cheats_cmd_give, NULL);
   mod_register_cmd(h, STR_LIT("cheats.teleport"), STR_LIT("<checkpoint>: load the save at a checkpoint, e.g. ST02_CP0010"), cheats_cmd_teleport, NULL);
+  mod_register_cmd(h, STR_LIT("cheats.unstuck"),  STR_LIT("give the controls back when the player is stuck"), cheats_cmd_unstuck, NULL);
+  mod_register_cmd(h, STR_LIT("cheats.unlock"),   STR_LIT("<everything | arcade>: unlock everything, or the arcade only"), cheats_cmd_unlock, NULL);
 
   if (mod_sigscan(&dash_chain_sig) == SIG_ERR_OK && dash_chain_sig.result_addr) {
     cheats->dash_chain_offset = *(int32_t *)((uint8_t *)dash_chain_sig.result_addr + 2);
@@ -526,6 +542,15 @@ cheats_init(mod_handle_t h)
                                                           "48 89 5C 24 ? 48 89 7C 24 ? 41 56 48 83 EC ? 4C 8B F2 48 8B F9");
   mod_sigscan(&jbox_play_music_sig);
   cheats->jbox.play_music = jbox_play_music_addr;
+
+  void           *pause_menu     = NULL;
+  sigscan_entry_t pause_menu_sig = SIG_ENTRY_DIRECT(pause_menu, "48 8B C4 44 88 40 18 48 89 48 08 57 48 81 EC 80 00 00 00 48 89 58 10 48 8B F9 4C 89 60 E0 45 0F B6 E0", 0x01E06B00);
+
+  if (mod_sigscan(&pause_menu_sig) != SIG_ERR_OK || !pause_menu_sig.result_addr ||
+      !mod_hook_create(h, pause_menu_sig.result_addr, (void *)cheats_pause_menu_hook, (void **)&g_pause_menu_real) ||
+      !mod_hook_enable(h, pause_menu_sig.result_addr)) {
+    LOG_WARN("cheats: the pause menu was not found, photo mode in the hideout is off");
+  }
 
   cheats->jbox.state_path = path_join(cheats->perm, mod_get_mod_dir(h), STR_LIT("jukebox_state.ini"));
   cheats_load_jbox_state(&cheats->jbox.saved_state, cheats->jbox.state_path);
@@ -626,72 +651,6 @@ cheats_ufunction_invoke_post(mod_handle_t h, ufunc_t *func, uobject_t *self, ffr
       return;
     }
   }
-}
-
-/* Showing a wheel that is already open breaks its input, so the shortcut toggles it.
- * It is looked up by class name: after a level change the class is a new object. */
-static uobject_t *
-cheats_find_debug_widget(void)
-{
-  uobject_t *fallback = NULL;
-  int        count    = unreal_uobject_array_count();
-
-  for (int idx = 0; idx < count; ++idx) {
-    uobject_t *obj = unreal_uobject_array_get_obj(idx);
-    if (!obj || !obj->cls || (obj->obj_flags & RF_CLASS_DEFAULT_OBJECT) ||
-        !unreal_fname_match_text(((uobject_t *)obj->cls)->name, STR_LIT("DebugWidgetSelect_UI_C"), false, true) ||
-        !unreal_uobject_is_valid(obj)) {
-      continue;
-    }
-
-    // the live wheel is the one in the viewport
-    ufunc_t *is_in_viewport = unreal_ustruct_find_func((ustruct_t *)obj->cls, STR_LIT("IsInViewport"));
-    struct {
-      bool result;
-    } params = {0};
-
-    if (is_in_viewport) {
-      unreal_process_event(obj, is_in_viewport, &params);
-    }
-
-    if (params.result) {
-      return obj;
-    }
-
-    if (!fallback) {
-      fallback = obj;
-    }
-  }
-
-  return fallback;
-}
-
-static void
-cheats_toggle_debug_widget(void)
-{
-  uobject_t *wheel = cheats_find_debug_widget();
-  if (!wheel) {
-    LOG_WARN("debug wheel: the shortcut was pressed but there is no wheel to show (not in a level?)");
-    return;
-  }
-
-  ustruct_t *cls            = (ustruct_t *)wheel->cls;
-  ufunc_t   *show           = unreal_ustruct_find_func(cls, STR_LIT("Show"));
-  ufunc_t   *hide           = unreal_ustruct_find_func(cls, STR_LIT("Hide"));
-  ufunc_t   *get_visibility = unreal_ustruct_find_func(cls, STR_LIT("GetVisibility"));
-
-  if (!show || !hide || !get_visibility) {
-    LOG_WARN("debug wheel: the wheel has no Show / Hide to call");
-    return;
-  }
-
-  struct {
-    uint8_t result; // ESlateVisibility, 0 is Visible
-  } visibility = {1};
-
-  unreal_process_event(wheel, get_visibility, &visibility);
-  unreal_process_event(wheel, visibility.result == 0 ? hide : show, NULL);
-  LOG_INFO("debug wheel: %s", visibility.result == 0 ? "closed" : "opened");
 }
 
 /* Some tutorials are started from the game's code, where Activate is not seen, but every
@@ -1532,9 +1491,337 @@ cheats_call_simple(str_t func)
   }
 }
 
-/* The debug jump table lists every checkpoint. A teleport does not use the debug jump, which also puts a
- * preset over the player's data: the game saves as if the player went to the checkpoint's stage, and the
- * save is loaded. */
+typedef struct cheats_spot_s cheats_spot_t;
+struct cheats_spot_s {
+  int         stage;
+  const char *spawn; // empty for the stage's own start
+  const char *label;
+};
+
+static const cheats_spot_t g_spots[] = {
+  {1,  "ST01_CP0010",   "After the opening cutscene"},
+  {1,  "ST01_CP0020",   "Chorus 0 battle"},
+  {1,  "ST01_CP0030",   "Rhythm tutorial"},
+  {1,  "ST01_CP0040",   "First battle after the tutorial"},
+  {1,  "ST01_CP0050",   "After the first battle"},
+  {1,  "ST01_CP0060",   "Corridor before the valve"},
+  {1,  "ST01_CP0070",   "Before the second battle"},
+  {1,  "ST01_CP0080",   "After the second battle"},
+  {1,  "ST01_CP0090",   "Beat hit tutorial"},
+  {1,  "ST01_CP0100",   "After the beat hit tutorial"},
+  {1,  "ST01_CP0110",   "Elevator before the third battle"},
+  {1,  "ST01_CP0120",   "After the third battle"},
+  {1,  "ST01_CP0130",   "2D area"},
+  {1,  "ST01_CP0140",   "After the 2D area"},
+  {1,  "ST01_CP0150",   "After the reverb gauge minigame"},
+  {1,  "ST01_CP0160",   "Before the fourth battle"},
+  {1,  "ST01_CP0170",   "After the fourth battle"},
+  {1,  "ST01_CP0180",   "Press machine area"},
+  {1,  "ST01_CP0190",   "Press machine area exit"},
+  {1,  "ST01_CP0200",   "Before the fifth battle"},
+  {1,  "ST01_CP0210",   "After the fifth battle"},
+  {1,  "ST01_CP0220",   "Before the last battle"},
+  {1,  "ST01_CP0230",   "After the last battle"},
+  {1,  "ST01_CP0240",   "QA-1MIL boss fight"},
+  {1,  "ST01_CP0250",   "QA-1MIL phase 1 cleared"},
+  {1,  "ST01_CP0260",   "QA-1MIL phase 2 cleared"},
+  {1,  "ST01_CP0270",   "Track results"},
+  {1,  "ST01_CP0280",   "Replay room"},
+  {1,  "ST01_CP1000",   "Spectra door"},
+  {2,  "",              "Start of the track"},
+  {2,  "ST02_CP0010",   "Before battle area A"},
+  {2,  "ST02_CP0020",   "After battle area A"},
+  {2,  "ST02_CP0030",   "First wide area"},
+  {2,  "ST02_CP0040",   "Entering battle area B"},
+  {2,  "ST02_CP0050",   "Before battle area B"},
+  {2,  "ST02_CP0060",   "After battle area B"},
+  {2,  "ST02_CP0070",   "Magnet chain in battle area B"},
+  {2,  "ST02_CP0090",   "Before battle area C"},
+  {2,  "ST02_CP0100",   "After battle area C"},
+  {2,  "ST02_CP0110",   "Level-up machine inside the factory"},
+  {2,  "ST02_CP0120",   "After the rhythm jump, before battle area D"},
+  {2,  "ST02_CP0130",   "Before battle area D"},
+  {2,  "ST02_CP0140",   "Before battle area E"},
+  {2,  "ST02_CP0150",   "After battle area E"},
+  {2,  "ST02_CP0160",   "Rhythm jump in battle area F"},
+  {2,  "ST02_CP0170",   "After battle area F"},
+  {2,  "ST02_CP0180",   "Before the magnet rail"},
+  {2,  "ST02_CP0190",   "After the magnet rail"},
+  {2,  "ST02_CP0200",   "Factory, second half"},
+  {2,  "ST02_CP0210",   "Before battle area G"},
+  {2,  "ST02_CP0220",   "After battle area G"},
+  {2,  "ST02_CP0230",   "Before battle area H"},
+  {2,  "ST02_CP0240",   "After battle area H"},
+  {2,  "ST02_CP0250",   "Before the steam pipes"},
+  {2,  "ST02_CP0260",   "End of the steam pipes"},
+  {2,  "ST02_CP0270",   "Before battle area J"},
+  {2,  "ST02_CP0280",   "After battle area J"},
+  {2,  "ST02_CP0290",   "Rekka boss fight"},
+  {2,  "ST02_CP0300",   "Rekka phase 2"},
+  {2,  "ST02_CP0310",   "Rekka phase 3"},
+  {2,  "ST02_CP0320",   "Rekka phase 4"},
+  {2,  "ST02_CP1000",   "Spectra door"},
+  {2,  "ST02_CP1100",   "Side mission"},
+  {2,  "ST02_CP2000",   "Level-up machine 1"},
+  {2,  "ST02_CP2010",   "Level-up machine 2"},
+  {3,  "",              "Start of the track"},
+  {3,  "ST03_CP0000",   "First tunnel"},
+  {3,  "ST03_CP0010",   "Before battle 1"},
+  {3,  "ST03_CP0020",   "After battle 1"},
+  {3,  "ST03_CP0030",   "Second tunnel"},
+  {3,  "ST03_CP0040",   "First magnet rail, before battle 2"},
+  {3,  "ST03_CP0050",   "After battle 2"},
+  {3,  "ST03_CP0060",   "Before the volcano starts"},
+  {3,  "ST03_CP0070",   "Second magnet rail, before battle 3"},
+  {3,  "ST03_CP0080",   "After battle 3"},
+  {3,  "ST03_CP0090",   "Before battle 4"},
+  {3,  "ST03_CP0100",   "After battle 4"},
+  {3,  "ST03_CP0110",   "Entrance"},
+  {3,  "ST03_CP0120",   "Drill area, after the talk"},
+  {3,  "ST03_CP0130",   "Lab"},
+  {3,  "ST03_CP0140",   "Before lab test 1"},
+  {3,  "ST03_CP0150",   "After lab test 1"},
+  {3,  "ST03_CP0160",   "Before lab test 2"},
+  {3,  "ST03_CP0170",   "After lab test 2"},
+  {3,  "ST03_CP0180",   "Before lab test 3"},
+  {3,  "ST03_CP0190",   "After lab test 3"},
+  {3,  "ST03_CP0200",   "Back at the drill from the lab"},
+  {3,  "ST03_CP0210",   "Heavy Gunner boss fight"},
+  {3,  "ST03_CP1000",   "Spectra door"},
+  {3,  "ST03_CP2000",   "Level-up machine before the lab"},
+  {4,  "",              "Start of the track"},
+  {4,  "ST04_CP0000",   "Lower drill area"},
+  {4,  "ST04_CP0010",   "Top of the drill"},
+  {4,  "ST04_CP0020",   "Heavy Gunner rematch"},
+  {4,  "ST04_CP0030",   "After the Heavy Gunner rematch"},
+  {4,  "ST04_CP0050",   "Before AR test 1"},
+  {4,  "ST04_CP0060",   "After AR test 1"},
+  {4,  "ST04_CP0070",   "Before AR test 2"},
+  {4,  "ST04_CP0080",   "After AR test 2"},
+  {4,  "ST04_CP0090",   "Backyard after AR test 2"},
+  {4,  "ST04_CP0100",   "Before AR test 3"},
+  {4,  "ST04_CP0110",   "AR volcano, before the first battle"},
+  {4,  "ST04_CP0120",   "AR volcano, after the first battle"},
+  {4,  "ST04_CP0130",   "Before the big AR volcano battle"},
+  {4,  "ST04_CP0140",   "Zanzo's room"},
+  {4,  "ST04EV_CP0010", "Escape: building slide"},
+  {4,  "ST04EV_CP0020", "Escape: first battle"},
+  {4,  "ST04EV_CP0030", "Escape: laser wall"},
+  {4,  "ST04EV_CP0040", "Escape: laser battle"},
+  {4,  "ST04EV_CP0050", "Escape: second rail"},
+  {4,  "ST04EV_CP0060", "Escape: pitfall"},
+  {4,  "ST04_CP1000",   "Spectra door"},
+  {4,  "ST04_CP2000",   "Level-up machine before AR test 1"},
+  {4,  "ST04_CP2010",   "Level-up machine before AR test 3"},
+  {5,  "",              "Start of the track"},
+  {5,  "ST05_CP0010",   "After the opening cutscene"},
+  {5,  "ST05_CP0020",   "Before the laser parry"},
+  {5,  "ST05_CP0030",   "After the talk with TEC-78"},
+  {5,  "ST05_CP0040",   "Chai's route, before the battle"},
+  {5,  "ST05_CP0050",   "Chai's route, after the battle"},
+  {5,  "ST05_CP0060",   "Chai's route, after the data sphere"},
+  {5,  "ST05_CP0070",   "Chai's route cleared"},
+  {5,  "ST05_CP0080",   "Macaron's route, before battle 1"},
+  {5,  "ST05_CP0090",   "Macaron's route, after battle 1"},
+  {5,  "ST05_CP0100",   "Macaron's route, before battle 2"},
+  {5,  "ST05_CP0110",   "Macaron's route, after battle 2"},
+  {5,  "ST05_CP0111",   "Macaron's route, after the data sphere"},
+  {5,  "ST05_CP0120",   "Macaron's 2D area"},
+  {5,  "ST05_CP0130",   "After Macaron's 2D area"},
+  {5,  "ST05_CP0140",   "Peppermint's route, before battle 1"},
+  {5,  "ST05_CP0150",   "Peppermint's route, after battle 1"},
+  {5,  "ST05_CP0160",   "Peppermint's route, room entrance"},
+  {5,  "ST05_CP0170",   "Peppermint's route, after the data sphere"},
+  {5,  "ST05_CP0180",   "Peppermint's route, before battle 2"},
+  {5,  "ST05_CP0190",   "Peppermint's route, after battle 2"},
+  {5,  "ST05_CP0200",   "All routes cleared"},
+  {5,  "ST05_CP0210",   "Elevator battle"},
+  {5,  "ST05_CP0220",   "After the elevator battle"},
+  {5,  "ST05_CP0230",   "Lift, before the battle"},
+  {5,  "ST05_CP0240",   "Lift, first obstacles"},
+  {5,  "ST05_CP0250",   "Lift, gunner battle"},
+  {5,  "ST05_CP0260",   "Lift, second obstacles"},
+  {5,  "ST05_CP0270",   "Lift, brake battle"},
+  {5,  "ST05_CP0280",   "Replay room"},
+  {5,  "ST05_CP1000",   "Spectra door"},
+  {5,  "ST05_CP1100",   "Side mission"},
+  {5,  "ST05_CP2000",   "Level-up machine 1"},
+  {5,  "ST05_CP2010",   "Level-up machine 2"},
+  {6,  "",              "Start of the track"},
+  {6,  "ST06_CP0000",   "Before the platform battle"},
+  {6,  "ST06_CP0010",   "After the platform battle"},
+  {6,  "ST06_CP0020",   "Pass A"},
+  {6,  "ST06_CP0030",   "Pass A, before the battle"},
+  {6,  "ST06_CP0040",   "Pass A, after the battle"},
+  {6,  "ST06_CP0050",   "Cylinder A"},
+  {6,  "ST06_DJ0030",   "Cylinder A, before battle 1"},
+  {6,  "ST06_CP0070",   "Cylinder A, after battle 1"},
+  {6,  "ST06_CP0090",   "Cylinder A, after the first 2D area"},
+  {6,  "ST06_DJ0040",   "Cylinder A, before battle 2"},
+  {6,  "ST06_CP0110",   "Cylinder A, after battle 2"},
+  {6,  "ST06_CP0120",   "Data spheres"},
+  {6,  "ST06_CP0130",   "Data spheres, middle route"},
+  {6,  "ST06_CP0140",   "Data spheres, right route"},
+  {6,  "ST06_CP0150",   "Data spheres, left route"},
+  {6,  "ST06_CP0160",   "Cylinder A, before battle 3"},
+  {6,  "ST06_CP0170",   "Cylinder A, after battle 3"},
+  {6,  "ST06_CP0180",   "Cylinder A, second 2D area"},
+  {6,  "ST06_CP0190",   "Cylinder A, after the second 2D area"},
+  {6,  "ST06_CP0200",   "Cylinder A, before battle 4"},
+  {6,  "ST06_CP0210",   "Cylinder A, after battle 4"},
+  {6,  "ST06_CP0220",   "Pass B, after the magnet warp"},
+  {6,  "ST06_CP0230",   "Before the beast fight"},
+  {6,  "ST06_CP0250",   "After the beast fight"},
+  {6,  "ST06_CP0260",   "Cylinder B, after the magnet warp"},
+  {6,  "ST06_CP0270",   "Cylinder B"},
+  {6,  "ST06_CP0290",   "Cylinder B, before battle 1"},
+  {6,  "ST06_CP0300",   "Cylinder B, after battle 1"},
+  {6,  "ST06_CP0310",   "Cylinder B, after rhythm jump 2"},
+  {6,  "ST06_CP0320",   "Cylinder B, rest area"},
+  {6,  "ST06_CP0330",   "Cylinder B, after rhythm jump 3"},
+  {6,  "ST06_CP0340",   "Cylinder B, before battle 2"},
+  {6,  "ST06_CP0350",   "Cylinder B, after battle 2"},
+  {6,  "ST06_CP0360",   "Cylinder B, after rhythm jump 5"},
+  {6,  "ST06_CP0370",   "Cylinder B, before battle 3"},
+  {6,  "ST06_CP0380",   "Cylinder B, after battle 3"},
+  {6,  "ST06_CP0400",   "Korsica boss fight"},
+  {6,  "ST06_CP0410",   "Korsica phase 2"},
+  {6,  "ST06_CP0420",   "Korsica phase 2, middle"},
+  {6,  "ST06_CP0430",   "Korsica phase 3"},
+  {6,  "ST06_CP0440",   "Korsica phase 3, middle"},
+  {6,  "ST06_CP0450",   "Korsica phase 4"},
+  {6,  "ST06_CP0460",   "Korsica phase 4, middle 1"},
+  {6,  "ST06_CP0470",   "Korsica phase 4, middle 2"},
+  {6,  "ST06_CP0480",   "Korsica phase 6"},
+  {6,  "ST06_CP0490",   "Korsica phase 6, middle 1"},
+  {6,  "ST06_CP0500",   "Korsica phase 6, middle 2"},
+  {6,  "ST06_CP1000",   "Spectra door"},
+  {6,  "ST06_CP2000",   "Level-up machine 1"},
+  {6,  "ST06_CP2010",   "Level-up machine 2"},
+  {6,  "ST06_CP2020",   "Level-up machine 3"},
+  {7,  "ST07_Start",    "Start of the track"},
+  {7,  "ST07_CP0000",   "Above the ticket booth"},
+  {7,  "ST07_CP0010",   "After the magnet warp"},
+  {7,  "ST07_CP0020",   "Before the Blaze fight"},
+  {7,  "ST07_CP0030",   "After the Blaze fight"},
+  {7,  "ST07_CP0040",   "Inside the museum"},
+  {7,  "ST07_CP0050",   "Battle A"},
+  {7,  "ST07_CP0060",   "After battle A"},
+  {7,  "ST07_CP0070",   "After the first exhibition"},
+  {7,  "ST07_CP0080",   "Battle B"},
+  {7,  "ST07_CP0090",   "After battle B"},
+  {7,  "ST07_CP0100",   "Battle C"},
+  {7,  "ST07_CP0110",   "After battle C"},
+  {7,  "ST07_CP0120",   "Back alley"},
+  {7,  "ST07_CP0130",   "Battle D"},
+  {7,  "ST07_CP0140",   "After battle D"},
+  {7,  "ST07_CP0150",   "Pool area A entrance"},
+  {7,  "ST07_CP0160",   "Pool area A, middle"},
+  {7,  "ST07_CP0170",   "Battle E"},
+  {7,  "ST07_CP0180",   "After battle E"},
+  {7,  "ST07_CP0190",   "Main exhibition hall entrance"},
+  {7,  "ST07_CP0200",   "Battle F"},
+  {7,  "ST07_CP0210",   "After battle F"},
+  {7,  "ST07_CP0220",   "Before battle G"},
+  {7,  "ST07_CP0230",   "After battle G"},
+  {7,  "ST07_CP0240",   "After the third exhibition"},
+  {7,  "ST07_CP0250",   "Pool area B"},
+  {7,  "ST07_CP0260",   "Before battle H"},
+  {7,  "ST07_CP0270",   "After battle H"},
+  {7,  "ST07_CP1000",   "Spectra door"},
+  {7,  "ST07_CP1100",   "Side mission"},
+  {7,  "ST07_CP2000",   "Level-up machine 1"},
+  {7,  "ST07_CP2010",   "Level-up machine 2"},
+  {8,  "Default",       "Start of the track"},
+  {8,  "ST08_CP0000",   "2D scrolling area"},
+  {8,  "ST08_CP0010",   "After the objects are destroyed"},
+  {8,  "ST08_CP0100",   "Mimosa boss fight, phase 1"},
+  {8,  "ST08_CP0110",   "Mimosa phase 2"},
+  {8,  "ST08_CP0120",   "Mimosa phase 3"},
+  {8,  "ST08_CP0130",   "Mimosa phase 4"},
+  {8,  "ST08_CP5000",   "Kale's office"},
+  {8,  "ST08_CP2000",   "Level-up machine"},
+  {10, "ST10_CP0000",   "Start of the track"},
+  {10, "ST10_CP0050",   "QA rooftop, battle 3"},
+  {10, "ST10_CP0060",   "QA rooftop, after battle 3"},
+  {10, "ST10_CP0070",   "Cafeteria, battle 1"},
+  {10, "ST10_CP0080",   "Cafeteria, battle 2"},
+  {10, "ST10_CP0090",   "Cafeteria, after battle 2"},
+  {10, "ST10_CP0100",   "Korsica's generator area"},
+  {10, "ST10_CP0110",   "After the Armadillo fight"},
+  {10, "ST10_CP0120",   "Atrium"},
+  {10, "ST10_CP0130",   "Atrium, battle A"},
+  {10, "ST10_CP0140",   "Atrium, after battle A"},
+  {10, "ST10_CP0150",   "Atrium, after battle B"},
+  {10, "ST10_CP0160",   "Atrium, after the magnet rail"},
+  {10, "ST10_CP0170",   "Atrium, before the second rail"},
+  {10, "ST10_CP0180",   "After the Vulture fight"},
+  {10, "ST10_CP0190",   "End of the atrium"},
+  {10, "ST10_DJ0020",   "Kale statue's neck"},
+  {10, "ST10_DJ0030",   "Finance entrance"},
+  {10, "ST10_CP0200",   "Roquefort boss fight"},
+  {10, "ST10_CP0210",   "Roquefort phase 2"},
+  {10, "ST10_CP0220",   "Roquefort phase 2, robot fight"},
+  {10, "ST10_CP0230",   "Roquefort phase 3"},
+  {10, "ST10_CP1000",   "Spectra door"},
+  {10, "ST10_CP2000",   "Level-up machine before the atrium"},
+  {10, "ST10_CP2010",   "Level-up machine before the boss"},
+  {11, "ST11_CP0010",   "Before the five minigames"},
+  {11, "ST11_DJ0010",   "After the five minigames"},
+  {11, "ST11_CP0020",   "Playable start"},
+  {11, "ST11_CP0030",   "Before battle 1"},
+  {11, "ST11_CP0031",   "After battle 1"},
+  {11, "ST11_CP0040",   "Out of the container"},
+  {11, "ST11_CP0050",   "Before the first robot beam"},
+  {11, "ST11_CP0060",   "Before battle 2"},
+  {11, "ST11_CP0061",   "After battle 2"},
+  {11, "ST11_CP0070",   "Before the second robot beam"},
+  {11, "ST11_CP0071",   "Second robot beam cleared"},
+  {11, "ST11_CP0072",   "After the second robot beam"},
+  {11, "ST11_CP0080",   "Before the 2D area"},
+  {11, "ST11_CP0081",   "After the 2D area"},
+  {11, "ST11_CP0090",   "Before the robot punch"},
+  {11, "ST11_CP0091",   "After battle 3"},
+  {11, "ST11_CP0100",   "Before the rhythm jump"},
+  {11, "ST11_CP0110",   "Playing as CNMN"},
+  {12, "ST12_CP0000",   "808 fight"},
+  {12, "ST12_CP0010",   "Kale boss fight, phase 1"},
+  {12, "ST12_CP0020",   "Kale phase 2"},
+  {12, "ST12_CP0030",   "Kale phase 3"},
+};
+
+static const char *
+cheats_stage_name(cheats_t *cheats, int64_t stage)
+{
+  uclass_t     *cls  = unreal_uclass_find(STR_LIT("KismetTextLibrary"), false, true);
+  str_t         name = STR_NULL;
+  cheats_call_t call;
+
+  if (cls && cls->cdo && cheats_call_begin(&call, cls->cdo, STR_LIT("TextFromStringTable"))) {
+    fname_t   *table = cheats_call_param(&call, STR_LIT("TableId"));
+    fstring_t *key   = cheats_call_param(&call, STR_LIT("Key"));
+    fprop_t   *ret   = unreal_ustruct_find_prop((ustruct_t *)call.func, STR_LIT("ReturnValue"));
+
+    if (table && key && ret) {
+      temp_t tmp = temp_begin();
+      {
+        *table = unreal_fname_from_str(STR_LIT("/Game/Hibiki/GameData/STR/StageName_STR.StageName_STR"), FNAME_FIND);
+        *key   = unreal_fstring_from_str(str_fmt(tmp.alloc, "StageName_ST%02lld", stage), tmp.alloc);
+        cheats_call(&call);
+
+        name = cheats_text((ftext_t *)(call.params + ret->offset_internal), cheats->perm);
+        unreal_fprop_destroy_value(ret, call.params + ret->offset_internal);
+      }
+      temp_end(tmp);
+    }
+  }
+
+  return str_to_cstr(cheats->perm, str_is_empty(name) ? str_fmt(cheats->perm, "Stage %lld", stage) : name);
+}
+
+/* The debug jump table has the level of each checkpoint.
+ * A teleport does not use the debug jump, which also puts a preset over the player's data:
+ * the game saves as if the player went to the checkpoint's stage, and the save is loaded. */
 static void
 cheats_load_checkpoints(cheats_t *cheats)
 {
@@ -1549,13 +1836,7 @@ cheats_load_checkpoints(cheats_t *cheats)
     return;
   }
 
-  int total = 0;
-  for (int32_t t = 0; t < tables->num; ++t) {
-    tmap_fname_uint8ptr_t *rows = tables->data[t] ? unreal_udata_table_get_row_map(tables->data[t]) : NULL;
-    total += rows ? TMAP_NUM(rows) : 0;
-  }
-
-  cheats->checkpoints      = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, cheats_checkpoint_t, total + 1);
+  cheats->checkpoints      = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, cheats_checkpoint_t, COUNTOF(g_spots) + 1);
   cheats->stages           = ALLOCATOR_ALLOC_ARRAY_ZERO(cheats->perm, cheats_stage_t, tables->num + 1);
   cheats->checkpoint_count = 0;
   cheats->stage_count      = 0;
@@ -1574,56 +1855,71 @@ cheats_load_checkpoints(cheats_t *cheats)
   }
 
   for (int32_t t = 0; t < tables->num; ++t) {
-    udata_table_t         *table = tables->data[t];
-    tmap_fname_uint8ptr_t *rows  = table ? unreal_udata_table_get_row_map(table) : NULL;
-    ustruct_t             *type  = table ? (ustruct_t *)table->row_struct : NULL;
-    str_t                  name  = table ? unreal_fname_to_str(((uobject_t *)table)->name, cheats->perm) : STR_NULL;
+    udata_table_t         *table  = tables->data[t];
+    tmap_fname_uint8ptr_t *rows   = table ? unreal_udata_table_get_row_map(table) : NULL;
+    ustruct_t             *type   = table ? (ustruct_t *)table->row_struct : NULL;
+    str_t                  name   = table ? unreal_fname_to_str(((uobject_t *)table)->name, cheats->perm) : STR_NULL;
+    int64_t                number = 0;
 
-    /* the stages only: not the rhythm tower waves or BPM rush */
-    if (!rows || !type || !str_has_prefix(name, STR_LIT("Stage"), 0)) {
+    /* the stages only (Stage01_DT): not the rhythm tower waves or BPM rush */
+    if (!rows || !type || !str_has_prefix(name, STR_LIT("Stage"), 0) || !str_parse_s64(str_slice(name, 5, 7), &number)) {
       continue;
     }
 
-    fprop_t *text_prop  = unreal_ustruct_find_prop(type, STR_LIT("Text"));
     fprop_t *level_prop = unreal_ustruct_find_prop(type, STR_LIT("LevelName"));
     fprop_t *start_prop = unreal_ustruct_find_prop(type, STR_LIT("PlayerStartName"));
     if (!level_prop || !start_prop) {
       continue;
     }
 
-    cheats_stage_t *stage = &cheats->stages[cheats->stage_count++];
-    stage->label          = str_to_cstr(cheats->perm, str_has_suffix(name, STR_LIT("_DT"), 0) ? str_make(name.data, name.len - 3) : name);
-    stage->first          = cheats->checkpoint_count;
+    cheats_stage_t stage = {.first = cheats->checkpoint_count};
 
-    TMAP_FOR_EACH_INDEX(rows, idx) {
-      uint8_t *row = TMAP_VALUE_AT(rows, idx);
-      if (!row || cheats->checkpoint_count >= total) {
+    for (int s = 0; s < COUNTOF(g_spots); ++s) {
+      const cheats_spot_t *spot = &g_spots[s];
+      uint8_t             *row  = NULL;
+
+      if (spot->stage != number) {
+        continue;
+      }
+
+      TMAP_FOR_EACH_INDEX(rows, idx) {
+        uint8_t *at    = TMAP_VALUE_AT(rows, idx);
+        fname_t  spawn = at ? *(fname_t *)(at + start_prop->offset_internal) : (fname_t){0};
+
+        if (at && (spot->spawn[0] ? unreal_fname_match_text(spawn, str_from_cstr(spot->spawn), true, true) : unreal_fname_is_none(spawn))) {
+          row = at;
+          break;
+        }
+      }
+
+      if (!row) {
         continue;
       }
 
       str_t level = unreal_fname_to_str(*(fname_t *)(row + level_prop->offset_internal), cheats->perm);
       for (uint64_t i = level.len; i > 0; --i) {
         if (level.data[i - 1] == '/') {
-          level = str_make(level.data + i, level.len - i);
+          level = str_slice(level, i, level.len);
           break;
         }
       }
 
-      cheats_checkpoint_t *checkpoint = &cheats->checkpoints[cheats->checkpoint_count++];
-      checkpoint->level               = level;
-      checkpoint->spawn               = *(fname_t *)(row + start_prop->offset_internal);
+      cheats->checkpoints[cheats->checkpoint_count++] = (cheats_checkpoint_t){
+        .level = level,
+        .spawn = *(fname_t *)(row + start_prop->offset_internal),
+        .label = spot->label,
+      };
 
-      str_t label = text_prop ? cheats_text((ftext_t *)(row + text_prop->offset_internal), cheats->perm) : STR_NULL;
-      if (str_is_empty(label)) {
-        label = unreal_fname_to_str(checkpoint->spawn, cheats->perm);
-      }
-
-      checkpoint->label = str_to_cstr(cheats->perm, label);
-
-      stage->count += 1;
+      stage.count += 1;
     }
 
+    if (stage.count > 0) {
+      stage.label                           = cheats_stage_name(cheats, number);
+      cheats->stages[cheats->stage_count++] = stage;
+    }
   }
+
+  LOG_INFO("cheats: %d checkpoints in %d stages", cheats->checkpoint_count, cheats->stage_count);
 }
 
 /* the game mode of the world the player is in */
@@ -1671,6 +1967,149 @@ cheats_in_hideout(cheats_t *cheats)
 
   bool *hideout = cheats_call_param(&call, STR_LIT("ReturnValue"));
   return hideout && *hideout;
+}
+
+static int64_t __fastcall
+cheats_pause_menu_hook(uobject_t *menu, uint8_t *items, char unknown)
+{
+  cheats_t *cheats = &g_cheats;
+
+  if (cheats->inited && items && mod_manager_cfg_get_bool(&globals.mod_manager, cheats->cfg.hideout_photo_mode_h) && cheats_in_hideout(cheats)) {
+    items[CHEATS_PAUSE_ITEM_PHOTO_MODE] = 1;
+  }
+
+  return g_pause_menu_real(menu, items, unknown);
+}
+
+static bool
+cheats_call_static(cheats_call_t *call, str_t class_name, str_t func)
+{
+  uobject_t *player = cheats_player_character(&g_cheats);
+  uclass_t  *cls    = unreal_uclass_find(class_name, false, true);
+
+  if (!player || !cls || !cls->cdo || !cheats_call_begin(call, cls->cdo, func)) {
+    return false;
+  }
+
+  uobject_t **context = cheats_call_param(call, STR_LIT("WorldContextObject"));
+  if (context) {
+    *context = player;
+  }
+
+  return true;
+}
+
+static bool
+cheats_call_set(uobject_t *self, str_t func, str_t param, int64_t value)
+{
+  cheats_call_t call;
+  if (!cheats_call_begin(&call, self, func)) {
+    return false;
+  }
+
+  if (!str_is_empty(param)) {
+    fprop_t *prop = unreal_ustruct_find_prop((ustruct_t *)call.func, param);
+    if (!prop) {
+      return false;
+    }
+
+    if (unreal_fprop_get_kind(prop) == UNREAL_PROP_KIND_BOOL) {
+      unreal_fprop_write_bool(prop, call.params + prop->offset_internal, value != 0);
+    } else {
+      cheats_write_small_int(prop, call.params + prop->offset_internal, value);
+    }
+  }
+
+  cheats_call(&call);
+  return true;
+}
+
+static void
+cheats_skip_dialog(void)
+{
+  cheats_call_t call;
+  if (!cheats_call_static(&call, STR_LIT("HbkTalkManager"), STR_LIT("IsHoldingTalkSession"))) {
+    return;
+  }
+
+  cheats_call(&call);
+
+  bool *talking = cheats_call_param(&call, STR_LIT("ReturnValue"));
+  if (talking && *talking && cheats_call_static(&call, STR_LIT("HbkTalkManager"), STR_LIT("RequestTalkLineSkip"))) {
+    cheats_call(&call);
+  }
+}
+
+/* EHbkPlayerControlMode */
+#define CHEATS_CONTROL_NONE        (0)
+#define CHEATS_CONTROL_MAGNET_RAIL (5)
+#define CHEATS_CONTROL_2D          (6)
+#define CHEATS_CONTROL_CHAI_COS    (25)
+#define CHEATS_CONTROL_CNMN        (28)
+#define CHEATS_CONTROL_HIDEOUT     (29)
+
+/* the inhibit flag options: every flag, and the ones the hideout keeps (no attacks and the like) */
+#define CHEATS_INHIBIT_HIDEOUT (4)
+#define CHEATS_INHIBIT_ALL     (5)
+
+/* The game sometimes leaves the player locked after an event.
+ * The locks are taken off and the control mode is set back, unless it is one the level itself is in (2D, a rail, another character). */
+static void
+cheats_return_control(cheats_t *cheats)
+{
+  uobject_t    *player = cheats_player_character(cheats);
+  cheats_call_t call;
+
+  if (!player || !cheats_call_begin(&call, player, STR_LIT("GetController"))) {
+    return;
+  }
+
+  cheats_call(&call);
+
+  uobject_t **result     = cheats_call_param(&call, STR_LIT("ReturnValue"));
+  uobject_t  *controller = result && *result && unreal_uobject_is_valid(*result) ? *result : NULL;
+
+  if (!controller || !cheats_call_begin(&call, controller, STR_LIT("GetPlayerControlMode"))) {
+    return;
+  }
+
+  cheats_call(&call);
+
+  uint8_t *mode_value = cheats_call_param(&call, STR_LIT("ReturnValue"));
+  int      mode       = mode_value ? *mode_value : CHEATS_CONTROL_NONE;
+  bool     hideout    = cheats_in_hideout(cheats);
+  bool     level_mode = mode == CHEATS_CONTROL_MAGNET_RAIL || mode == CHEATS_CONTROL_2D ||
+                        (mode >= CHEATS_CONTROL_CHAI_COS && mode <= CHEATS_CONTROL_CNMN);
+
+  if (hideout) {
+    if (mode != CHEATS_CONTROL_HIDEOUT) {
+      cheats_call_set(controller, STR_LIT("SetPlayerControlMode"), STR_LIT("NewControlMode"), CHEATS_CONTROL_HIDEOUT);
+    }
+
+    cheats_call_set(controller, STR_LIT("ClearInhibitFlag"), STR_LIT("FlagOption"), CHEATS_INHIBIT_ALL);
+    cheats_call_set(controller, STR_LIT("SetInhibitFlag"), STR_LIT("FlagOption"), CHEATS_INHIBIT_HIDEOUT);
+  } else if (!level_mode) {
+    cheats_call_set(controller, STR_LIT("ResetPlayerControlMode"), STR_NULL, 0);
+    cheats_call_set(controller, STR_LIT("ClearInhibitFlag"), STR_LIT("FlagOption"), CHEATS_INHIBIT_ALL);
+    cheats_call_set(controller, STR_LIT("SetControlInteractOnly"), STR_LIT("Inhibit"), false);
+    cheats_call_set(controller, STR_LIT("SetControlNormalAttackOnly"), STR_LIT("Inhibit"), false);
+    cheats_call_set(controller, STR_LIT("SetControlSecondAttackOnly"), STR_LIT("Inhibit"), false);
+  }
+
+  cheats_call_set(controller, STR_LIT("SetInhibitControl"), STR_LIT("Inhibit"), false);
+  cheats_call_set(player, STR_LIT("SetInhibitControl"), STR_LIT("Inhibit"), false);
+  cheats_call_set(controller, STR_LIT("ResetIgnoreMoveInput"), STR_NULL, 0);
+  cheats_call_set(controller, STR_LIT("ResetIgnoreLookInput"), STR_NULL, 0);
+
+  /* EMovementMode::MOVE_None leaves the character frozen in place */
+  uobject_t *movement = cheats_object_prop(player, STR_LIT("CharacterMovement"));
+  uint8_t   *moving   = movement ? cheats_prop_ptr(movement, (ustruct_t *)movement->cls, STR_LIT("MovementMode"), NULL) : NULL;
+
+  if (moving && *moving == 0) {
+    cheats_call_set(movement, STR_LIT("SetMovementMode"), STR_LIT("NewMovementMode"), 1);
+  }
+
+  LOG_INFO("cheats: control given back (control mode %d)", mode);
 }
 
 static bool
@@ -1830,7 +2269,7 @@ cheats_draw_teleport(cheats_t *cheats, struct nk_context *ctx)
 
   /* popups as tall as their entries: a tall one opens upwards from the bottom of the window, far away */
   float stage_h = MIN_VAL(300.0f, (float)stage_count * 28.0f + 16.0f);
-  int   picked  = nk_combo(ctx, stage_labels, stage_count, cheats->stage_index, 24, nk_vec2(220.0f, stage_h));
+  int   picked  = nk_combo(ctx, stage_labels, stage_count, cheats->stage_index, 24, nk_vec2(300.0f, stage_h));
   if (picked != cheats->stage_index) {
     cheats->stage_index      = picked;
     cheats->checkpoint_index = 0;
@@ -2044,6 +2483,18 @@ cheats_count_row(struct nk_context *ctx, const char *label, int *value, int max)
 static void
 cheats_draw_general(cheats_t *cheats, struct nk_context *ctx)
 {
+  if (cheats_player_character(cheats)) {
+    nk_layout_row_dynamic(ctx, 26.0f, 1);
+
+    if (nk_widget_is_hovered(ctx)) {
+      nk_tooltip(ctx, "For when the player is stuck and does not move after an event");
+    }
+
+    if (nk_button_label(ctx, "Return control to the player")) {
+      cheats_return_control(cheats);
+    }
+  }
+
   int money = cheats_get_money(cheats);
 
   if (money < 0 || !cheats_scan_inventory(cheats)) {
@@ -2390,60 +2841,157 @@ cheats_set_hideout_flag(cheats_t *cheats, str_t flag, int value)
   LOG_INFO("cheats: hideout flag %.*s set to %d", STR_ARG(flag), value);
 }
 
-/* every challenge on the wall as reached; their rewards are still taken at the wall */
-static void
-cheats_unlock_wall_of_fame(void)
+static void *
+cheats_struct_prop(void *container, ustruct_t *type, str_t name, ustruct_t **out_type)
 {
-  uobject_t *wall          = cheats_find_live(STR_LIT("HbkHideOutChallenge"));
-  fprop_t   *progress_prop = NULL;
-  void      *progress      = wall ? cheats_prop_ptr(wall, (ustruct_t *)wall->cls, STR_LIT("Progress"), &progress_prop) : NULL;
+  fprop_t *prop  = NULL;
+  void    *value = cheats_prop_ptr(container, type, name, &prop);
 
-  if (!progress || unreal_fprop_get_kind(progress_prop) != UNREAL_PROP_KIND_STRUCT) {
-    return;
+  if (!value || unreal_fprop_get_kind(prop) != UNREAL_PROP_KIND_STRUCT) {
+    return NULL;
   }
 
-  fprop_t *table_prop = NULL;
-  void    *table      = cheats_prop_ptr(progress, (ustruct_t *)((fprop_struct_t *)progress_prop)->script_struct, STR_LIT("ChallengeProgressTbl"), &table_prop);
+  *out_type = (ustruct_t *)((fprop_struct_t *)prop)->script_struct;
+  return value;
+}
 
-  if (!table || unreal_fprop_get_kind(table_prop) != UNREAL_PROP_KIND_MAP) {
-    return;
+typedef struct cheats_challenges_s cheats_challenges_t;
+struct cheats_challenges_s {
+  void        *table;
+  fprop_map_t *map;
+  fprop_t     *key;
+  fprop_t     *status;
+  fprop_t     *now;
+  fprop_t     *target;
+  fprop_t     *fresh;
+  fprop_t     *accepted;
+};
+
+static bool
+cheats_find_challenges(str_t owner_class, cheats_challenges_t *out)
+{
+  uobject_t *owner         = cheats_find_live(owner_class);
+  ustruct_t *progress_type = NULL;
+  void      *progress      = owner ? cheats_struct_prop(owner, (ustruct_t *)owner->cls, STR_LIT("Progress"), &progress_type) : NULL;
+  fprop_t   *table_prop    = NULL;
+  void      *table         = progress ? cheats_prop_ptr(progress, progress_type, STR_LIT("ChallengeProgressTbl"), &table_prop) : NULL;
+
+  if (!table || unreal_fprop_get_kind(table_prop) != UNREAL_PROP_KIND_MAP ||
+      unreal_fprop_get_kind(((fprop_map_t *)table_prop)->val_prop) != UNREAL_PROP_KIND_STRUCT) {
+    return false;
   }
 
-  fprop_map_t *map = (fprop_map_t *)table_prop;
-  if (unreal_fprop_get_kind(map->val_prop) != UNREAL_PROP_KIND_STRUCT) {
-    return;
-  }
+  fprop_map_t *map  = (fprop_map_t *)table_prop;
+  ustruct_t   *type = (ustruct_t *)((fprop_struct_t *)map->val_prop)->script_struct;
 
-  ustruct_t *type   = (ustruct_t *)((fprop_struct_t *)map->val_prop)->script_struct;
-  fprop_t   *status = unreal_ustruct_find_prop(type, STR_LIT("Status"));
-  fprop_t   *now    = unreal_ustruct_find_prop(type, STR_LIT("NowValue"));
-  fprop_t   *target = unreal_ustruct_find_prop(type, STR_LIT("TargetValue"));
-  fprop_t   *fresh  = unreal_ustruct_find_prop(type, STR_LIT("bNewUnlocked"));
+  *out = (cheats_challenges_t){
+    .table    = table,
+    .map      = map,
+    .key      = unreal_ustruct_find_prop(type, STR_LIT("Key")),
+    .status   = unreal_ustruct_find_prop(type, STR_LIT("Status")),
+    .now      = unreal_ustruct_find_prop(type, STR_LIT("NowValue")),
+    .target   = unreal_ustruct_find_prop(type, STR_LIT("TargetValue")),
+    .fresh    = unreal_ustruct_find_prop(type, STR_LIT("bNewUnlocked")),
+    .accepted = unreal_ustruct_find_prop(type, STR_LIT("bRewardAccept")),
+  };
 
-  if (!status || !now || !target) {
-    return;
-  }
+  return out->status && out->now && out->target;
+}
 
-  int unlocked = 0;
-  for (int32_t i = 0, max = unreal_map_max_index(table, map); i < max; ++i) {
-    uint8_t *param = unreal_map_is_valid_index(table, map, i) ? unreal_map_get_value(table, map, i) : NULL;
+#define CHEATS_CHALLENGE_UNLOCKED (2) /* EHbkHideOutChallengeStatus::Unlocked */
 
-    /* EHbkHideOutChallengeStatus::Unlocked */
-    if (!param || param[status->offset_internal] == 2) {
+static int
+cheats_reach_challenges(cheats_challenges_t *challenges)
+{
+  int reached = 0;
+
+  for (int32_t i = 0, max = unreal_map_max_index(challenges->table, challenges->map); i < max; ++i) {
+    uint8_t *param = unreal_map_is_valid_index(challenges->table, challenges->map, i) ? unreal_map_get_value(challenges->table, challenges->map, i) : NULL;
+
+    if (!param || param[challenges->status->offset_internal] == CHEATS_CHALLENGE_UNLOCKED) {
       continue;
     }
 
-    param[status->offset_internal]               = 2;
-    *(int32_t *)(param + now->offset_internal)    = *(int32_t *)(param + target->offset_internal);
+    param[challenges->status->offset_internal]              = CHEATS_CHALLENGE_UNLOCKED;
+    *(int32_t *)(param + challenges->now->offset_internal) = *(int32_t *)(param + challenges->target->offset_internal);
 
-    if (fresh) {
-      unreal_fprop_write_bool(fresh, param + fresh->offset_internal, true);
+    if (challenges->fresh) {
+      unreal_fprop_write_bool(challenges->fresh, param + challenges->fresh->offset_internal, true);
     }
 
-    unlocked += 1;
+    reached += 1;
   }
 
-  LOG_INFO("cheats: %d challenges unlocked", unlocked);
+  return reached;
+}
+
+static void
+cheats_unlock_wall_of_fame(void)
+{
+  cheats_challenges_t challenges;
+
+  if (cheats_find_challenges(STR_LIT("HbkHideOutChallenge"), &challenges)) {
+    LOG_INFO("cheats: %d challenges unlocked", cheats_reach_challenges(&challenges));
+  }
+}
+
+static void
+cheats_complete_arcade_challenges(void)
+{
+  cheats_challenges_t challenges;
+
+  if (!cheats_find_challenges(STR_LIT("HbkHideOutExtraChallenge"), &challenges) || !challenges.key || !challenges.accepted) {
+    LOG_ERROR("cheats: the arcade challenges were not found (load a save first)");
+    return;
+  }
+
+  int reached  = cheats_reach_challenges(&challenges);
+  int rewarded = 0;
+
+  for (int32_t i = 0, max = unreal_map_max_index(challenges.table, challenges.map); i < max; ++i) {
+    uint8_t      *param = unreal_map_is_valid_index(challenges.table, challenges.map, i) ? unreal_map_get_value(challenges.table, challenges.map, i) : NULL;
+    bool          taken = true;
+    cheats_call_t call;
+
+    if (!param || !unreal_fprop_read_bool(challenges.accepted, param + challenges.accepted->offset_internal, &taken) || taken ||
+        !cheats_call_static(&call, STR_LIT("HbkHideOutExtraChallengeFunction"), STR_LIT("AcceptHideOutExtraChallengeReward"))) {
+      continue;
+    }
+
+    fname_t *key = cheats_call_param(&call, STR_LIT("ChallengeKey"));
+    if (key) {
+      *key = *(fname_t *)(param + challenges.key->offset_internal);
+      cheats_call(&call);
+      rewarded += 1;
+    }
+  }
+
+  LOG_INFO("cheats: %d arcade challenges reached, %d rewards taken", reached, rewarded);
+}
+
+#define CHEATS_BPM_RUSH_RANK_S (4)
+
+static void
+cheats_unlock_bpm_rush_ex(void)
+{
+  uobject_t *manager   = cheats_find_live(STR_LIT("HbkProgressManager"));
+  ustruct_t *data_type = NULL;
+  ustruct_t *easy_type = NULL;
+  void      *data      = manager ? cheats_struct_prop(manager, (ustruct_t *)manager->cls, STR_LIT("BPMRushProgressData"), &data_type) : NULL;
+  void      *easy      = data ? cheats_struct_prop(data, data_type, STR_LIT("EasyResultData"), &easy_type) : NULL;
+  fprop_t   *clear     = NULL;
+  void      *cleared   = easy ? cheats_prop_ptr(easy, easy_type, STR_LIT("bGameClear"), &clear) : NULL;
+  int32_t   *rank      = easy ? cheats_prop_ptr(easy, easy_type, STR_LIT("Rank"), NULL) : NULL;
+
+  if (!cleared || !rank) {
+    LOG_ERROR("cheats: the BPM RUSH progress was not found (load a save first)");
+    return;
+  }
+
+  unreal_fprop_write_bool(clear, cleared, true);
+  *rank = MAX_VAL(*rank, CHEATS_BPM_RUSH_RANK_S);
+
+  LOG_INFO("cheats: BPM RUSH EX unlocked");
 }
 
 static bool
@@ -2557,6 +3105,16 @@ cheats_find_graffiti(cheats_t *cheats, bool last)
   LOG_INFO("cheats: %d graffiti found", found);
 }
 
+static void
+cheats_unlock_costumes(void)
+{
+  cheats_call_t call;
+  if (cheats_call_begin(&call, cheats_find_live(STR_LIT("HbkInventoryManager")), STR_LIT("OpenCostumeAll"))) {
+    cheats_call(&call);
+    LOG_INFO("cheats: every costume unlocked");
+  }
+}
+
 /* got from the game studio, a stat of the save; the hideout flag puts it in the hideout */
 static void
 cheats_give_gift_basket(cheats_t *cheats)
@@ -2589,6 +3147,45 @@ cheats_give_gift_basket(cheats_t *cheats)
 }
 
 static void
+cheats_unlock_arcade(cheats_t *cheats)
+{
+  cheats_set_hideout_flag(cheats, STR_LIT("OpenArcadeMode"), 1);
+  cheats_set_hideout_flag(cheats, STR_LIT("OpenTowerTalk"), 1);
+  cheats_complete_arcade_challenges();
+  cheats_unlock_bpm_rush_ex();
+}
+
+static void
+cheats_unlock_everything(cheats_t *cheats)
+{
+  cheats_unlock_all_skills();
+  cheats_max_growth(cheats, true);
+  cheats_max_growth(cheats, false);
+
+  for (int i = 1; i < COUNTOF(g_ability_labels); ++i) {
+    if (!cheats_has_ability(i)) {
+      cheats_learn_ability(i);
+    }
+  }
+
+  uint8_t *joined = cheats_state_prop(STR_LIT("JoinedPartnerFlags"));
+  for (int i = 0; i < COUNTOF(g_partners) && joined; ++i) {
+    if (!(*joined & g_partners[i].flag)) {
+      cheats_join_partner(g_partners[i].flag);
+    }
+  }
+
+  cheats_purchase_gallery(cheats, STR_LIT("Product.Gallery.SoundGallery."));
+  cheats_purchase_gallery(cheats, STR_LIT("Product.Gallery.ModelViewer."));
+  cheats_unlock_costumes();
+  cheats_unlock_wall_of_fame();
+  cheats_unlock_arcade(cheats);
+  cheats_find_graffiti(cheats, false);
+  cheats_find_graffiti(cheats, true);
+  cheats_give_gift_basket(cheats);
+}
+
+static void
 cheats_draw_misc(cheats_t *cheats, struct nk_context *ctx)
 {
   if (!cheats_player_character(cheats)) {
@@ -2599,6 +3196,14 @@ cheats_draw_misc(cheats_t *cheats, struct nk_context *ctx)
 
   nk_layout_row_dynamic(ctx, 26.0f, 1);
 
+  if (nk_widget_is_hovered(ctx)) {
+    nk_tooltip(ctx, "Everything below, and every skill, ability, partner, the max health bar and reverb gauge from Progress");
+  }
+
+  if (nk_button_label(ctx, "Unlock everything")) {
+    cheats_unlock_everything(cheats);
+  }
+
   if (nk_button_label(ctx, "Unlock every song in jukebox")) {
     cheats_purchase_gallery(cheats, STR_LIT("Product.Gallery.SoundGallery."));
   }
@@ -2608,11 +3213,7 @@ cheats_draw_misc(cheats_t *cheats, struct nk_context *ctx)
   }
 
   if (nk_button_label(ctx, "Unlock every costume")) {
-    cheats_call_t call;
-    if (cheats_call_begin(&call, cheats_find_live(STR_LIT("HbkInventoryManager")), STR_LIT("OpenCostumeAll"))) {
-      cheats_call(&call);
-      LOG_INFO("cheats: every costume unlocked");
-    }
+    cheats_unlock_costumes();
   }
 
   if (nk_widget_is_hovered(ctx)) {
@@ -2624,12 +3225,11 @@ cheats_draw_misc(cheats_t *cheats, struct nk_context *ctx)
   }
 
   if (nk_widget_is_hovered(ctx)) {
-    nk_tooltip(ctx, "The arcade machine in the hideout");
+    nk_tooltip(ctx, "The arcade machine in the hideout, every challenge in it with its reward, and the EX difficulty of BPM RUSH");
   }
 
-  if (nk_button_label(ctx, "Unlock BPM RUSH and Power Up! Tower Up!")) {
-    cheats_set_hideout_flag(cheats, STR_LIT("OpenArcadeMode"), 1);
-    cheats_set_hideout_flag(cheats, STR_LIT("OpenTowerTalk"), 1);
+  if (nk_button_label(ctx, "Unlock everything in BPM RUSH and Power Up! Tower Up!")) {
+    cheats_unlock_arcade(cheats);
   }
 
   if (nk_widget_is_hovered(ctx)) {
@@ -2669,17 +3269,52 @@ cheats_cmd_teleport(mod_handle_t h, str_t name, str_t args, void *user)
 
   str_t wanted = str_trim_space(args);
 
-  for (int i = 0; i < cheats->checkpoint_count && !str_is_empty(wanted); ++i) {
-    cheats_checkpoint_t *checkpoint = &cheats->checkpoints[i];
+  for (int pass = 0; pass < 2 && !str_is_empty(wanted); ++pass) {
+    for (int i = 0; i < cheats->checkpoint_count; ++i) {
+      cheats_checkpoint_t *checkpoint = &cheats->checkpoints[i];
+      bool                 found      = pass == 0 ? checkpoint->spawn.cmp_idx && unreal_fname_match_text(checkpoint->spawn, wanted, true, true)
+                                                  : str_equal(str_from_cstr(checkpoint->label), wanted, STR_CMP_IGNORE_CASE);
 
-    if (str_equal(str_from_cstr(checkpoint->label), wanted, STR_CMP_IGNORE_CASE) ||
-        (checkpoint->spawn.cmp_idx && unreal_fname_match_text(checkpoint->spawn, wanted, true, true))) {
-      cheats->teleport_request = i + 1;
-      return;
+      if (found) {
+        cheats->teleport_request = i + 1;
+        return;
+      }
     }
   }
 
   LOG_ERROR("Usage: cheats.teleport <checkpoint, e.g. ST02_CP0010>");
+}
+
+static void MOD_CALL
+cheats_cmd_unstuck(mod_handle_t h, str_t name, str_t args, void *user)
+{
+  (void)h;
+  (void)name;
+  (void)args;
+  (void)user;
+
+  cheats_return_control(&g_cheats);
+}
+
+static void MOD_CALL
+cheats_cmd_unlock(mod_handle_t h, str_t name, str_t args, void *user)
+{
+  (void)h;
+  (void)name;
+  (void)user;
+
+  cheats_t *cheats = &g_cheats;
+  str_t     what   = str_trim_space(args);
+
+  if (!cheats_player_character(cheats)) {
+    LOG_ERROR("cheats: load a save first");
+  } else if (str_equal(what, STR_LIT("everything"), STR_CMP_IGNORE_CASE)) {
+    cheats_unlock_everything(cheats);
+  } else if (str_equal(what, STR_LIT("arcade"), STR_CMP_IGNORE_CASE)) {
+    cheats_unlock_arcade(cheats);
+  } else {
+    LOG_ERROR("Usage: cheats.unlock <everything | arcade>");
+  }
 }
 
 static void MOD_CALL
@@ -2850,8 +3485,8 @@ cheats_tick(mod_handle_t h, float delta)
     }
   }
 
-  if (keybind_is_pressed(mod_manager_cfg_get_keybind(&globals.mod_manager, cheats->cfg.debug_widget_keybind_h))) {
-    cheats_toggle_debug_widget();
+  if (mod_manager_cfg_get_bool(&globals.mod_manager, cheats->cfg.skip_dialog_h)) {
+    cheats_skip_dialog();
   }
 
   if (mod_manager_cfg_get_bool(&globals.mod_manager, cheats->cfg.infinite_dash_h)) {
@@ -2938,13 +3573,24 @@ register_builtin_cheats(mod_manager_t *manager)
       },
     },
     {
-      .type        = MOD_OPTION_KEYBIND,
-      .id          = STR_CLIT(CFG_DEBUG_WIDGET_KEYBIND),
-      .label       = STR_CLIT("Open Debug Widget"),
-      .description = STR_CLIT("Opens Debug Widget that is inaccessible by default."),
+      .type        = MOD_OPTION_BOOL,
+      .id          = STR_CLIT(CFG_SKIP_DIALOG),
+      .label       = STR_CLIT("Always skip dialog"),
+      .description = STR_CLIT("Skips every line of a conversation as soon as it starts"),
       .val = {
-        .keybind = {
-          .default_val = keybind_parse(STR_LIT("Gamepad_LeftThumbstick+Gamepad_RightShoulder"), KEYBIND_NULL),
+        .boolean = {
+          .default_val = false,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_BOOL,
+      .id          = STR_CLIT(CFG_HIDEOUT_PHOTO_MODE),
+      .label       = STR_CLIT("Photo mode in the hideout"),
+      .description = STR_CLIT("Shows Photo Mode in the pause menu in the hideout too"),
+      .val = {
+        .boolean = {
+          .default_val = true,
         },
       },
     },

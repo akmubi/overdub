@@ -217,6 +217,8 @@ MOD_API bool
 str_has_suffix(str_t s, str_t suffix, str_cmp_flags_t flags);
 MOD_API int
 str_compare(str_t a, str_t b, str_cmp_flags_t flags);
+MOD_API int
+str_compare_natural(str_t a, str_t b, str_cmp_flags_t flags);
 MOD_API bool
 str_equal(str_t a, str_t b, str_cmp_flags_t flags);
 MOD_API bool

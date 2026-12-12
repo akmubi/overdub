@@ -403,7 +403,7 @@ mod_manager_check_manifest(mod_manager_t *manager, mod_manifest_t *m)
     return false;
   }
 
-  bool has_assets = (m->asset.pak_path.len > 0 || (m->asset.utoc_path.len > 0 && m->asset.ucas_path.len > 0));
+  bool has_assets = (m->asset.set_count > 0);
   bool has_bp     = (m->blueprint_count > 0);
 
   if (has_bp && !has_assets) {
@@ -411,14 +411,23 @@ mod_manager_check_manifest(mod_manager_t *manager, mod_manifest_t *m)
     return false;
   }
 
-  if (m->asset.utoc_path.len > 0 && m->asset.ucas_path.len <= 0) {
-    LOG_WARN("%.*s: asset: missing .ucas file", STR_ARG(m->manifest_path));
-    return false;
-  }
+  for (int i = 0; i < m->asset.set_count; ++i) {
+    mod_asset_set_t *set  = &m->asset.sets[i];
+    str_t            name = !str_is_empty(set->pak_path) ? set->pak_path : !str_is_empty(set->utoc_path) ? set->utoc_path : set->ucas_path;
+    if (set->utoc_path.len > 0 && set->ucas_path.len <= 0) {
+      LOG_WARN("%.*s: asset: missing .ucas file for '%.*s'", STR_ARG(m->manifest_path), STR_ARG(name));
+      return false;
+    }
 
-  if (m->asset.ucas_path.len > 0 && m->asset.utoc_path.len <= 0) {
-    LOG_WARN("%.*s: asset: missing .utoc file", STR_ARG(m->manifest_path));
-    return false;
+    if (set->ucas_path.len > 0 && set->utoc_path.len <= 0) {
+      LOG_WARN("%.*s: asset: missing .utoc file for '%.*s'", STR_ARG(m->manifest_path), STR_ARG(name));
+      return false;
+    }
+
+    if (set->skin && set->utoc_path.len <= 0) {
+      LOG_WARN("%.*s: asset: the skin '%.*s' needs .utoc and .ucas files", STR_ARG(m->manifest_path), STR_ARG(name));
+      return false;
+    }
   }
 
   if (find_mod(manager, m->info.id)) {
@@ -459,6 +468,15 @@ mod_manager_check_manifest(mod_manager_t *manager, mod_manifest_t *m)
       mod_option_info_t *opt_info = &m->options[i];
       if (opt_info->type == MOD_OPTION_NONE) {
         LOG_WARN("%.*s: missing or invalid option type for '%.*s'", STR_ARG(m->manifest_path), STR_ARG(opt_info->id));
+        return false;
+      }
+    }
+  }
+
+  for (int i = 0; i < m->costume_count; ++i) {
+    for (int j = 0; j < i; ++j) {
+      if (str_equal_icase(m->costumes[i].id, m->costumes[j].id)) {
+        LOG_WARN("%.*s: duplicate costume id: '%.*s'", STR_ARG(m->manifest_path), STR_ARG(m->costumes[i].id));
         return false;
       }
     }
@@ -543,10 +561,102 @@ mod_manifest_parse_lua_section(allocator_t alloc, ini_section_t *section, str_t 
   }
 }
 
+static int
+mod_name_qsort_natural(const void *a, const void *b)
+{
+  return str_compare_natural(*(const str_t *)a, *(const str_t *)b, STR_CMP_IGNORE_CASE);
+}
+
+/* a set from a path without extension, relative to the mod folder; a .pak alone, or a .utoc with its .ucas, is enough */
+static bool
+mod_asset_set_from_stem(allocator_t alloc, str_t mod_dir, str_t stem, bool skin, mod_asset_set_t *out)
+{
+  temp_t tmp = temp_begin_conflict(alloc);
+  {
+    str_t abs = path_join(tmp.alloc, mod_dir, stem);
+
+    *out = (mod_asset_set_t){
+      .skin = skin,
+    };
+
+    if (file_exists(str_concat(tmp.alloc, abs, STR_LIT(".pak")))) {
+      out->pak_path = str_concat(alloc, stem, STR_LIT(".pak"));
+    }
+
+    if (file_exists(str_concat(tmp.alloc, abs, STR_LIT(".utoc")))) {
+      out->utoc_path = str_concat(alloc, stem, STR_LIT(".utoc"));
+    }
+
+    if (file_exists(str_concat(tmp.alloc, abs, STR_LIT(".ucas")))) {
+      out->ucas_path = str_concat(alloc, stem, STR_LIT(".ucas"));
+    }
+  }
+  temp_end(tmp);
+
+  return out->pak_path.len > 0 || out->utoc_path.len > 0 || out->ucas_path.len > 0;
+}
+
+static void
+mod_manifest_add_asset_set(allocator_t alloc, str_t mod_dir, str_t stem, bool skin, mod_asset_set_t *sets, int *count)
+{
+  if (*count == CONFIG_MOD_MAX_ASSET_SETS) {
+    LOG_WARN("%.*s: asset: too many asset files, the limit is %d", STR_ARG(mod_dir), CONFIG_MOD_MAX_ASSET_SETS);
+    return;
+  }
+
+  if (!mod_asset_set_from_stem(alloc, mod_dir, stem, skin, &sets[*count])) {
+    LOG_WARN("%.*s: asset: no .pak, .utoc or .ucas file named '%.*s'", STR_ARG(mod_dir), STR_ARG(stem));
+    return;
+  }
+
+  *count += 1;
+}
+
+/* every set in a folder, in the order of their names */
+static void
+mod_manifest_add_asset_dir(allocator_t alloc, str_t mod_dir, str_t dir, bool skin, mod_asset_set_t *sets, int *count)
+{
+  temp_t tmp = temp_begin_conflict(alloc);
+  {
+    dir_entry_list_t entries = dir_list(path_join(tmp.alloc, mod_dir, dir), tmp.alloc);
+    str_t           *names   = ALLOCATOR_ALLOC_ARRAY_ZERO(tmp.alloc, str_t, entries.count + 1);
+    int              found   = 0;
+
+    for (int i = 0; i < entries.count; ++i) {
+      dir_entry_t *ent = &entries.items[i];
+      str_t        ext = path_get_ext(ent->path);
+      if (ent->kind != DIR_ENTRY_FILE) {
+        continue;
+      }
+
+      /* a .pak names the set; a .utoc only when there is no .pak beside it */
+      str_t stem      = path_trim_ext(path_base(ent->path));
+      str_t pak       = path_join(tmp.alloc, path_dir(ent->path), str_concat(tmp.alloc, stem, STR_LIT(".pak")));
+      bool  names_set = str_equal_icase(ext, STR_LIT("pak")) || (str_equal_icase(ext, STR_LIT("utoc")) && !file_exists(pak));
+      if (names_set) {
+        names[found++] = stem;
+      }
+    }
+
+    if (found == 0) {
+      LOG_WARN("%.*s: asset: no asset files in '%.*s'", STR_ARG(mod_dir), STR_ARG(dir));
+    }
+
+    qsort(names, found, sizeof(*names), mod_name_qsort_natural);
+    for (int i = 0; i < found; ++i) {
+      str_t stem = path_join(tmp.alloc, dir, names[i]);
+      mod_manifest_add_asset_set(alloc, mod_dir, stem, skin, sets, count);
+    }
+  }
+  temp_end(tmp);
+}
+
 static void
 mod_manifest_parse_assets_section(allocator_t alloc, ini_section_t *section, str_t mod_dir, mod_manifest_t *out)
 {
-  temp_t tmp = temp_begin_conflict(alloc);
+  temp_t           tmp   = temp_begin_conflict(alloc);
+  mod_asset_set_t *sets  = ALLOCATOR_ALLOC_ARRAY_ZERO(tmp.alloc, mod_asset_set_t, CONFIG_MOD_MAX_ASSET_SETS);
+  int              count = 0;
 
   for (str_node_t *node = section->lines.first; node; node = node->next) {
     str_t key   = {0};
@@ -556,30 +666,21 @@ mod_manifest_parse_assets_section(allocator_t alloc, ini_section_t *section, str
     }
 
     if (str_equal_icase(key, STR_LIT("path_without_ext"))) {
-      str_t asset_dir = path_join(tmp.alloc, mod_dir, path_dir(value));
-
-      str_t asset_basename = path_base(value);
-      str_t pattern        = str_fmt(tmp.alloc, "%.*s*", STR_ARG(asset_basename));
-
-      dir_entry_list_t entries = dir_list_filter(asset_dir, pattern, tmp.alloc);
-      for (int i = 0; i < entries.count; ++i) {
-        dir_entry_t *ent = &entries.items[i];
-        if (ent->kind != DIR_ENTRY_FILE) {
-          continue;
-        }
-
-        str_t ext = path_get_ext(ent->path);
-        if (str_equal_icase(ext, STR_LIT("pak"))) {
-          out->asset.pak_path = str_concat(alloc, value, STR_LIT(".pak"));
-        } else if (str_equal_icase(ext, STR_LIT("utoc"))) {
-          out->asset.utoc_path = str_concat(alloc, value, STR_LIT(".utoc"));
-        } else if (str_equal_icase(ext, STR_LIT("ucas"))) {
-          out->asset.ucas_path = str_concat(alloc, value, STR_LIT(".ucas"));
-        }
-      }
+      mod_manifest_add_asset_set(alloc, mod_dir, value, false, sets, &count);
+    } else if (str_equal_icase(key, STR_LIT("asset_dir"))) {
+      mod_manifest_add_asset_dir(alloc, mod_dir, value, false, sets, &count);
+    } else if (str_equal_icase(key, STR_LIT("skin_without_ext"))) {
+      mod_manifest_add_asset_set(alloc, mod_dir, value, true, sets, &count);
+    } else if (str_equal_icase(key, STR_LIT("skin_dir"))) {
+      mod_manifest_add_asset_dir(alloc, mod_dir, value, true, sets, &count);
+    } else {
+      LOG_WARN("%.*s: asset: unknown key '%.*s'", STR_ARG(mod_dir), STR_ARG(key));
     }
   }
 
+  out->asset.sets      = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, mod_asset_set_t, count);
+  out->asset.set_count = count;
+  memcpy(out->asset.sets, sets, sizeof(*sets) * count);
   temp_end(tmp);
 }
 
@@ -737,9 +838,16 @@ mod_asset_info_copy(mod_asset_info_t *dst, mod_asset_info_t *src, allocator_t al
 {
   mem_zero(dst, sizeof(*dst));
 
-  dst->pak_path  = str_copy(alloc, src->pak_path);
-  dst->utoc_path = str_copy(alloc, src->utoc_path);
-  dst->ucas_path = str_copy(alloc, src->ucas_path);
+  dst->sets      = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, mod_asset_set_t, src->set_count);
+  dst->set_count = src->set_count;
+  for (int i = 0; i < src->set_count; ++i) {
+    dst->sets[i] = (mod_asset_set_t){
+      .pak_path  = str_copy(alloc, src->sets[i].pak_path),
+      .utoc_path = str_copy(alloc, src->sets[i].utoc_path),
+      .ucas_path = str_copy(alloc, src->sets[i].ucas_path),
+      .skin      = src->sets[i].skin,
+    };
+  }
 }
 
 static void
@@ -845,6 +953,12 @@ mod_manifest_copy(mod_manifest_t *dst, mod_manifest_t *src, allocator_t alloc)
   for (int i = 0; i < dst->option_count; ++i) {
     mod_option_info_copy(&dst->options[i], &src->options[i], alloc);
   }
+
+  dst->costumes      = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, costume_def_t, src->costume_count);
+  dst->costume_count = dst->costumes ? src->costume_count : 0;
+  for (int i = 0; i < dst->costume_count; ++i) {
+    costume_def_copy(alloc, &src->costumes[i], &dst->costumes[i]);
+  }
 }
 
 static bool
@@ -871,6 +985,7 @@ mod_manifest_parse(allocator_t alloc, str_t mod_dir, mod_manifest_t *out)
 
       int blueprint_count = 0;
       int option_count    = 0;
+      int costume_count   = 0;
 
       /* count blueprint and option sections first */
       for (ini_section_t *section = sections.first; section; section = section->next) {
@@ -878,11 +993,14 @@ mod_manifest_parse(allocator_t alloc, str_t mod_dir, mod_manifest_t *out)
           blueprint_count++;
         } else if (str_equal_icase(section->name, STR_LIT("option"))) {
           option_count++;
+        } else if (str_equal_icase(section->name, STR_LIT("costume"))) {
+          costume_count++;
         }
       }
 
       out->blueprints = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, mod_blueprint_info_t, blueprint_count);
       out->options    = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, mod_option_info_t, option_count);
+      out->costumes   = ALLOCATOR_ALLOC_ARRAY_ZERO(alloc, costume_def_t, costume_count);
 
       for (ini_section_t *section = sections.first; section; section = section->next) {
         if (str_equal_icase(section->name, STR_LIT("info"))) {
@@ -899,6 +1017,12 @@ mod_manifest_parse(allocator_t alloc, str_t mod_dir, mod_manifest_t *out)
           mod_manifest_parse_blueprint_section(alloc, section, out);
         } else if (str_equal_icase(section->name, STR_LIT("option"))) {
           mod_manifest_parse_option_section(alloc, section, out);
+        } else if (out->costumes && str_equal_icase(section->name, STR_LIT("costume"))) {
+          if (costume_def_parse(alloc, section, &out->costumes[out->costume_count])) {
+            out->costume_count++;
+          } else {
+            LOG_WARN("Invalid costume '%.*s' in %.*s", STR_ARG(section->arg), STR_ARG(manifest_path));
+          }
         }
       }
 
@@ -1940,7 +2064,7 @@ mod_init_asset_runtime(mod_t *m)
     .state    = MOD_ASSET_STATE_UNMOUNTED,
     .priority = 0,
   };
-  m->has_assets = (m->manifest.asset.pak_path.len > 0) || (m->manifest.asset.utoc_path.len > 0) || (m->manifest.asset.ucas_path.len > 0);
+  m->has_assets = (m->manifest.asset.set_count > 0);
 }
 
 static void
@@ -4016,11 +4140,57 @@ mod_get_perm_arena(mod_manager_t *manager, mod_handle_t h)
   return &m->dll.perm;
 }
 
+static bool
+mod_mount_asset_set(mod_manager_t *manager, mod_t *m, mod_asset_set_t *set, int priority)
+{
+  mod_asset_runtime_t *asset = &m->asset;
+  bool                 ok    = false;
+
+  temp_t tmp = temp_begin();
+  {
+    str_t mod_dir = m->manifest.mod_dir;
+    str_t path    = path_join(tmp.alloc, mod_dir, !str_is_empty(set->pak_path) ? set->pak_path : set->utoc_path);
+
+    if (set->skin) {
+      str_t  cache = path_join(tmp.alloc, path_join(tmp.alloc, manager->game_dir, CONFIG_SKIN_CACHE_DIR), m->manifest.info.id);
+      str_t  utoc  = path_join(tmp.alloc, mod_dir, set->utoc_path);
+      skin_t skin  = {0};
+      if (!skin_prepare(manager->perm, m->manifest.info.id, utoc, cache, &skin)) {
+        err_msg_set(&asset->last_error, str_fmt(tmp.alloc, "failed to prepare the skin '%.*s'", STR_ARG(set->utoc_path)));
+        temp_end(tmp);
+        return false;
+      }
+
+      skin_t *grown = ALLOCATOR_ALLOC_ARRAY(manager->perm, skin_t, asset->skin_count + 1);
+      if (asset->skin_count > 0) {
+        memcpy(grown, asset->skins, sizeof(*grown) * asset->skin_count);
+      }
+      grown[asset->skin_count++] = skin;
+      asset->skins               = grown;
+      path                       = skin.mount_path;
+    }
+
+    if (str_has_suffix(path, STR_LIT(".pak"), STR_CMP_IGNORE_CASE)) {
+      ok = unreal_mount_pak(path, priority);
+    } else {
+      ok = unreal_mount_iostore(path, priority);
+    }
+
+    if (!ok) {
+      err_msg_set(&asset->last_error, str_fmt(tmp.alloc, "failed to mount '%.*s'", STR_ARG(path)));
+    }
+  }
+  temp_end(tmp);
+  return ok;
+}
+
 void
 mod_manager_mount_assets(mod_manager_t *manager)
 {
   ASSERT(manager != NULL);
 
+  /* every set gets its own priority, so later sets and later mods win */
+  int priority = CONFIG_MOD_ASSET_BASE_PRIORITY;
   for (int i = 0; i < manager->mod_order.count; ++i) {
     mod_handle_t h = manager->mod_order.runtime[i];
     mod_t       *m = mod_handle_resolve(manager, h);
@@ -4028,45 +4198,19 @@ mod_manager_mount_assets(mod_manager_t *manager)
       continue;
     }
 
-    mod_asset_info_t    *asset_info = &m->manifest.asset;
-    mod_asset_runtime_t *asset      = &m->asset;
-
+    mod_asset_runtime_t *asset = &m->asset;
     if (asset->state != MOD_ASSET_STATE_UNMOUNTED) {
       continue;
     }
 
-    asset->priority = CONFIG_MOD_ASSET_BASE_PRIORITY + i;
-
-    temp_t tmp = temp_begin();
-    {
-      str_list_t path_parts = {0};
-
-      str_list_push_str(tmp.alloc, &path_parts, mod_cfg_string_as_str(&manager->cfg.root_mod_dir));
-      str_list_push_str(tmp.alloc, &path_parts, m->manifest.mod_dir_name);
-
-      if (asset_info->pak_path.len > 0) {
-        str_list_push_str(tmp.alloc, &path_parts, asset_info->pak_path);
-        str_t path = str_list_join(tmp.alloc, path_parts, STR_NULL, STR_LIT("/"), STR_NULL);
-
-        if (!unreal_mount_pak(path, asset->priority)) {
-          err_msg_set(&asset->last_error, STR_LIT("failed to mount .pak file"));
-          asset->state = MOD_ASSET_STATE_ERROR;
-        } else {
-          asset->state = MOD_ASSET_STATE_MOUNTED;
-        }
-      } else if (asset_info->utoc_path.len > 0 && asset_info->ucas_path.len > 0) {
-        str_list_push_str(tmp.alloc, &path_parts, asset_info->utoc_path);
-        str_t path = str_list_join(tmp.alloc, path_parts, STR_NULL, STR_LIT("/"), STR_NULL);
-
-        if (!unreal_mount_iostore(path, asset->priority)) {
-          err_msg_set(&asset->last_error, STR_LIT("failed to mount .utoc and .ucas files"));
-          asset->state = MOD_ASSET_STATE_ERROR;
-        } else {
-          asset->state = MOD_ASSET_STATE_MOUNTED;
-        }
+    asset->priority = priority;
+    asset->state    = MOD_ASSET_STATE_MOUNTED;
+    for (int k = 0; k < m->manifest.asset.set_count; ++k) {
+      if (!mod_mount_asset_set(manager, m, &m->manifest.asset.sets[k], priority++)) {
+        asset->state = MOD_ASSET_STATE_ERROR;
+        break;
       }
     }
-    temp_end(tmp);
   }
 }
 
@@ -4096,6 +4240,26 @@ mod_manager_init(mod_manager_t *manager, str_t game_dir)
   ASSERT(manager->mods != NULL);
 
   lua_mod_runtime_system_init();
+}
+
+void
+mod_manager_register_costumes(mod_manager_t *manager, costumes_t *costumes)
+{
+  for (int i = 0; i < manager->mod_order.count; ++i) {
+    mod_t *mod = mod_handle_resolve(manager, manager->mod_order.runtime[i]);
+    if (!mod || !mod->enabled || (mod->has_assets && mod->asset.state != MOD_ASSET_STATE_MOUNTED)) {
+      continue;
+    }
+
+    costumes_register_mod(costumes,
+                          mod->manifest.info.id,
+                          mod->manifest.costumes,
+                          mod->manifest.costume_count,
+                          mod->asset.skins,
+                          mod->asset.skin_count);
+  }
+
+  costumes_finish_registration(costumes);
 }
 
 void

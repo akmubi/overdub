@@ -105,7 +105,7 @@ unreal_allocator_proc(allocator_mode_t mode, uint64_t size, uint64_t old_size, v
 MOD_API fmalloc_t *
 unreal_get_gmalloc(void)
 {
-  return globals.gmalloc;
+  return globals.gmalloc_ptr ? *globals.gmalloc_ptr : NULL;
 }
 
 allocator_t

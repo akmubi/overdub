@@ -75,6 +75,117 @@ path_without_ext = assets/example
 
 A `.utoc` file needs its matching `.ucas` file. A mod may also use only a `.pak` file. Mounting an asset package makes its content available; it does not execute a Blueprint by itself.
 
+| Key                | Mounts                                                     |
+| ------------------ | ---------------------------------------------------------- |
+| `path_without_ext` | one set of files                                           |
+| `asset_dir`        | every set in a folder, in file name order (`1`, `2`, `10`) |
+| `skin_without_ext` | one skin, as a separate item (see [Skins](#skins))         |
+| `skin_dir`         | every skin in a folder                                     |
+
+Each key can be repeated. Sets mount in the order they are listed, and a later set wins when two sets have the same file.
+
+```ini
+[assets]
+path_without_ext = assets/base
+asset_dir        = assets/patches
+```
+
+## Add costumes and costume parts
+
+Each `[costume.ID]` section adds an item to the inventory and an offer to the costume shop.
+
+```ini
+[costume.hair]
+type  = hair
+name  = Workshop Hair
+price = 500
+mesh  = /Game/Mods/Workshop/SK_Hair.SK_Hair
+
+[costume.peppermint]
+character = PEP
+type      = outfit
+name      = Workshop Peppermint
+price     = 1500
+```
+
+| Key           | Meaning                                                                            |
+| ------------- | ---------------------------------------------------------------------------------- |
+| `name`        | name in the shop and wardrobe (**required**)                                       |
+| `price`       | cost in gears (**required**)                                                       |
+| `character`   | who wears it: `CHA` (Chai, default), `PEP`, `MAC`, `KOR`, `CNM` or `808`           |
+| `type`        | which slot it goes to, see below                                                   |
+| `mesh`        | cooked `USkeletalMesh` path of the model; without it, the stock model is used      |
+| `mesh.<form>` | model for another form of the item, see [Forms](#forms)                            |
+| `icon`        | cooked `UTexture2D` path of the thumbnail; without it, the stock one is used       |
+| `exclude`     | slots taken off when the part is put on, see [Exclude](#exclude)                   |
+| `parts`       | costumes a set gives, see [Sets](#sets)                                            |
+| `based_on`    | stock item a skin replaces, see [Skins](#skins)                                    |
+
+Chai's types are `outfit`, `hair`, `inner`, `jacket`, `scarf`, `bottoms`, `shoes`, `robo_arm`, `accessory` and `guitar`. The other characters have only `outfit`.
+
+Anything not set comes from a stock item of the same character and type. The model must use the same `USkeleton` as that stock item.
+
+### Forms
+
+Some items have other forms that the game shows in certain scenes:
+
+| Character and type          | Forms                          |
+| --------------------------- | ------------------------------ |
+| Chai, any type but `guitar` | `bend`, `shirt_up`, `cs_shark` |
+| Chai, `guitar`              | `assembly`, `scrap`            |
+| 808                         | `cat`, `human`                 |
+| CNMN                        | `broken1`, `broken2`           |
+| Korsica                     | `bend`                         |
+
+### Exclude
+
+Putting a part on takes off the parts in the slots listed in `exclude`. Use it when the model covers or replaces another part, so the two don't clip through each other:
+
+- a hairstyle with its own hat: `exclude = accessory`
+- a jacket with its own collar: `exclude = scarf`
+- a full outfit takes off everything else
+
+The slots are `hair`, `jacket`, `inner`, `bottoms`, `shoes`, `scarf`, `robo_arm`, `accessory` and `guitar`, separated by commas. Without `exclude`, the part takes off the same slots as the stock item; `exclude = none` takes off nothing.
+
+### Sets
+
+`type = set` adds a set. Buying it gives every costume listed in `parts`: IDs of costume sections of the same mod and character.
+
+```ini
+[costume.street]
+type  = set
+name  = Workshop Street Set
+price = 2000
+parts = hair, jacket, bottoms
+```
+
+### Skins
+
+A skin is a mod made to replace one stock item, such as Chai's default guitar. Its files keep the game's own paths, so mounted with `path_without_ext` it changes that item for everyone.
+
+To add a skin as a new item instead:
+
+1. Mount it with `skin_without_ext` (or `skin_dir`). The skin's files are now loaded under other paths, so the stock item keeps its look. This alone adds no item.
+2. Add a costume section with `based_on` set to the stock item the skin replaces. The new costume copies that item (character, type, `exclude`, icon) and shows the skin's models in place of its models.
+
+```ini
+[assets]
+skin_without_ext = assets/keyblade
+
+[costume.keyblade]
+based_on = Inventory.Costume.CHA.9_Guitar.00
+name     = Keyblade
+price    = 800
+```
+
+`based_on` is the item's inventory tag: `Inventory.Costume.<character>.<slot>.<number>`, for example `Inventory.Costume.CHA.1_Hair.10`. A skin's description usually says which item it replaces. Other keys, such as `icon` or `exclude`, override what is copied.
+
+### Updates and saves
+
+Keep mod and costume IDs stable between updates. Restart the game to apply changes to costume sections.
+
+Saves stay loadable without Overdub or the costume mod: a modded costume is saved separately, and the character wears the default costume until the mod is back.
+
 ## Blueprint actors
 
 A package may have more than one `blueprint` section. Each section describes one generated actor class and the object used as its startup context.

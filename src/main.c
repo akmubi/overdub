@@ -122,6 +122,10 @@ on_engine_init(void)
   unreal_register_uobject_listener(UOBJECT_LISTENER_KIND_CREATE, on_uobject_created, &globals.mod_manager);
   unreal_register_uobject_listener(UOBJECT_LISTENER_KIND_DELETE, on_uobject_deleted, &globals.mod_manager);
 
+  globals.engine_inited = true;
+
+  costumes_init(&globals.costumes);
+  mod_manager_register_costumes(&globals.mod_manager, &globals.costumes);
   mod_manager_start_dlls(&globals.mod_manager);
   mod_manager_start_lua(&globals.mod_manager);
   mod_manager_start_blueprints(&globals.mod_manager);
@@ -141,7 +145,6 @@ on_engine_tick_pre(float delta)
 {
   if (!globals.engine_inited) {
     on_engine_init();
-    globals.engine_inited = true;
   }
 
   if (delta > 0.00001f) {

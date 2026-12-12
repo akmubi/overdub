@@ -10,6 +10,7 @@
 #include "unreal.h"
 
 #include "actions.h"
+#include "costumes.h"
 #include "mod_manager.h"
 #include "sigscan.h"
 #include "ui_console.h"
@@ -40,7 +41,7 @@ struct globals_s {
   uworld_t           **gworld_ptr; // points to current world
   fnative_func_ptr_t  *natives;
   uobject_vtable_t    *uobject_vtable;
-  fmalloc_t           *gmalloc;
+  fmalloc_t          **gmalloc_ptr;
 
   unreal_common_t     unreal;
   uobject_listener_t *listeners;
@@ -65,6 +66,8 @@ struct globals_s {
 
   /* mod manager */
   mod_manager_t mod_manager;
+
+  costumes_t costumes;
 
   ui_manager_t ui_manager;
 

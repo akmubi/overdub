@@ -233,6 +233,63 @@ str_compare(str_t a, str_t b, str_cmp_flags_t flags)
   return 0;
 }
 
+int
+str_compare_natural(str_t a, str_t b, str_cmp_flags_t flags)
+{
+  uint64_t i = 0;
+  uint64_t j = 0;
+  while (i < a.len && j < b.len) {
+    if (!ascii_is_num(a.data[i]) || !ascii_is_num(b.data[j])) {
+      int result = ascii_compare(a.data[i], b.data[j], flags);
+      if (result != 0) {
+        return result;
+      }
+
+      i += 1;
+      j += 1;
+      continue;
+    }
+
+    while (i < a.len && a.data[i] == '0') {
+      i += 1;
+    }
+
+    while (j < b.len && b.data[j] == '0') {
+      j += 1;
+    }
+
+    uint64_t start_a = i;
+    uint64_t start_b = j;
+    while (i < a.len && ascii_is_num(a.data[i])) {
+      i += 1;
+    }
+
+    while (j < b.len && ascii_is_num(b.data[j])) {
+      j += 1;
+    }
+
+    /* without leading zeros, the longer number is the bigger one */
+    uint64_t len_a = i - start_a;
+    uint64_t len_b = j - start_b;
+    if (len_a != len_b) {
+      return len_a < len_b ? -1 : 1;
+    }
+
+    for (uint64_t k = 0; k < len_a; ++k) {
+      if (a.data[start_a + k] != b.data[start_b + k]) {
+        return a.data[start_a + k] < b.data[start_b + k] ? -1 : 1;
+      }
+    }
+  }
+
+  if (i < a.len) {
+    return 1;
+  } else if (j < b.len) {
+    return -1;
+  }
+  return 0;
+}
+
 bool
 str_equal(str_t a, str_t b, str_cmp_flags_t flags)
 {
