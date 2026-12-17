@@ -157,9 +157,9 @@ set_style(ui_manager_t *manager, struct nk_context *ctx)
   s->option = s->checkbox;
 
   /* Slider */
-  s->slider.bar_normal = UI_C_EDIT;
-  s->slider.bar_hover  = UI_C_CONTROL;
-  s->slider.bar_active = UI_C_CONTROL_ACTIVE;
+  s->slider.bar_normal = UI_C_BORDER;
+  s->slider.bar_hover  = UI_C_SCROLLBAR_CURSOR;
+  s->slider.bar_active = UI_C_SCROLLBAR_CURSOR_HOVER;
   s->slider.bar_filled = UI_C_SLIDER_BAR;
 
   s->slider.bar_height  = 4.0f;

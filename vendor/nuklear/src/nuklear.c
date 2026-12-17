@@ -6498,8 +6498,8 @@ nk_draw_list_path_rect_to(struct nk_draw_list *list, struct nk_vec2 a, struct nk
   }
 
   r = rounding;
-  r = NK_MIN(r, ((b.x - a.x) < 0) ? -(b.x - a.x) : (b.x - a.x));
-  r = NK_MIN(r, ((b.y - a.y) < 0) ? -(b.y - a.y) : (b.y - a.y));
+  r = NK_MIN(r, ((b.x - a.x) < 0) ? -(b.x - a.x) * 0.5f : (b.x - a.x) * 0.5f);
+  r = NK_MIN(r, ((b.y - a.y) < 0) ? -(b.y - a.y) * 0.5f : (b.y - a.y) * 0.5f);
 
   if (r == 0.0f) {
     nk_draw_list_path_line_to(list, a);
