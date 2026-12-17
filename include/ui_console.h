@@ -116,6 +116,10 @@ struct ui_console_s {
   bool                    focus_input;
   bool                    gamepad_input;
   bool                    input_auto_focused;
+  int                     input_cursor;
+  int                     input_sel_start;
+  int                     input_sel_end;
+  bool                    input_sel_restore;
   bool                    inited;
   bool                    closed;
 };

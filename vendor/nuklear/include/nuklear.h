@@ -7342,6 +7342,7 @@ struct nk_nav {
   struct nk_osk_state      osk;
   int                      repeat_key;
   int                      deferred;
+  int                      edit_key;
   nk_hash                  window_menu;
   enum nk_nav_window_mode  window_mode;
   struct nk_vec2           analog;
@@ -7381,6 +7382,13 @@ nk_nav_set_region(struct nk_context *ctx, nk_hash region);
  */
 NK_API void
 nk_input_nav_analog(struct nk_context *ctx, float x, float y);
+
+/**
+ * Drops every held mouse button and the pointer gesture without a release: no click fires and a drag ends where it is.
+ * For input the window can no longer see (it was hidden, or the app lost focus).
+ */
+NK_API void
+nk_input_cancel_pointer(struct nk_context *ctx);
 
 /**
  * Returns the current persistent window interaction mode.

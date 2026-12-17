@@ -362,19 +362,45 @@ ui_manager_preinit(ui_manager_t *manager, mod_manager_t *mod_manager, allocator_
 }
 
 static void
+nav_on_open_by_key(ui_manager_t *manager, bool opened, bool gamepad_only)
+{
+  if (!opened || !manager->ctx || !manager->ctx->nav.enabled) {
+    return;
+  }
+
+  if (gamepad_only && !manager->gamepad_input) {
+    return;
+  }
+
+  manager->ctx->nav.active = nk_true;
+}
+
+static void
+toggle_mod_manager(ui_manager_t *manager)
+{
+  ui_mod_manager_toggle(&manager->main);
+  nav_on_open_by_key(manager, ui_mod_manager_is_open(&manager->main), false);
+}
+
+static void
+toggle_console(ui_manager_t *manager)
+{
+  ui_console_toggle(&manager->console);
+
+  /* with the keyboard the console types into its field instead */
+  nav_on_open_by_key(manager, ui_console_is_open(&manager->console), true);
+}
+
+static void
 on_toggle_mod_manager(void *user)
 {
-  ui_manager_t *manager = user;
-
-  ui_mod_manager_toggle(&manager->main);
+  toggle_mod_manager(user);
 }
 
 static void
 on_toggle_console(void *user)
 {
-  ui_manager_t *manager = user;
-
-  ui_console_toggle(&manager->console);
+  toggle_console(user);
 }
 
 void
@@ -479,6 +505,13 @@ ui_manager_keybind_capture_is_open(ui_manager_t *manager)
 {
   ASSERT(manager != NULL);
   return ui_keybind_capture_is_open(&manager->keybind_capture);
+}
+
+bool
+ui_manager_keybind_capture_is_capturing(ui_manager_t *manager)
+{
+  ASSERT(manager != NULL);
+  return ui_keybind_capture_is_capturing(&manager->keybind_capture);
 }
 
 static bool
@@ -662,6 +695,14 @@ ui_manager_should_consume_input_pre(ui_manager_t *manager, input_event_t *ev)
     return true;
   }
 
+  if (ev->kind == INPUT_EVENT_MOUSE_UP) {
+    uint32_t mouse_button = input_key_to_mouse_button_bitflag(ev->key);
+    if (mouse_button != 0 && (manager->mouse_button_mask & mouse_button)) {
+      manager->mouse_button_mask &= ~mouse_button;
+      return true;
+    }
+  }
+
   if (is_any_window_open(manager->ctx)) {
     if (input_event_is_mouse(ev)) {
       return ui_manager_mouse_event_should_consume(manager, ev);
@@ -768,10 +809,8 @@ feed_nav(ui_manager_t *manager, struct nk_context *ctx, input_event_t *ev)
   bool shift = (ev->modifiers & INPUT_MOD_SHIFT) != 0;
   bool alt   = (ev->modifiers & INPUT_MOD_ALT)   != 0;
 
-  if (input_key_is_gamepad(ev->key)) {
-    manager->gamepad_input = true;
-  } else if (down) {
-    manager->gamepad_input = false;
+  if (down) {
+    manager->gamepad_input = input_key_is_gamepad(ev->key);
   }
 
   switch (ev->key) {
@@ -887,9 +926,9 @@ feed_nav(ui_manager_t *manager, struct nk_context *ctx, input_event_t *ev)
 }
 
 static void
-release_nav_keys(struct nk_context *ctx)
+release_keys(struct nk_context *ctx)
 {
-  for (int k = NK_KEY_FOCUS_NEXT; k < NK_KEY_MAX; ++k) {
+  for (int k = NK_KEY_NONE + 1; k < NK_KEY_MAX; ++k) {
     ctx->input.keyboard.keys[k].down = nk_false;
   }
 }
@@ -1070,14 +1109,6 @@ feed_input(ui_manager_t *manager, input_event_t *ev)
     break;
   }
 
-  case INPUT_EVENT_APP_ACTIVATION: {
-    if (!ev->app_activated) {
-      manager->mouse_button_mask = 0;
-      mem_zero(manager->nav_down, sizeof(manager->nav_down));
-    }
-    break;
-  }
-
   default:
     break;
   }
@@ -1154,12 +1185,16 @@ ui_manager_note_input_device(ui_manager_t *manager, input_event_t *ev)
         manager->right_x = 0.0f;
         manager->right_y = 0.0f;
 
+        manager->mouse_button_mask = 0;
+
         if (manager->ctx) {
+          nk_input_cancel_pointer(manager->ctx);
+
           manager->ctx->nav.window_mode = NK_NAV_WINDOW_MODE_NONE;
           manager->ctx->nav.mode_window = 0;
           manager->ctx->nav.captured    = nk_false;
 
-          release_nav_keys(manager->ctx);
+          release_keys(manager->ctx);
 
           mem_zero(manager->nav_down, sizeof(manager->nav_down));
         }
@@ -1185,18 +1220,17 @@ ui_manager_on_input_event_pre(ui_manager_t *manager, uint64_t frame_counter, inp
     return true;
   }
 
-  bool capture_open = ui_keybind_capture_is_open(&manager->keybind_capture);
-
+  bool capture_open = ui_keybind_capture_is_capturing(&manager->keybind_capture);
   if (!capture_open && keybind_activated_by_event(manager->mod_manager->cfg.overlay_toggle, ev)) {
     if (keybind_is_pressed(manager->mod_manager->cfg.overlay_toggle)) {
-      ui_mod_manager_toggle(&manager->main);
+      toggle_mod_manager(manager);
     }
     return true;
   }
 
   if (!capture_open && keybind_activated_by_event(manager->console.cfg.toggle_bind, ev)) {
     if (keybind_is_pressed(manager->console.cfg.toggle_bind)) {
-      ui_console_toggle(&manager->console);
+      toggle_console(manager);
     }
     return true;
   }
@@ -1253,7 +1287,9 @@ ui_manager_on_frame_begin(ui_manager_t *manager, uint64_t frame_counter, float d
   bool fed = ui_manager_should_feed_input(manager);
 
   if (manager->input_fed && !fed) {
-    release_nav_keys(manager->ctx);
+    release_keys(manager->ctx);
+
+    nk_input_cancel_pointer(manager->ctx);
 
     mem_zero(manager->nav_down, sizeof(manager->nav_down));
 
@@ -1295,6 +1331,13 @@ ui_manager_on_frame_end(ui_manager_t *manager, unsigned int vw, unsigned int vh)
   nk_window_set_maximize_bounds(ctx, nk_rect(0.0f, 0.0f, (float)vw, (float)vh));
 
   ui_mod_manager_draw(&manager->main, ctx, manager->mod_manager, vw, vh, manager->gamepad_input);
+
+  bool main_open = ui_mod_manager_is_open(&manager->main);
+  if (manager->main_was_open && !main_open) {
+    ui_keybind_capture_cancel(&manager->keybind_capture);
+  }
+  manager->main_was_open = main_open;
+
   ui_keybind_capture_draw(&manager->keybind_capture, ctx, vw, vh);
 
   manager->console.gamepad_input = manager->gamepad_input;

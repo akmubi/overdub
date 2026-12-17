@@ -183,15 +183,15 @@ scan_signatures(signature_t *sigs, int count)
     sigscan_err_t rc = sigscan_scan_entry(globals.user_spans, globals.num_user_spans, globals.user_module_base, &s->entry);
     if (rc != SIG_ERR_OK) {
       if (rc == SIG_ERR_INVALID_PATTERN) {
-        LOG_ERROR("%s: %s: '%s'", s->entry.name, sig_err_to_str(rc), s->entry.pattern);
+        LOG_ERROR("%48s: %s: '%s'", s->entry.name, sig_err_to_str(rc), s->entry.pattern);
       } else {
-        LOG_ERROR("%s: %s", s->entry.name, sig_err_to_str(rc));
+        LOG_ERROR("%48s: %s", s->entry.name, sig_err_to_str(rc));
       }
       continue;
-    } else {
-      LOG_DEBUG("%48s: found match: 0x%08llX\n", s->entry.name, s->entry.match_rva);
     }
-    
+
+    LOG_DEBUG("%48s: found match: 0x%08llX", s->entry.name, s->entry.match_rva);
+
     if (s->patch) {
       s->patch(&s->entry);
     }

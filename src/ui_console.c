@@ -834,6 +834,8 @@ ui_console_draw_cmd_widget(ui_console_t *console, mod_manager_t *mod_manager, st
     }
   }
 
+  bool just_focused = console->focus_input;
+
   if (console->focus_input || nk_window_is_active(ctx, CONFIG_UI_CONSOLE_WINDOW_NAME)) {
     /* with a gamepad, Y activates the field instead */
     if (!console->gamepad_input) {
@@ -874,6 +876,19 @@ ui_console_draw_cmd_widget(ui_console_t *console, mod_manager_t *mod_manager, st
     }
   }
 
+  if (console->input_sel_restore && !just_focused && ctx->current->edit.active && !history_changed) {
+    struct nk_edit_state *edit_state = &ctx->current->edit;
+    int                   runes      = nk_utf_len(buf, input_len);
+
+    edit_state->cursor    = NK_CLAMP(0, console->input_cursor,    runes);
+    edit_state->sel_start = NK_CLAMP(0, console->input_sel_start, runes);
+    edit_state->sel_end   = NK_CLAMP(0, console->input_sel_end,   runes);
+
+    console->input_sel_restore = false;
+  } else if (console->input_sel_restore && !just_focused) {
+    console->input_sel_restore = false;
+  }
+
   if (history_changed) {
     struct nk_edit_state *edit_state = &ctx->current->edit;
     edit_state->cursor               = 0;
@@ -905,6 +920,12 @@ ui_console_draw_cmd_widget(ui_console_t *console, mod_manager_t *mod_manager, st
   in->keyboard.keys[NK_KEY_SHIFT]    = shift_key;
 
   console->input = str_make(console->input_buf, (uint64_t)input_len);
+
+  if (ctx->current->edit.active && !console->input_sel_restore) {
+    console->input_cursor    = ctx->current->edit.cursor;
+    console->input_sel_start = ctx->current->edit.sel_start;
+    console->input_sel_end   = ctx->current->edit.sel_end;
+  }
 
   if (edit & NK_EDIT_COMMITED) {
     ui_console_execute(console, mod_manager, console->input);
@@ -940,7 +961,8 @@ ui_console_toggle(ui_console_t *console)
   if (console) {
     console->closed = !console->closed;
     if (!console->closed) {
-      console->focus_input = true;
+      console->focus_input       = true;
+      console->input_sel_restore = true;
     }
   }
 }
@@ -949,6 +971,9 @@ void
 ui_console_open(ui_console_t *console)
 {
   if (console) {
+    if (console->closed) {
+      console->input_sel_restore = true;
+    }
     console->closed      = false;
     console->focus_input = true;
   }

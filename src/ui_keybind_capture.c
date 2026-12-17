@@ -99,6 +99,12 @@ ui_keybind_capture_is_open(ui_keybind_capture_t *cap)
   return cap && cap->active;
 }
 
+bool
+ui_keybind_capture_is_capturing(ui_keybind_capture_t *cap)
+{
+  return cap && cap->active && cap->capturing;
+}
+
 /* releasing all keys ends the capture */
 static void
 ui_keybind_capture_sync_from_state(ui_keybind_capture_t *cap)
@@ -167,6 +173,14 @@ ui_keybind_capture_finish(ui_keybind_capture_t *cap, bool accepted)
   cap->pending      = KEYBIND_NULL;
   cap->pad_order    = KEYBIND_NULL;
   cap->target       = NULL;
+}
+
+void
+ui_keybind_capture_cancel(ui_keybind_capture_t *cap)
+{
+  if (ui_keybind_capture_is_open(cap)) {
+    ui_keybind_capture_finish(cap, false);
+  }
 }
 
 static void

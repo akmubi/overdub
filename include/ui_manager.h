@@ -31,6 +31,7 @@ struct ui_manager_s {
   float device_mouse_x;
   float device_mouse_y;
   bool  input_fed;
+  bool  main_was_open;
   bool  nav_down[INPUT_KEY_MAX];
   float right_x;
   float right_y;
@@ -77,6 +78,8 @@ ui_manager_main_is_open(ui_manager_t *manager);
 
 bool
 ui_manager_keybind_capture_is_open(ui_manager_t *manager);
+bool
+ui_manager_keybind_capture_is_capturing(ui_manager_t *manager);
 
 void
 ui_manager_note_input_device(ui_manager_t *manager, input_event_t *ev);

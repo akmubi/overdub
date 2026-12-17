@@ -1163,6 +1163,11 @@ dialog_open(ui_mod_manager_t *ui, struct nk_context *ctx, ui_dialog_kind_t kind,
     ui->dialog.return_focus = nk_nav_save_focus(ctx);
   }
 
+  if (ui->dialog.kind != kind) {
+    ui->config_scroll  = (struct nk_scroll){0};
+    ui->reorder_scroll = (struct nk_scroll){0};
+  }
+
   ui->dialog.kind = kind;
 
   switch (kind) {
@@ -1235,7 +1240,7 @@ draw_config_dialog(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *
 
     nk_layout_row_dynamic(ctx, body_h, 1);
     {
-      if (nk_group_begin(ctx, "config.body", 0)) {
+      if (nk_group_scrolled_begin(ctx, &ui->config_scroll, "config.body", 0)) {
         if (nk_tree_state_push(ctx, NK_TREE_TAB, "Manager", &ui->inspector.config_manager)) {
           dirty |= form_manager_cfg(ctx, ui->keybind_capture, manager);
           nk_tree_state_pop(ctx);
@@ -1246,7 +1251,7 @@ draw_config_dialog(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *
           nk_tree_state_pop(ctx);
         }
 
-        nk_group_end(ctx);
+        nk_group_scrolled_end(ctx);
       }
     }
 
@@ -1297,7 +1302,7 @@ draw_reorder_content(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t
   nk_layout_row_begin(ctx, NK_STATIC, row_h, 2);
   {
     nk_layout_row_push(ctx, list_w);
-    if (nk_group_begin(ctx, "reorder.list", 0)) {
+    if (nk_group_scrolled_begin(ctx, &ui->reorder_scroll, "reorder.list", 0)) {
       temp_t tmp = temp_begin();
 
       nk_layout_row_dynamic(ctx, 24.0f, 1);
@@ -1319,7 +1324,7 @@ draw_reorder_content(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t
       }
 
       temp_end(tmp);
-      nk_group_end(ctx);
+      nk_group_scrolled_end(ctx);
     }
 
     nk_layout_row_push(ctx, action_w);
@@ -1413,6 +1418,23 @@ draw_mod_list_row(struct nk_context *ctx, mod_handle_t mod_handle, str_t name, u
   };
 
   return ui_select_row(ctx, &opts);
+}
+
+static nk_hash
+nav_focus_region(const struct nk_context *ctx)
+{
+  const struct nk_nav *nav = &ctx->nav;
+  if (!nav->active || !nav->focus) {
+    return 0;
+  }
+
+  for (int i = 0; i < nav->count[nav->current]; ++i) {
+    if (nav->stops[nav->current][i].id == nav->focus) {
+      return nav->stops[nav->current][i].nav_region;
+    }
+  }
+
+  return 0;
 }
 
 static void
@@ -1511,7 +1533,7 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, 
     nk_hash previous_region = nk_nav_set_region(ctx, region_left);
 
     nk_layout_space_push(ctx, list_r);
-    if (nk_group_begin(ctx, "left.list", NK_WINDOW_NO_SCROLLBAR_H)) {
+    if (nk_group_scrolled_begin(ctx, &ui->list_scroll, "left.list", NK_WINDOW_NO_SCROLLBAR_H)) {
       nk_layout_row_dynamic(ctx, 24.0f, 1);
       for (int i = 0; i < manager->mod_order.count; ++i) {
         mod_handle_t h = manager->mod_order.want[i];
@@ -1527,7 +1549,7 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, 
           ui->selected = h;
         }
       }
-      nk_group_end(ctx);
+      nk_group_scrolled_end(ctx);
     }
 
     nk_layout_space_push(ctx, button1_r);
@@ -1558,9 +1580,9 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, 
 
     nk_nav_set_region(ctx, region_right);
     nk_layout_space_push(ctx, right_r);
-    if (nk_group_begin(ctx, "right.panel", NK_WINDOW_NO_SCROLLBAR_H)) {
+    if (nk_group_scrolled_begin(ctx, &ui->panel_scroll, "right.panel", NK_WINDOW_NO_SCROLLBAR_H)) {
       draw_right_panel(ui, ctx, manager);
-      nk_group_end(ctx);
+      nk_group_scrolled_end(ctx);
     }
 
     nk_nav_set_region(ctx, previous_region);
@@ -1568,6 +1590,14 @@ draw_body(ui_mod_manager_t *ui, struct nk_context *ctx, mod_manager_t *manager, 
     nk_layout_space_push(ctx, help_r);
     {
       ui_help_draw(ctx, gamepad_input);
+    }
+
+    nk_hash region = nav_focus_region(ctx);
+    if (region == region_left) {
+      ui->list_focus = nk_nav_save_focus(ctx);
+    } else if (region == region_right && ui->list_focus.id && nk_nav_cancel_unused(ctx)) {
+      ctx->nav.cancel = nk_false;
+      nk_nav_restore_focus(ctx, ui->list_focus);
     }
   }
   nk_layout_space_end(ctx);

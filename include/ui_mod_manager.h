@@ -73,6 +73,13 @@ struct ui_mod_manager_s {
   ui_reorder_state_t     reorder;
   ui_inspector_state_t   inspector;
   mod_handle_t           selected;
+
+  struct nk_scroll       list_scroll;
+  struct nk_scroll       panel_scroll;
+  struct nk_scroll       config_scroll;
+  struct nk_scroll       reorder_scroll;
+  struct nk_nav_bookmark list_focus;
+
   struct nk_rect         bounds;
   bool                   inited;
   bool                   closed;

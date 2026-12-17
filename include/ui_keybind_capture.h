@@ -28,6 +28,10 @@ struct ui_keybind_capture_s {
 bool
 ui_keybind_capture_is_open(ui_keybind_capture_t *cap);
 bool
+ui_keybind_capture_is_capturing(ui_keybind_capture_t *cap);
+void
+ui_keybind_capture_cancel(ui_keybind_capture_t *cap);
+bool
 ui_keybind_capture_input(ui_keybind_capture_t *cap, input_event_t *ev);
 bool
 ui_keybind_capture(ui_keybind_capture_t *cap, struct nk_context *ctx, str_t name, keybind_t *bind);

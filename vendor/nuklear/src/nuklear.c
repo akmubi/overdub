@@ -10971,6 +10971,40 @@ nk_input_button(struct nk_context *ctx, enum nk_buttons id, int x, int y, nk_boo
 }
 
 NK_API void
+nk_input_cancel_pointer(struct nk_context *ctx)
+{
+  struct nk_pointer *p;
+  struct nk_input   *in;
+  int                i;
+
+  NK_ASSERT(ctx);
+
+  if (!ctx) {
+    return;
+  }
+
+  p  = &ctx->pointer;
+  in = &ctx->input;
+
+  p->owner             = 0;
+  p->pressed           = 0;
+  p->released          = 0;
+  p->down              = nk_false;
+  p->physical_down     = nk_false;
+  p->physical_pressed  = nk_false;
+  p->physical_released = nk_false;
+
+  for (i = 0; i < NK_BUTTON_MAX; ++i) {
+    in->mouse.buttons[i].down    = nk_false;
+    in->mouse.buttons[i].clicked = 0;
+  }
+
+  if (in->mouse.grabbed) {
+    in->mouse.ungrab = 1;
+  }
+}
+
+NK_API void
 nk_input_scroll(struct nk_context *ctx, struct nk_vec2 val)
 {
   NK_ASSERT(ctx);
@@ -12272,6 +12306,14 @@ nk_nav_window_menu(struct nk_context *ctx, struct nk_window *win)
   if ((f & NK_WINDOW_MINIMIZABLE) && nk_button_label(ctx, "Minimize")) {
     win->flags |= NK_WINDOW_MINIMIZED;
     done        = nk_true;
+
+    if (nav->return_focus) {
+      nk_nav_remember(nav, win->name, nav->return_focus);
+    }
+
+    nav->return_focus = 0;
+    nav->focus        = 0;
+    nav->focus_window = win->name;
   }
 
   if (!max && (f & NK_WINDOW_MOVABLE) && nk_button_label(ctx, "Move")) {
@@ -12779,6 +12821,19 @@ nk_nav_update(struct nk_context *ctx)
 
   nk_nav_activation_begin_frame(ctx);
 
+  if (nav->window_menu) {
+    struct nk_window *w = nk_nav_find_window(ctx, nav->window_menu);
+
+    if (!w || (w->flags & (NK_WINDOW_HIDDEN | NK_WINDOW_CLOSED | NK_WINDOW_MINIMIZED))) {
+      nav->window_menu = 0;
+
+      if (nav->return_focus) {
+        nav->focus        = nav->return_focus;
+        nav->return_focus = 0;
+      }
+    }
+  }
+
   nav->adjust       = 0;
   nav->adjust_y     = 0;
   nav->adjust_delta = nk_vec2(0, 0);
@@ -12845,6 +12900,19 @@ nk_nav_update(struct nk_context *ctx)
     return;
   }
 
+  if (ctx->pointer.pressed && !nav->osk.open) {
+    int hit = nk_nav_index(stops, count, ctx->pointer.pressed);
+
+    if (hit >= 0 && !(stops[hit].flags & NK_NAV_STOP_HIDDEN) && !stops[hit].popup) {
+      nav->focus        = stops[hit].id;
+      nav->focus_bounds = stops[hit].bounds;
+      nav->focus_scope  = stops[hit].scope;
+      nav->focus_flags  = stops[hit].flags;
+      nav->focus_window = stops[hit].window;
+      nav->return_focus = 0;
+    }
+  }
+
   if (nav->active &&
       (ctx->pointer.delta.x != 0.0f ||
       ctx->pointer.delta.y != 0.0f ||
@@ -12852,6 +12920,20 @@ nk_nav_update(struct nk_context *ctx)
       ctx->pointer.physical_released ||
       in->mouse.buttons[NK_BUTTON_RIGHT].clicked)) {
     nk_nav_activation_cancel(ctx);
+
+    if (nav->activate && !ctx->pointer.physical_pressed && !ctx->pointer.physical_down) {
+      nk_nav_button(ctx, &nav->activate, nk_false, NK_BUTTON_LEFT);
+    }
+
+    if (nav->menu && !in->mouse.buttons[NK_BUTTON_RIGHT].clicked) {
+      nk_nav_button(ctx, &nav->menu, nk_false, NK_BUTTON_RIGHT);
+    }
+
+    in->mouse.pos     = ctx->pointer.position;
+    in->mouse.prev    = ctx->pointer.position;
+    in->mouse.delta.x = 0;
+    in->mouse.delta.y = 0;
+
     nav->active      = nk_false;
     nav->activate    = nk_false;
     nav->menu        = nk_false;
@@ -12913,7 +12995,14 @@ nk_nav_update(struct nk_context *ctx)
     }
   }
 
+  if (!editing && !key && nav->edit_key) {
+    key = nav->edit_key;
+  }
+
+  nav->edit_key = 0;
+
   if (editing && !nav->osk.open) {
+    nav->edit_key   = key;
     key             = 0;
     cycle           = 0;
     scroll          = 0;
@@ -13019,23 +13108,10 @@ nk_nav_update(struct nk_context *ctx)
     }
   }
 
-  if (started) {
-    int under = -1;
-
-    for (i = 0; i < count; ++i) {
-      if ((!scope || stops[i].window == scope) && nk_nav_default_rank(&stops[i]) <= 1 &&
-          NK_INBOX(in->mouse.pos.x, in->mouse.pos.y, stops[i].bounds.x, stops[i].bounds.y, stops[i].bounds.w, stops[i].bounds.h)) {
-        under = i;
-      }
-    }
-
-    if (under >= 0) {
-      focus = under;
-    } else if (!popup && ctx->active && nk_nav_first(stops, count, ctx->active->name) >= 0 &&
-               (focus < 0 || stops[focus].window != ctx->active->name)) {
-      focus = nk_nav_restore(nav, stops, count, ctx->active->name);
-      key   = 0;
-    }
+  if (started && !popup && ctx->active && nk_nav_first(stops, count, ctx->active->name) >= 0 &&
+      (focus < 0 || stops[focus].window != ctx->active->name)) {
+    focus = nk_nav_restore(nav, stops, count, ctx->active->name);
+    key   = 0;
   }
 
   /* from nk_window_set_focus, once the window has stops */
@@ -13100,6 +13176,16 @@ nk_nav_update(struct nk_context *ctx)
 
   if (!scope) {
     scope = focus >= 0 ? stops[focus].window : ctx->active ? ctx->active->name : count ? stops[0].window : 0;
+  }
+
+  if (focus < 0 && !popup && !nav->osk.open && nk_nav_pressed(in, NK_KEY_NAV_ACTIVATE)) {
+    struct nk_window *w = nk_nav_find_window(ctx, scope);
+
+    if (w && (w->flags & NK_WINDOW_MINIMIZED) && nk_nav_first(stops, count, w->name) < 0) {
+      w->flags &= (nk_flags)~NK_WINDOW_MINIMIZED;
+      key   = 0;
+      click = nk_false;
+    }
   }
 
   if (focus < 0 && !popup && nk_nav_first(stops, count, scope) < 0) {
@@ -13360,6 +13446,12 @@ nk_nav_update(struct nk_context *ctx)
   }
 
   if (focus < 0) {
+    struct nk_window *w = popup ? 0 : nk_nav_find_window(ctx, scope);
+    if (w && (w->flags & NK_WINDOW_MINIMIZED) && nk_nav_index(stops, count, nav->focus) < 0) {
+      nav->focus        = 0;
+      nav->focus_window = w->name;
+    }
+
     return;
   }
 
@@ -31170,7 +31262,12 @@ nk_do_edit(nk_flags                   *state,
           blink          = ctx->edit_blink - (float)(int)(ctx->edit_blink / 1.2f) * 1.2f;
           ctx->animating = nk_true;
 
-          if (edit->select_start == edit->select_end && blink <= 0.8f) {
+          struct nk_window *root = ctx->current;
+          while (root && root->parent) {
+            root = root->parent;
+          }
+
+          if (edit->select_start == edit->select_end && blink <= 0.8f && (!root || !ctx->active || root == ctx->active)) {
             struct nk_rect cursor;
 
             cursor.w = NK_MAX(style->cursor_size, 1.0f);

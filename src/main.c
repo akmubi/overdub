@@ -450,7 +450,7 @@ on_input_event(input_event_t *ev)
 
   ui_manager_note_input_device(&globals.ui_manager, ev);
 
-  if (!ui_manager_keybind_capture_is_open(&globals.ui_manager)) {
+  if (!ui_manager_keybind_capture_is_capturing(&globals.ui_manager)) {
     actions_event_result_t result = actions_on_input_event(&globals.actions, ev);
 
     if (result == ACTIONS_EVENT_HOLD) {
