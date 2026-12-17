@@ -7158,6 +7158,7 @@ enum nk_nav_stop_flags {
   NK_NAV_STOP_CONTINUOUS      = NK_FLAG(10),
   NK_NAV_STOP_HORIZONTAL_ONLY = NK_FLAG(11),
   NK_NAV_STOP_VERTICAL_ONLY   = NK_FLAG(12),
+  NK_NAV_STOP_NUMBER          = NK_FLAG(13),
 };
 
 enum nk_activation_policy {
@@ -7264,6 +7265,8 @@ struct nk_osk_state {
   int                       shift; /**!< 0 off, 1 next letter, 2 locked */
   float                     shift_hold;
   nk_bool                   shift_held;
+  nk_bool                   property;
+  nk_bool                   commit;
   int                       repeat_key; /**!< the held pad shortcut */
   float                     repeat_time;
   const struct nk_osk_page *pages; /**!< NULL: built-in */
@@ -7338,6 +7341,8 @@ struct nk_nav {
   nk_bool                  text_request;
   struct nk_rect           text_bounds;
   nk_hash                  text_window, text_edit;
+  nk_bool                  text_property;
+  double                   adjust_fast;
   nk_bool                  hold;
   struct nk_osk_state      osk;
   int                      repeat_key;
@@ -8756,7 +8761,8 @@ nk_do_property(nk_flags                       *ws,
                struct nk_input                *in,
                const struct nk_user_font      *font,
                struct nk_text_edit            *text_edit,
-               enum nk_button_behavior         behavior);
+               enum nk_button_behavior         behavior,
+               nk_hash                         id);
 NK_LIB void
 nk_property(struct nk_context            *ctx,
             const char                   *name,

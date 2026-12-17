@@ -11303,6 +11303,7 @@ nk_input_is_key_down(const struct nk_input *i, enum nk_keys key)
 #define NK_NAV_REPEAT_DELAY 0.35f
 #define NK_NAV_REPEAT_RATE  0.1f
 #define NK_NAV_FAST_DELAY   1.0f   /* held this long, values change ten steps at a time */
+#define NK_NAV_FAST_DECADE  0.75f  /* then every this long, ten times more (numbers only) */
 #define NK_NAV_SCROLL_SPEED 900.0f /* pixels a second */
 
 #ifndef NK_NAV_WINDOW_MOVE_SPEED
@@ -11328,6 +11329,25 @@ nk_input_is_key_down(const struct nk_input *i, enum nk_keys key)
 #ifndef NK_NAV_ADJUST_ACCEL_TIME
 #  define NK_NAV_ADJUST_ACCEL_TIME 0.8f
 #endif
+
+NK_INTERN double
+nk_hold_factor(float held)
+{
+  double factor = 1.0;
+
+  if (held < NK_NAV_FAST_DELAY) {
+    return factor;
+  }
+
+  factor = 10.0;
+  held  -= NK_NAV_FAST_DELAY;
+
+  while (held >= NK_NAV_FAST_DECADE && factor < 1e9) {
+    factor *= 10.0;
+    held   -= NK_NAV_FAST_DECADE;
+  }
+  return factor;
+}
 
 NK_API void
 nk_nav_default_focus(struct nk_context *ctx)
@@ -12834,14 +12854,16 @@ nk_nav_update(struct nk_context *ctx)
     }
   }
 
-  nav->adjust       = 0;
-  nav->adjust_y     = 0;
-  nav->adjust_delta = nk_vec2(0, 0);
-  nav->leave        = nk_false;
-  nav->editing_last = editing;
-  nav->editing      = nk_false;
-  nav->text_request = nk_false;
-  ctx->edit_blink  += ctx->delta_time_seconds;
+  nav->adjust        = 0;
+  nav->adjust_y      = 0;
+  nav->adjust_fast   = 0;
+  nav->adjust_delta  = nk_vec2(0, 0);
+  nav->leave         = nk_false;
+  nav->text_property = nk_false;
+  nav->editing_last  = editing;
+  nav->editing       = nk_false;
+  nav->text_request  = nk_false;
+  ctx->edit_blink   += ctx->delta_time_seconds;
 
   if (nav->osk.open) {
     /* the on-screen keyboard takes the navigation keys */
@@ -13412,6 +13434,8 @@ nk_nav_update(struct nk_context *ctx)
             nav->adjust = dx ? dx : dy;
           }
 
+          nav->adjust_fast = (nav->adjust < 0 ? -1.0 : 1.0) * (nav->repeat_key ? nk_hold_factor(nav->repeat_time) : 1.0);
+
           key = 0;
         }
       }
@@ -13632,9 +13656,18 @@ nk_osk_open(struct nk_context *ctx)
   nav = &ctx->nav;
 
   if (nav->text_request) {
+    if (nav->osk.open && nav->osk.window == nav->text_window && nav->osk.edit == nav->text_edit && nav->osk.property == nav->text_property) {
+      return nk_true; /* already open for this field */
+    }
   } else if (nav->editing_last && ctx->edit_revert.window) {
-    nav->text_window = ctx->edit_revert.window;
-    nav->text_edit   = ctx->edit_revert.edit;
+    nav->text_window   = ctx->edit_revert.window;
+    nav->text_edit     = ctx->edit_revert.edit;
+    nav->text_property = nk_false;
+  } else if (nav->enabled && nav->focus && (nav->focus_flags & NK_NAV_STOP_NUMBER)) {
+    /* the property opens it when it is drawn */
+    nav->active          = nk_true;
+    nav->osk_on_activate = nk_true;
+    return nk_true;
   } else if (nav->enabled && nav->focus && (nav->focus_flags & NK_NAV_STOP_TEXT)) {
     nav->active          = nk_true;
     nav->click_focus     = nk_true;
@@ -13668,6 +13701,8 @@ nk_osk_open(struct nk_context *ctx)
   osk->frames         = 0;
   osk->window         = nav->text_window;
   osk->edit           = nav->text_edit;
+  osk->property       = nav->text_property;
+  osk->commit         = nk_false;
   osk->return_focus   = nav->focus;
   osk->page           = 0;
   osk->shift          = 0;
@@ -13693,14 +13728,15 @@ nk_osk_close(struct nk_context *ctx)
     return;
   }
 
-  nav       = &ctx->nav;
-  osk       = &nav->osk;
-  osk->open = nk_false;
+  nav         = &ctx->nav;
+  osk         = &nav->osk;
+  osk->open   = nk_false;
+  osk->commit = osk->property;
 
   win = nk_nav_find_window(ctx, osk->window);
 
   if (win) {
-    if (win->edit.active && win->edit.name == osk->edit) {
+    if (!osk->property && win->edit.active && win->edit.name == osk->edit) {
       win->edit.active = nk_false;
     }
 
@@ -32026,7 +32062,7 @@ nk_property_save(struct nk_property_variant *variant, char *buffer, int len)
 #define NK_BUTTON_REPEAT_DELAY 0.3f
 #define NK_BUTTON_REPEAT_RATE  0.05f
 
-NK_LIB nk_bool
+NK_LIB double
 nk_property_button(nk_flags                     *ws,
                    struct nk_command_buffer     *out,
                    struct nk_rect                bounds,
@@ -32040,14 +32076,14 @@ nk_property_button(nk_flags                     *ws,
   float              after;
 
   if (!nk_do_button_symbol(ws, out, bounds, symbol, NK_BUTTON_REPEATER, style, in, font)) {
-    return nk_false;
+    return 0;
   }
 
   ctx->animating = nk_true;
 
   if (nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT)) {
     ctx->button_repeat_time = 0;
-    return nk_true;
+    return 1;
   }
 
   before                  = ctx->button_repeat_time;
@@ -32055,10 +32091,76 @@ nk_property_button(nk_flags                     *ws,
   ctx->button_repeat_time = after;
 
   if (after < NK_BUTTON_REPEAT_DELAY) {
-    return nk_false;
+    return 0;
   }
-  return before < NK_BUTTON_REPEAT_DELAY ||
-         (int)((after - NK_BUTTON_REPEAT_DELAY) / NK_BUTTON_REPEAT_RATE) != (int)((before - NK_BUTTON_REPEAT_DELAY) / NK_BUTTON_REPEAT_RATE);
+
+  if (before < NK_BUTTON_REPEAT_DELAY || (int)((after - NK_BUTTON_REPEAT_DELAY) / NK_BUTTON_REPEAT_RATE) != (int)((before - NK_BUTTON_REPEAT_DELAY) / NK_BUTTON_REPEAT_RATE)) {
+    return nk_hold_factor(after);
+  }
+  return 0;
+}
+
+NK_INTERN long long
+nk_floor_div(long long a, long long b)
+{
+  return a >= 0 ? a / b : -((-a + b - 1) / b);
+}
+
+NK_INTERN void
+nk_property_nudge(struct nk_property_variant *variant, double steps)
+{
+  double sign = steps < 0 ? -1.0 : 1.0;
+  double count = NK_ABS(steps);
+
+  switch (variant->kind) {
+    default:
+      break;
+
+    case NK_PROPERTY_INT: {
+      long long lo   = variant->min_value.i;
+      long long hi   = variant->max_value.i;
+      long long step = NK_ABS((long long)variant->step.i);
+      long long x    = variant->value.i;
+      long long cap  = NK_MAX(step, (hi - lo) / 10);
+
+      if (!step) {
+        break;
+      }
+
+      if (count * (double)step > (double)cap) {
+        x += (long long)sign * cap;
+      } else {
+        long long d = (long long)count * step;
+
+        if (d > step) {
+          x = sign > 0 ? (nk_floor_div(x, d) + 1) * d : -(nk_floor_div(-x, d) + 1) * d;
+        } else {
+          x += (long long)sign * d;
+        }
+      }
+
+      variant->value.i = (int)NK_CLAMP(lo, x, hi);
+      break;
+    }
+
+    case NK_PROPERTY_FLOAT: {
+      double step = NK_ABS((double)variant->step.f);
+      double cap  = NK_MAX(step, ((double)variant->max_value.f - (double)variant->min_value.f) / 10.0);
+      double x    = (double)variant->value.f + sign * NK_MIN(count * step, cap);
+
+      variant->value.f = (float)NK_CLAMP((double)variant->min_value.f, x, (double)variant->max_value.f);
+      break;
+    }
+
+    case NK_PROPERTY_DOUBLE: {
+      double step = NK_ABS(variant->step.d);
+      double cap  = NK_MAX(step, (variant->max_value.d - variant->min_value.d) / 10.0);
+      double x    = variant->value.d + sign * NK_MIN(count * step, cap);
+
+      variant->value.d = NK_CLAMP(variant->min_value.d, x, variant->max_value.d);
+      break;
+    }
+  }
 }
 
 NK_LIB void
@@ -32079,9 +32181,15 @@ nk_do_property(nk_flags                       *ws,
                struct nk_input                *in,
                const struct nk_user_font      *font,
                struct nk_text_edit            *text_edit,
-               enum nk_button_behavior         behavior)
+               enum nk_button_behavior         behavior,
+               nk_hash                         id)
 {
   const nk_plugin_filter filters[] = {nk_filter_decimal, nk_filter_float};
+  struct nk_context     *ctx       = out->context;
+  struct nk_osk_state   *osk       = &ctx->nav.osk;
+  nk_hash                window    = ctx->current ? ctx->current->name : 0;
+  nk_bool                osk_hold  = nk_false, osk_start = nk_false, osk_commit = nk_false;
+  double                 steps;
   nk_bool                active, old;
   nk_bool                nav_focus = nk_false, nav_typed = nk_false;
   int                    num_len   = 0, name_len = 0;
@@ -32166,26 +32274,23 @@ nk_do_property(nk_flags                       *ws,
   empty.y = property.y;
   empty.h = property.h;
 
-  nav_focus = nk_nav_stop(out->context, property, NK_NAV_STOP_ADJUST | (*state != NK_PROPERTY_DEFAULT ? NK_NAV_STOP_ACTIVE : 0));
+  nav_focus = nk_nav_stop(out->context, property, NK_NAV_STOP_ADJUST | NK_NAV_STOP_NUMBER | (*state != NK_PROPERTY_DEFAULT ? NK_NAV_STOP_ACTIVE : 0));
 
-  if (nav_focus && out->context->nav.adjust) {
-    int a = out->context->nav.adjust;
+  if (nav_focus && out->context->nav.adjust_fast != 0) {
+    nk_property_nudge(variant, out->context->nav.adjust_fast);
+  }
 
-    switch (variant->kind) {
-      default:
-        break;
-
-      case NK_PROPERTY_INT:
-        variant->value.i = NK_CLAMP(variant->min_value.i, variant->value.i + a * variant->step.i, variant->max_value.i);
-        break;
-
-      case NK_PROPERTY_FLOAT:
-        variant->value.f = NK_CLAMP(variant->min_value.f, variant->value.f + (float)a * variant->step.f, variant->max_value.f);
-        break;
-
-      case NK_PROPERTY_DOUBLE:
-        variant->value.d = NK_CLAMP(variant->min_value.d, variant->value.d + (double)a * variant->step.d, variant->max_value.d);
-        break;
+  if (id && window) {
+    if (osk->open && osk->property && osk->window == window && osk->edit == id) {
+      osk_hold = nk_true;
+      in       = &ctx->input;
+    } else if (!osk->open && osk->commit && osk->property && osk->window == window && osk->edit == id) {
+      osk->commit = nk_false;
+      osk_commit  = *state == NK_PROPERTY_EDIT;
+    } else if (nav_focus && ctx->nav.osk_on_activate && !osk->open && in) {
+      ctx->nav.osk_on_activate = nk_false;
+      ctx->nav.captured        = nk_false;
+      osk_start                = nk_true;
     }
   }
 
@@ -32193,7 +32298,7 @@ nk_do_property(nk_flags                       *ws,
     out->context->nav.suppress = nk_true;
   }
 
-  if (*state == NK_PROPERTY_EDIT && out->context && out->context->nav.cancel) {
+  if (*state == NK_PROPERTY_EDIT && out->context && out->context->nav.cancel && !osk_hold) {
     *state                   = NK_PROPERTY_DEFAULT;
     out->context->nav.cancel = nk_false;
   }
@@ -32201,7 +32306,7 @@ nk_do_property(nk_flags                       *ws,
   /* update property */
   old = (*state == NK_PROPERTY_EDIT);
 
-  if (nav_focus && out->context->nav.captured && *state == NK_PROPERTY_DEFAULT && in && in->keyboard.text_len) {
+  if ((osk_start || (nav_focus && out->context->nav.captured && in && in->keyboard.text_len)) && *state == NK_PROPERTY_DEFAULT) {
     *state                     = NK_PROPERTY_EDIT;
     out->context->nav.captured = nk_false;
     nav_typed                  = nk_true;
@@ -32221,43 +32326,16 @@ nk_do_property(nk_flags                       *ws,
   }
 
   /* execute right button  */
-  if (nk_property_button(ws, out, left, style->sym_left, &style->dec_button, in, font)) {
-    switch (variant->kind) {
-      default:
-        break;
-
-      case NK_PROPERTY_INT:
-        variant->value.i = NK_CLAMP(variant->min_value.i, variant->value.i - variant->step.i, variant->max_value.i);
-        break;
-
-      case NK_PROPERTY_FLOAT:
-        variant->value.f = NK_CLAMP(variant->min_value.f, variant->value.f - variant->step.f, variant->max_value.f);
-        break;
-
-      case NK_PROPERTY_DOUBLE:
-        variant->value.d = NK_CLAMP(variant->min_value.d, variant->value.d - variant->step.d, variant->max_value.d);
-        break;
-    }
+  steps = nk_property_button(ws, out, left, style->sym_left, &style->dec_button, in, font);
+  if (steps > 0) {
+    nk_property_nudge(variant, -steps);
   }
 
+
   /* execute left button  */
-  if (nk_property_button(ws, out, right, style->sym_right, &style->inc_button, in, font)) {
-    switch (variant->kind) {
-      default:
-        break;
-
-      case NK_PROPERTY_INT:
-        variant->value.i = NK_CLAMP(variant->min_value.i, variant->value.i + variant->step.i, variant->max_value.i);
-        break;
-
-      case NK_PROPERTY_FLOAT:
-        variant->value.f = NK_CLAMP(variant->min_value.f, variant->value.f + variant->step.f, variant->max_value.f);
-        break;
-
-      case NK_PROPERTY_DOUBLE:
-        variant->value.d = NK_CLAMP(variant->min_value.d, variant->value.d + variant->step.d, variant->max_value.d);
-        break;
-    }
+  steps = nk_property_button(ws, out, right, style->sym_right, &style->inc_button, in, font);
+  if (steps > 0) {
+    nk_property_nudge(variant, steps);
   }
 
   if (!old && (*state == NK_PROPERTY_EDIT)) {
@@ -32290,14 +32368,17 @@ nk_do_property(nk_flags                       *ws,
   text_edit->string.buffer.memory.ptr  = dst;
   text_edit->string.buffer.size        = NK_MAX_NUMBER_BUFFER;
   text_edit->mode                      = NK_TEXT_EDIT_MODE_INSERT;
+
+  ctx->nav.hold = osk_hold;
   nk_do_edit(ws, out, edit, NK_EDIT_ALWAYS_INSERT_MODE | NK_EDIT_SELECTABLE | NK_EDIT_CLIPBOARD | NK_EDIT_AUTO_SELECT, filters[filter], text_edit, &style->edit, (*state == NK_PROPERTY_EDIT) ? in : 0, font);
+  ctx->nav.hold = nk_false;
 
   *length       = text_edit->string.len;
   *cursor       = text_edit->cursor;
   *select_begin = text_edit->select_start;
   *select_end   = text_edit->select_end;
 
-  if (text_edit->active && (nk_input_is_key_pressed(in, NK_KEY_ENTER) || nk_input_is_key_pressed(in, NK_KEY_FOCUS_NEXT) ||
+  if (text_edit->active && (osk_commit || nk_input_is_key_pressed(in, NK_KEY_ENTER) || nk_input_is_key_pressed(in, NK_KEY_FOCUS_NEXT) ||
                             nk_input_is_key_pressed(in, NK_KEY_FOCUS_PREV))) {
     text_edit->active = nk_false;
   }
@@ -32306,6 +32387,25 @@ nk_do_property(nk_flags                       *ws,
     /* property is now not active so convert edit text to value*/
     *state = NK_PROPERTY_DEFAULT;
     nk_property_save(variant, buffer, *len);
+  }
+
+  if (osk_hold) {
+    osk->seen     = *state == NK_PROPERTY_EDIT;
+    osk->field    = property;
+    osk->closing |= *state != NK_PROPERTY_EDIT; /* Enter */
+
+    if (*state == NK_PROPERTY_EDIT) {
+      nk_osk_preview(osk, text_edit, property.w);
+    }
+  }
+
+  if (osk_start && *state == NK_PROPERTY_EDIT) {
+    ctx->nav.text_request  = nk_true;
+    ctx->nav.text_bounds   = property;
+    ctx->nav.text_window   = window;
+    ctx->nav.text_edit     = id;
+    ctx->nav.text_property = nk_true;
+    nk_osk_open(ctx);
   }
 
   if (out->context) {
@@ -32490,7 +32590,8 @@ nk_property(struct nk_context *ctx, const char *name, struct nk_property_variant
                  in,
                  style->font,
                  &ctx->text_edit,
-                 ctx->button_behavior);
+                 ctx->button_behavior,
+                 hash);
 
   if (in && *state != NK_PROPERTY_DEFAULT && !hot) {
     /* another property was active */
