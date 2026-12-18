@@ -229,7 +229,11 @@ city_hash16(uint64_t u, uint64_t v, uint64_t mul)
 static uint64_t
 city_bswap(uint64_t v)
 {
-  return _byteswap_uint64(v);
+  uint64_t r = 0;
+  for (int i = 0; i < 8; ++i) {
+    r = (r << 8) | ((v >> (8 * i)) & 0xFF);
+  }
+  return r;
 }
 
 static uint64_t

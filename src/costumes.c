@@ -41,6 +41,7 @@ typedef struct costume_kind_s {
 #define COSTUME_808_TABLES    {COSTUME_TABLE("808",    ""), COSTUME_TABLE     ("808_Cat",        "cat"),      COSTUME_TABLE     ("808_Human",   "human")                                                  }
 #define COSTUME_CNM_TABLES    {COSTUME_TABLE("CNM",    ""), COSTUME_TABLE     ("CNM_Broken1",    "broken1"),  COSTUME_TABLE     ("CNM_Broken2", "broken2")                                                }
 #define COSTUME_KOR_TABLES    {COSTUME_TABLE("KOR",    ""), COSTUME_BODY_TABLE("KOR_Bend",       "bend")                                                                                         }
+#define COSTUME_NO_TABLES     {COSTUME_TABLE("", "")}
 
 static const costume_kind_t g_costume_kinds[] = {
   {STR_CLIT("CHA"), STR_CLIT("outfit"),    STR_CLIT("Inventory.Costume.CHA.0_Setup.01"),     COSTUME_CHA_TABLES        },
@@ -60,12 +61,12 @@ static const costume_kind_t g_costume_kinds[] = {
   {STR_CLIT("PEP"), STR_CLIT("outfit"),    STR_CLIT("Inventory.Costume.PEP.0_Setup.00"),     {COSTUME_TABLE("PEP", "")}},
 
   /* a set has no model of its own; buying it gives its parts. Korsica has the only partner sets in the game */
-  {STR_CLIT("CHA"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.CHA.0_Setup.X1")                               },
-  {STR_CLIT("808"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101")                             },
-  {STR_CLIT("CNM"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101")                             },
-  {STR_CLIT("KOR"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101")                             },
-  {STR_CLIT("MAC"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101")                             },
-  {STR_CLIT("PEP"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101")                             },
+  {STR_CLIT("CHA"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.CHA.0_Setup.X1"),     COSTUME_NO_TABLES         },
+  {STR_CLIT("808"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101"),   COSTUME_NO_TABLES         },
+  {STR_CLIT("CNM"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101"),   COSTUME_NO_TABLES         },
+  {STR_CLIT("KOR"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101"),   COSTUME_NO_TABLES         },
+  {STR_CLIT("MAC"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101"),   COSTUME_NO_TABLES         },
+  {STR_CLIT("PEP"), STR_CLIT("set"),       STR_CLIT("Inventory.Costume.KOR.0_Setup.X101"),   COSTUME_NO_TABLES         },
 };
 
 /* EHbkCostumePart, which numbers the slots differently from the tags */
