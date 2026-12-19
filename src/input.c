@@ -174,6 +174,16 @@ static input_key_map_entry_t g_key_map[INPUT_KEY_MAX] = {
   [INPUT_KEY_GAMEPAD_DPAD_LEFT]     = {.str = STR_CLIT("Gamepad_DPad_Left")        },
   [INPUT_KEY_GAMEPAD_DPAD_RIGHT]    = {.str = STR_CLIT("Gamepad_DPad_Right")       },
 
+  /* gamepad: stick directions */
+  [INPUT_KEY_GAMEPAD_LEFT_STICK_UP]     = {.str = STR_CLIT("Gamepad_LeftStick_Up")    },
+  [INPUT_KEY_GAMEPAD_LEFT_STICK_DOWN]   = {.str = STR_CLIT("Gamepad_LeftStick_Down")  },
+  [INPUT_KEY_GAMEPAD_LEFT_STICK_LEFT]   = {.str = STR_CLIT("Gamepad_LeftStick_Left")  },
+  [INPUT_KEY_GAMEPAD_LEFT_STICK_RIGHT]  = {.str = STR_CLIT("Gamepad_LeftStick_Right") },
+  [INPUT_KEY_GAMEPAD_RIGHT_STICK_UP]    = {.str = STR_CLIT("Gamepad_RightStick_Up")   },
+  [INPUT_KEY_GAMEPAD_RIGHT_STICK_DOWN]  = {.str = STR_CLIT("Gamepad_RightStick_Down") },
+  [INPUT_KEY_GAMEPAD_RIGHT_STICK_LEFT]  = {.str = STR_CLIT("Gamepad_RightStick_Left") },
+  [INPUT_KEY_GAMEPAD_RIGHT_STICK_RIGHT] = {.str = STR_CLIT("Gamepad_RightStick_Right")},
+
   /* gamepad: axes */
   [INPUT_KEY_GAMEPAD_LEFT_X]  = {.str = STR_CLIT("Gamepad_LeftX")           },
   [INPUT_KEY_GAMEPAD_LEFT_Y]  = {.str = STR_CLIT("Gamepad_LeftY")           },
@@ -269,6 +279,14 @@ input_key_is_bindable(input_key_kind_t key)
     case INPUT_KEY_GAMEPAD_RIGHT_Y:
     case INPUT_KEY_GAMEPAD_LT_AXIS:
     case INPUT_KEY_GAMEPAD_RT_AXIS:
+    case INPUT_KEY_GAMEPAD_LEFT_STICK_UP:
+    case INPUT_KEY_GAMEPAD_LEFT_STICK_DOWN:
+    case INPUT_KEY_GAMEPAD_LEFT_STICK_LEFT:
+    case INPUT_KEY_GAMEPAD_LEFT_STICK_RIGHT:
+    case INPUT_KEY_GAMEPAD_RIGHT_STICK_UP:
+    case INPUT_KEY_GAMEPAD_RIGHT_STICK_DOWN:
+    case INPUT_KEY_GAMEPAD_RIGHT_STICK_LEFT:
+    case INPUT_KEY_GAMEPAD_RIGHT_STICK_RIGHT:
       return false;
 
     default:
@@ -483,6 +501,14 @@ input_event_is_gamepad(input_event_t *ev)
     case INPUT_KEY_GAMEPAD_DPAD_DOWN:
     case INPUT_KEY_GAMEPAD_DPAD_LEFT:
     case INPUT_KEY_GAMEPAD_DPAD_RIGHT:
+    case INPUT_KEY_GAMEPAD_LEFT_STICK_UP:
+    case INPUT_KEY_GAMEPAD_LEFT_STICK_DOWN:
+    case INPUT_KEY_GAMEPAD_LEFT_STICK_LEFT:
+    case INPUT_KEY_GAMEPAD_LEFT_STICK_RIGHT:
+    case INPUT_KEY_GAMEPAD_RIGHT_STICK_UP:
+    case INPUT_KEY_GAMEPAD_RIGHT_STICK_DOWN:
+    case INPUT_KEY_GAMEPAD_RIGHT_STICK_LEFT:
+    case INPUT_KEY_GAMEPAD_RIGHT_STICK_RIGHT:
     case INPUT_KEY_GAMEPAD_LEFT_X:
     case INPUT_KEY_GAMEPAD_LEFT_Y:
     case INPUT_KEY_GAMEPAD_RIGHT_X:

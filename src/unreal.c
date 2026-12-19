@@ -181,24 +181,58 @@ unreal_fname_is_none(fname_t name)
   return name.cmp_idx == 0 && name.num == 0;
 }
 
+#define FNAME_BLOCK_BYTES ((1u << FNAME_BLOCK_OFFSET_BITS) * 2u)
+
+static uint32_t
+unreal_fname_entry_size_bytes(fname_entry_t *entry)
+{
+  if (!entry) {
+    return 0;
+  }
+
+  uint32_t len  = unreal_fname_entry_header_len(entry->header);
+  uint32_t size = sizeof(fname_entry_header_t);
+
+  if (unreal_fname_entry_header_is_wide(entry->header)) {
+    size += len * sizeof(uint16_t);
+  } else {
+    size += len;
+  }
+
+  return (uint32_t)ALIGN_UP(size, 2);
+}
+
 fname_entry_t *
 unreal_fname_entry_get(uint32_t cmp_idx)
 {
   MASSERT(globals.name_pool != NULL, "name pool is missing");
 
-  uint32_t block  = cmp_idx >> FNAME_BLOCK_OFFSET_BITS;              // high bits
-  uint32_t offset = cmp_idx & ((1u << FNAME_BLOCK_OFFSET_BITS) - 1); // low 16 bits
+  fname_entry_allocator_t *alloc  = &globals.name_pool->entries;
+  uint32_t                 block  = cmp_idx >> FNAME_BLOCK_OFFSET_BITS;              // high bits
+  uint32_t                 offset = cmp_idx & ((1u << FNAME_BLOCK_OFFSET_BITS) - 1); // low 16 bits
 
-  if (block >= FNAME_MAX_BLOCKS) {
+  if (block >= FNAME_MAX_BLOCKS || block > alloc->current_block) {
     return NULL;
   }
 
-  uint8_t *base = (uint8_t *)globals.name_pool->entries.blocks[block];
+  uint8_t *base = alloc->blocks[block];
   if (!base) {
     return NULL;
   }
 
-  return (fname_entry_t *)(base + offset * 2);
+  uint32_t block_limit = block == alloc->current_block ? alloc->current_byte_cursor : FNAME_BLOCK_BYTES;
+  uint32_t byte_offset = offset * 2;
+  if (byte_offset + sizeof(fname_entry_header_t) > block_limit) {
+    return NULL;
+  }
+
+  // A made-up index can land in the middle of a name, so the header it reads may claim a length past the block.
+  fname_entry_t *entry = (fname_entry_t *)(base + byte_offset);
+  if (byte_offset + unreal_fname_entry_size_bytes(entry) > block_limit) {
+    return NULL;
+  }
+
+  return entry;
 }
 
 uint64_t
@@ -281,27 +315,6 @@ unreal_fname_from_str(str_t s, efind_name_t find_type)
   }
   temp_end(tmp);
   return fname;
-}
-
-#define FNAME_BLOCK_BYTES ((1u << FNAME_BLOCK_OFFSET_BITS) * 2u)
-
-static uint32_t
-unreal_fname_entry_size_bytes(fname_entry_t *entry)
-{
-  if (!entry) {
-    return 0;
-  }
-
-  uint32_t len  = unreal_fname_entry_header_len(entry->header);
-  uint32_t size = sizeof(fname_entry_header_t);
-
-  if (unreal_fname_entry_header_is_wide(entry->header)) {
-    size += len * sizeof(uint16_t);
-  } else {
-    size += len;
-  }
-
-  return (uint32_t)ALIGN_UP(size, 2);
 }
 
 void

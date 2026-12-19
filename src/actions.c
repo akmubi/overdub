@@ -334,7 +334,10 @@ actions_on_input_event(actions_t *registry, input_event_t *ev)
     return ACTIONS_EVENT_PASS;
   }
 
-  if (!input_key_is_gamepad(ev->key)) {
+  /* a stick pushed while a stick is clicked must not break the combo */
+  bool stick_direction = ev->key >= INPUT_KEY_GAMEPAD_LEFT_STICK_UP && ev->key <= INPUT_KEY_GAMEPAD_RIGHT_STICK_RIGHT;
+
+  if (!input_key_is_gamepad(ev->key) || stick_direction) {
     return ACTIONS_EVENT_PASS;
   }
 

@@ -5466,8 +5466,7 @@ lua_unreal_fname_lua(lua_State *state)
   } else if (lua_isinteger(state, 1)) {
     uint32_t       comparison_idx = lua_unreal_check_u32(state, 1, "comparison index must fit in an unsigned 32-bit integer");
     fname_entry_t *entry          = globals.name_pool ? unreal_fname_entry_get(comparison_idx) : NULL;
-    uint16_t       header_len     = unreal_fname_entry_header_len(entry->header);
-    if (entry && header_len > 0 && header_len <= FNAME_ENTRY_NAME_SIZE) {
+    if (entry && unreal_fname_entry_header_len(entry->header) > 0) {
       value.cmp_idx = comparison_idx;
     }
   } else {

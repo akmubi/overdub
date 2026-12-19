@@ -16,7 +16,8 @@
 
 #define CFG_DISABLE_TUTORIALS     "disable-tutorials"
 #define CFG_RESTORE_JUKEBOX       "restore-jukebox-state"
-#define CFG_SKIP_DIALOG           "always-skip-dialog"
+#define CFG_SKIP_TUTORIALS        "skip-tutorials"
+#define CFG_DISABLE_AUTOSAVES     "disable-autosaves"
 #define CFG_HIDEOUT_PHOTO_MODE    "hideout-photo-mode"
 #define CFG_FREE_CAMERA_KEYBIND   "free-camera-keybind"
 #define CFG_ENABLE_INFINITE_JUMPS "enable-infinite-jumps"
@@ -166,8 +167,9 @@ typedef struct cheats_cfg_s cheats_cfg_t;
 struct cheats_cfg_s {
   mod_cfg_handle_t disable_tutorials_h;
   mod_cfg_handle_t restore_jbox_h;
-  mod_cfg_handle_t skip_dialog_h;
   mod_cfg_handle_t hideout_photo_mode_h;
+  mod_cfg_handle_t skip_tutorials_h;
+  mod_cfg_handle_t disable_autosaves_h;
   mod_cfg_handle_t free_camera_keybind_h;
   mod_cfg_handle_t enable_infinite_jumps_h;
   mod_cfg_handle_t infinite_dash_h;
@@ -254,13 +256,19 @@ typedef int (__fastcall *cheats_remove_listener_fn_t )(uint64_t game_object);
 /* EHbkProductStateType::Purchased */
 #define CHEATS_PRODUCT_PURCHASED 4
 
+#define CHEATS_FREE_CAMERA_TALKS (4)
+
 typedef struct cheats_s cheats_t;
 struct cheats_s {
-  cheats_cfg_t  cfg;
-  cheats_jbox_t jbox;
-  allocator_t   perm;
-  bool          inited;
-  int           tutorial_close_ticks;
+  cheats_cfg_t       cfg;
+  cheats_jbox_t      jbox;
+  allocator_t        perm;
+  bool               inited;
+  int                tutorial_close_ticks;
+  fweak_object_ptr_t chip_store_weak;
+  uint64_t           chip_store_talk_end_us;
+  uobject_t         *closed_tutorials[16];
+  int                closed_tutorial_next;
 
   /* where the dodge cooldown, the on-beat dodge chain and the "air dash used" bit are on the player character */
   int32_t dash_cooldown_offset;
@@ -297,6 +305,14 @@ struct cheats_s {
   int                  checkpoint_index;
   int                  teleport_request; // checkpoint + 1, taken on the next tick
   bool                 teleport_saving;
+  fweak_object_ptr_t   free_camera_weak;
+  fweak_object_ptr_t   free_camera_talks[CHEATS_FREE_CAMERA_TALKS];
+  bool                 free_camera_talk_blocked[CHEATS_FREE_CAMERA_TALKS];
+  int                  free_camera_talk_count;
+  fweak_object_ptr_t   free_camera_left_talks[CHEATS_FREE_CAMERA_TALKS];
+  int                  free_camera_left_count;
+  bool                 free_camera_on;
+  uclass_t            *talk_manager_cls;
   bool                 teleport_saw_save;
   int                  teleport_frames;
   bool                 god_mode_on;
@@ -322,6 +338,16 @@ typedef int64_t(__fastcall *cheats_pause_menu_fn_t)(uobject_t *menu, uint8_t *it
 #define CHEATS_PAUSE_ITEM_PHOTO_MODE 6
 
 static cheats_pause_menu_fn_t g_pause_menu_real = NULL;
+
+typedef void(__fastcall *cheats_tutorial_skip_tick_fn_t)(uobject_t *task, float delta);
+
+static cheats_tutorial_skip_tick_fn_t g_tutorial_skip_tick_real = NULL;
+
+typedef void(__fastcall *cheats_save_activate_fn_t)(uobject_t *action);
+typedef void(__fastcall *cheats_save_complete_fn_t)(uobject_t *action, bool success);
+
+static cheats_save_activate_fn_t g_save_activate_real = NULL;
+static cheats_save_complete_fn_t g_save_complete      = NULL;
 
 static bool
 fname_is(fname_t name, str_t text)
@@ -493,6 +519,24 @@ static void MOD_CALL
 cheats_cmd_unlock(mod_handle_t h, str_t name, str_t args, void *user);
 static int64_t __fastcall
 cheats_pause_menu_hook(uobject_t *menu, uint8_t *items, char unknown);
+static bool
+cheats_call_set(uobject_t *self, str_t func, str_t param, int64_t value);
+static void
+cheats_toggle_free_camera(cheats_t *cheats);
+static uobject_t *
+cheats_free_camera_pawn(uobject_t *camera);
+static void
+cheats_end_tutorial_task(uobject_t *task);
+static bool
+cheats_scan_inventory(cheats_t *cheats);
+static uobject_t *
+cheats_player_controller(cheats_t *cheats);
+static bool
+cheats_call_bool(uobject_t *self, str_t func);
+static void __fastcall
+cheats_tutorial_skip_tick_hook(uobject_t *task, float delta);
+static void __fastcall
+cheats_save_activate_hook(uobject_t *action);
 
 static bool MOD_CALL
 cheats_init(mod_handle_t h)
@@ -505,8 +549,9 @@ cheats_init(mod_handle_t h)
 
   cheats->cfg.disable_tutorials_h     = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_DISABLE_TUTORIALS));
   cheats->cfg.restore_jbox_h          = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_RESTORE_JUKEBOX));
-  cheats->cfg.skip_dialog_h           = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_SKIP_DIALOG));
   cheats->cfg.hideout_photo_mode_h    = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_HIDEOUT_PHOTO_MODE));
+  cheats->cfg.skip_tutorials_h        = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_SKIP_TUTORIALS));
+  cheats->cfg.disable_autosaves_h     = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_DISABLE_AUTOSAVES));
   cheats->cfg.free_camera_keybind_h   = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_FREE_CAMERA_KEYBIND));
   cheats->cfg.enable_infinite_jumps_h = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_ENABLE_INFINITE_JUMPS));
   cheats->cfg.infinite_dash_h         = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_INFINITE_DASH));
@@ -586,6 +631,29 @@ cheats_init(mod_handle_t h)
     LOG_WARN("cheats: Wwise's RemoveDefaultListener was not found, the free camera will make the game louder");
   }
 
+  void           *save_activate     = NULL;
+  void           *save_complete     = NULL;
+  sigscan_entry_t save_activate_sig = SIG_ENTRY_DIRECT(save_activate, "40 53 56 57 48 83 EC 30 48 89 CE", 0x0D7264B0);
+  sigscan_entry_t save_complete_sig = SIG_ENTRY_DIRECT(save_complete, "48 89 5C 24 ? 57 48 83 EC 20 48 83 79 ? ? 0F B6 FA 48 8B D9 74 ? 48 8B 49 ? E8 ? ? ? ? 48 85 C0 74 ? 48 8B C8 E8 ? ? ? ? 4C 8B C0 48 85 C0 74 ? 8B 40 ? 3B 05 ? ? ? ? 7D ? 99 0F B7 D2 03 C2", 0x020348B0);
+
+  if (mod_sigscan(&save_complete_sig) == SIG_ERR_OK && save_complete_sig.result_addr && mod_sigscan(&save_activate_sig) == SIG_ERR_OK &&
+      save_activate_sig.result_addr &&
+      mod_hook_create(h, save_activate_sig.result_addr, (void *)cheats_save_activate_hook, (void **)&g_save_activate_real) &&
+      mod_hook_enable(h, save_activate_sig.result_addr)) {
+    g_save_complete = (cheats_save_complete_fn_t)save_complete_sig.result_addr;
+  } else {
+    LOG_WARN("cheats: the game's save code was not found, autosaves can not be turned off");
+  }
+
+  void           *tutorial_skip     = NULL;
+  sigscan_entry_t tutorial_skip_sig = SIG_ENTRY_DIRECT(tutorial_skip, "40 55 56 48 8D 6C 24 ? 48 81 EC E8 00 00 00 0F B6 81", 0x01B3F8F0);
+
+  if (mod_sigscan(&tutorial_skip_sig) != SIG_ERR_OK || !tutorial_skip_sig.result_addr ||
+      !mod_hook_create(h, tutorial_skip_sig.result_addr, (void *)cheats_tutorial_skip_tick_hook, (void **)&g_tutorial_skip_tick_real) ||
+      !mod_hook_enable(h, tutorial_skip_sig.result_addr)) {
+    LOG_WARN("cheats: the tutorial skip question was not found, tutorials can not be skipped");
+  }
+
   void           *pause_menu     = NULL;
   sigscan_entry_t pause_menu_sig = SIG_ENTRY_DIRECT(pause_menu, "48 8B C4 44 88 40 18 48 89 48 08 57 48 81 EC 80 00 00 00 48 89 58 10 48 8B F9 4C 89 60 E0 45 0F B6 E0", 0x01E06B00);
 
@@ -628,12 +696,15 @@ static bool
 cheats_process_event_pre(mod_handle_t h, uobject_t *self, ufunc_t *func, void *params)
 {
   (void)h;
-  (void)params;
   (void)self;
 
   bool should_consume = false;
 
   cheats_t *cheats = &g_cheats;
+
+  if (cheats->free_camera_on && (ufunc_is(func, STR_LIT("RecieveTalkSessionEnd")) || ufunc_is(func, STR_LIT("Blueprint_StartToLeaveMap")))) {
+    cheats_toggle_free_camera(cheats);
+  }
 
   if (should_disable_tutorials(cheats) && ufunc_is(func, STR_LIT("WidgetAnimationEvt_OpenAnimation_K2Node_WidgetAnimationEvent"))) {
     should_consume = true;
@@ -662,6 +733,11 @@ cheats_process_event_post(mod_handle_t h, uobject_t *self, ufunc_t *func, void *
     cheats->tutorial_close_ticks = 2;
   }
 
+  if (ufunc_is(func, STR_LIT("OnEndTutorialTalk")) && uobject_class_is(self, STR_LIT("ChipPageBase_UI_C"))) {
+    unreal_fweak_object_from_object(self, &cheats->chip_store_weak);
+    cheats->chip_store_talk_end_us = time_now_us();
+  }
+
   if (should_restore_jbox_music(cheats)) {
     if (uobject_class_is(self, STR_LIT("SM_Arcade_BP_C"))) {
       if (ufunc_is(func, STR_LIT("OnNotifyBegin_59884126489B8A771076CBBF9EB59637"))) {
@@ -683,14 +759,10 @@ cheats_ufunction_invoke_post(mod_handle_t h, ufunc_t *func, uobject_t *self, ffr
   (void)consumed;
 
   cheats_t *cheats = &g_cheats;
+
   if (should_disable_tutorials(cheats)) {
     if (uobject_class_is(self, STR_LIT("HbkShowNewTutorialTask")) && ufunc_is(func, STR_LIT("Activate"))) {
-      if (self->cls) {
-        ufunc_t *end_task_func = unreal_ustruct_find_func((ustruct_t *)self->cls, STR_LIT("OnDisplayEndClear"));
-        if (end_task_func) {
-          unreal_process_event(self, end_task_func, NULL);
-        }
-      }
+      cheats_end_tutorial_task(self);
       return;
     }
   }
@@ -702,15 +774,95 @@ cheats_ufunction_invoke_post(mod_handle_t h, ufunc_t *func, uobject_t *self, ffr
 #define CHEATS_TUTORIAL_TASK_SHOWING_OFFSET 0xAC
 
 static void
+cheats_end_tutorial_task(uobject_t *task)
+{
+  ufunc_t *end = unreal_ustruct_find_func((ustruct_t *)task->cls, STR_LIT("OnDisplayEndClear"));
+  if (end) {
+    unreal_process_event(task, end, NULL);
+  }
+}
+
+/* The other tutorial tasks have no showing byte and stay around once closed, so the ones closed here are remembered.
+ * They take the player's control away while shown. */
+static const struct {
+  const char *task;
+  const char *close;
+} g_tutorial_tasks[] = {
+  {"HbkShowTutorialTask",           "OnDisplayEndTutorial"},
+  {"HbkShowTutorialTaskWithTime",   "OnDisplayEndTutorial"},
+  {"HbkShowNewTutorialProcessTask", "OnDisplayEndClear"   },
+};
+
+static bool
+cheats_is_item_tutorial(uobject_t *obj)
+{
+  return uobject_class_is(obj, STR_LIT("HbkTakeItemTutorialTask"));
+}
+
+static bool
+cheats_remember_closed(cheats_t *cheats, uobject_t *obj)
+{
+  for (int i = 0; i < COUNTOF(cheats->closed_tutorials); ++i) {
+    if (cheats->closed_tutorials[i] == obj) {
+      return false;
+    }
+  }
+
+  cheats->closed_tutorials[cheats->closed_tutorial_next] = obj;
+  cheats->closed_tutorial_next = (cheats->closed_tutorial_next + 1) % COUNTOF(cheats->closed_tutorials);
+  return true;
+}
+
+static bool
+cheats_close_other_tutorial(cheats_t *cheats, uobject_t *obj)
+{
+  for (int i = 0; i < COUNTOF(g_tutorial_tasks); ++i) {
+    if (!uobject_class_is(obj, str_from_cstr(g_tutorial_tasks[i].task))) {
+      continue;
+    }
+
+    ufunc_t *close = unreal_ustruct_find_func((ustruct_t *)obj->cls, str_from_cstr(g_tutorial_tasks[i].close));
+    if (!close) {
+      return false;
+    }
+
+    if (!cheats_remember_closed(cheats, obj)) {
+      return false;
+    }
+
+    unreal_process_event(obj, close, NULL);
+    return true;
+  }
+
+  return false;
+}
+
+static void
 cheats_close_shown_tutorials(void)
 {
-  int closed = 0;
-  int count  = unreal_uobject_array_count();
+  cheats_t  *cheats     = &g_cheats;
+  int        closed     = 0;
+  int        count      = unreal_uobject_array_count();
+  bool       locked_out = cheats_call_bool(cheats_player_controller(cheats), STR_LIT("IsInhibitControl"));
+  bool       shown_new  = false;
+  uobject_t *items[4];
+  int        item_count = 0;
 
   for (int idx = 0; idx < count; ++idx) {
     uobject_t *obj = unreal_uobject_array_get_obj(idx);
-    if (!obj || !obj->cls || (obj->obj_flags & RF_CLASS_DEFAULT_OBJECT) || !uobject_class_is(obj, STR_LIT("HbkShowNewTutorialTask")) ||
-        !unreal_uobject_is_valid(obj)) {
+    if (!obj || !obj->cls || (obj->obj_flags & RF_CLASS_DEFAULT_OBJECT) || !unreal_uobject_is_valid(obj)) {
+      continue;
+    }
+
+    if (cheats_is_item_tutorial(obj)) {
+      if (item_count < COUNTOF(items)) {
+        items[item_count++] = obj;
+      }
+      continue;
+    }
+
+    if (!uobject_class_is(obj, STR_LIT("HbkShowNewTutorialTask"))) {
+      closed += locked_out && cheats_close_other_tutorial(cheats, obj);
       continue;
     }
 
@@ -719,9 +871,15 @@ cheats_close_shown_tutorials(void)
       continue;
     }
 
-    ufunc_t *end_task_func = unreal_ustruct_find_func((ustruct_t *)obj->cls, STR_LIT("OnDisplayEndClear"));
-    if (end_task_func) {
-      unreal_process_event(obj, end_task_func, NULL);
+    cheats_end_tutorial_task(obj);
+    shown_new = true;
+    closed += 1;
+  }
+
+  ufunc_t *close_item = item_count > 0 ? unreal_ustruct_find_func((ustruct_t *)items[0]->cls, STR_LIT("OnCloseTutorial")) : NULL;
+  for (int i = 0; i < item_count && close_item && locked_out; ++i) {
+    if (cheats_remember_closed(cheats, items[i]) && !shown_new) {
+      unreal_process_event(items[i], close_item, NULL);
       closed += 1;
     }
   }
@@ -2081,20 +2239,36 @@ cheats_call_set(uobject_t *self, str_t func, str_t param, int64_t value)
   return true;
 }
 
-static void
-cheats_skip_dialog(void)
+static void __fastcall
+cheats_tutorial_skip_tick_hook(uobject_t *task, float delta)
 {
-  cheats_call_t call;
-  if (!cheats_call_static(&call, STR_LIT("HbkTalkManager"), STR_LIT("IsHoldingTalkSession"))) {
+  uint8_t *state = (uint8_t *)task + 0x98;
+
+  if (*state == 0 && mod_manager_cfg_get_bool(&globals.mod_manager, g_cheats.cfg.skip_tutorials_h) &&
+      cheats_call_set(task, STR_LIT("OnDecideConfirmMenu"), STR_LIT("ButtonNo"), 0)) {
+    LOG_INFO("cheats: tutorial skipped");
     return;
   }
 
-  cheats_call(&call);
+  g_tutorial_skip_tick_real(task, delta);
+}
 
-  bool *talking = cheats_call_param(&call, STR_LIT("ReturnValue"));
-  if (talking && *talking && cheats_call_static(&call, STR_LIT("HbkTalkManager"), STR_LIT("RequestTalkLineSkip"))) {
-    cheats_call(&call);
+#define CHEATS_SAVE_SLOT_NAME_OFFSET  0x58
+#define CHEATS_SAVE_LEVEL_NAME_OFFSET 0x68
+
+static void __fastcall
+cheats_save_activate_hook(uobject_t *action)
+{
+  const fstring_t *slot  = (const fstring_t *)((uint8_t *)action + CHEATS_SAVE_SLOT_NAME_OFFSET);
+  const fstring_t *level = (const fstring_t *)((uint8_t *)action + CHEATS_SAVE_LEVEL_NAME_OFFSET);
+
+  if (slot->len <= 1 && level->len <= 1 && mod_manager_cfg_get_bool(&globals.mod_manager, g_cheats.cfg.disable_autosaves_h)) {
+    LOG_INFO("cheats: autosave skipped");
+    g_save_complete(action, true);
+    return;
   }
+
+  g_save_activate_real(action);
 }
 
 /* EHbkPlayerControlMode */
@@ -2211,23 +2385,24 @@ cheats_mute_free_camera(cheats_t *cheats, uobject_t *camera)
   }
 }
 
-static void
-cheats_toggle_free_camera(cheats_t *cheats)
+static uobject_t *
+cheats_switch_free_camera(cheats_t *cheats)
 {
   uobject_t *camera = cheats_free_camera();
   uobject_t *owner  = camera ? camera : cheats_player_controller(cheats);
 
   if (!cheats_call_set(cheats_object_prop(owner, STR_LIT("CheatManager")), STR_LIT("ToggleDebugCamera"), STR_NULL, 0)) {
-    LOG_ERROR("cheats: the free camera needs a loaded save");
-    return;
+    return NULL;
   }
 
   if (camera) {
-    LOG_INFO("cheats: free camera off");
-    return;
+    return NULL;
   }
 
   camera = cheats_free_camera();
+  if (!camera) {
+    return NULL;
+  }
 
   cheats_call_t call;
   if (camera && cheats_call_begin(&call, camera, STR_LIT("GetHUD"))) {
@@ -2243,7 +2418,229 @@ cheats_toggle_free_camera(cheats_t *cheats)
   }
 
   cheats_mute_free_camera(cheats, camera);
+  unreal_fweak_object_from_object(camera, &cheats->free_camera_weak);
+  return camera;
+}
+
+static bool
+cheats_in_talk(cheats_t *cheats)
+{
+  if (!cheats->talk_manager_cls) {
+    cheats->talk_manager_cls = unreal_uclass_find(STR_LIT("HbkTalkManager"), false, true);
+  }
+
+  uobject_t    *player = cheats_player_character(cheats);
+  cheats_call_t call;
+
+  if (!player || !cheats->talk_manager_cls || !cheats->talk_manager_cls->cdo ||
+      !cheats_call_begin(&call, cheats->talk_manager_cls->cdo, STR_LIT("IsHoldingTalkSession"))) {
+    return false;
+  }
+
+  uobject_t **context = cheats_call_param(&call, STR_LIT("WorldContextObject"));
+  if (context) {
+    *context = player;
+  }
+
+  cheats_call(&call);
+
+  bool *talking = cheats_call_param(&call, STR_LIT("ReturnValue"));
+  return talking && *talking;
+}
+
+#define CHEATS_INPUT_BLOCK_OFFSET 0x134
+
+static bool
+cheats_talk_input(uobject_t *session, uobject_t *camera, bool enable)
+{
+  cheats_call_t call;
+  if (!session || !cheats_call_begin(&call, session, enable ? STR_LIT("EnableInput") : STR_LIT("DisableInput"))) {
+    return false;
+  }
+
+  uobject_t **controller = cheats_call_param(&call, STR_LIT("PlayerController"));
+  if (!controller) {
+    return false;
+  }
+
+  *controller = camera;
+  cheats_call(&call);
+  return true;
+}
+
+static void
+cheats_give_talk_input(cheats_t *cheats, uobject_t *camera)
+{
+  uclass_t *cls = unreal_uclass_find(STR_LIT("HbkTalkSession"), false, true);
+
+  for (int i = 0, count = cls ? unreal_uobject_array_count() : 0; i < count && cheats->free_camera_talk_count < CHEATS_FREE_CAMERA_TALKS; ++i) {
+    uobject_t *obj = unreal_uobject_array_get_obj(i);
+    if (!obj || !unreal_uobject_is_a(obj, cls) || unreal_uobject_is_default(obj) || !unreal_uobject_is_valid(obj)) {
+      continue;
+    }
+
+    uint8_t *input = (uint8_t *)cheats_object_prop(obj, STR_LIT("InputComponent"));
+    if (!input || !cheats_talk_input(obj, camera, true)) {
+      continue;
+    }
+
+    int n = cheats->free_camera_talk_count++;
+    unreal_fweak_object_from_object(obj, &cheats->free_camera_talks[n]);
+    cheats->free_camera_talk_blocked[n] = input[CHEATS_INPUT_BLOCK_OFFSET] & 1;
+    input[CHEATS_INPUT_BLOCK_OFFSET] &= (uint8_t)~1;
+  }
+}
+
+static void
+cheats_take_talk_input(cheats_t *cheats, uobject_t *camera)
+{
+  for (int i = 0; i < cheats->free_camera_talk_count; ++i) {
+    uobject_t *session = unreal_fweak_object_resolve(cheats->free_camera_talks[i]);
+    uint8_t   *input   = session ? (uint8_t *)cheats_object_prop(session, STR_LIT("InputComponent")) : NULL;
+
+    cheats_talk_input(session, camera, false);
+
+    if (input && cheats->free_camera_talk_blocked[i]) {
+      input[CHEATS_INPUT_BLOCK_OFFSET] |= 1;
+    }
+
+    if (cheats->free_camera_left_count < CHEATS_FREE_CAMERA_TALKS) {
+      cheats->free_camera_left_talks[cheats->free_camera_left_count++] = cheats->free_camera_talks[i];
+    }
+  }
+
+  cheats->free_camera_talk_count = 0;
+}
+
+static void
+cheats_release_left_talks(cheats_t *cheats)
+{
+  if (cheats->free_camera_left_count == 0 || cheats_in_talk(cheats)) {
+    return;
+  }
+
+  uobject_t *controller = cheats_player_controller(cheats);
+
+  for (int i = 0; i < cheats->free_camera_left_count; ++i) {
+    cheats_talk_input(unreal_fweak_object_resolve(cheats->free_camera_left_talks[i]), controller, false);
+  }
+
+  cheats->free_camera_left_count = 0;
+}
+
+#define CHEATS_INPUT_AXIS_BINDINGS_OFFSET 0xD0
+#define CHEATS_INPUT_AXIS_BINDING_SIZE    0x38
+#define CHEATS_INPUT_AXIS_NAME_OFFSET     0x04
+
+static void
+cheats_free_camera_no_rise(uobject_t *camera)
+{
+  uobject_t *pawn  = cheats_free_camera_pawn(camera);
+  uint8_t   *input = pawn ? (uint8_t *)cheats_object_prop(pawn, STR_LIT("InputComponent")) : NULL;
+  if (!input) {
+    return;
+  }
+
+  uint8_t *bindings = *(uint8_t **)(input + CHEATS_INPUT_AXIS_BINDINGS_OFFSET);
+  int32_t  count    = *(int32_t *)(input + CHEATS_INPUT_AXIS_BINDINGS_OFFSET + sizeof(void *));
+
+  for (int32_t i = 0; bindings && i < count; ++i) {
+    fname_t *axis = (fname_t *)(bindings + i * CHEATS_INPUT_AXIS_BINDING_SIZE + CHEATS_INPUT_AXIS_NAME_OFFSET);
+
+    if (unreal_fname_match_text(*axis, STR_LIT("DefaultPawn_MoveUp"), false, true)) {
+      mem_zero(axis, sizeof(*axis));
+    }
+  }
+}
+
+static void
+cheats_toggle_free_camera(cheats_t *cheats)
+{
+  uobject_t *camera = cheats_free_camera();
+
+  if (camera) {
+    cheats_take_talk_input(cheats, camera);
+    cheats_switch_free_camera(cheats);
+    cheats->free_camera_on = false;
+    LOG_INFO("cheats: free camera off");
+    return;
+  }
+
+  camera = cheats_switch_free_camera(cheats);
+  if (!camera) {
+    LOG_ERROR("cheats: the free camera needs a loaded save");
+    return;
+  }
+
+  cheats_free_camera_no_rise(camera);
+
+  cheats->free_camera_talk_count = 0;
+  cheats->free_camera_on         = true;
   LOG_INFO("cheats: free camera on");
+}
+
+static uobject_t *
+cheats_free_camera_pawn(uobject_t *camera)
+{
+  cheats_call_t call;
+  if (!camera || !cheats_call_begin(&call, camera, STR_LIT("GetSpectatorPawn"))) {
+    return NULL;
+  }
+
+  cheats_call(&call);
+
+  uobject_t **pawn = cheats_call_param(&call, STR_LIT("ReturnValue"));
+  return pawn ? *pawn : NULL;
+}
+
+static void
+cheats_tick_free_camera(cheats_t *cheats)
+{
+  cheats_release_left_talks(cheats);
+
+  if (!cheats->free_camera_on) {
+    return;
+  }
+
+  uobject_t *camera = unreal_fweak_object_resolve(cheats->free_camera_weak);
+  if (!camera) {
+    cheats->free_camera_on = false;
+    return;
+  }
+
+  bool talking = cheats_in_talk(cheats);
+
+  if (talking && cheats->free_camera_talk_count == 0) {
+    cheats_give_talk_input(cheats, camera);
+  } else if (!talking && cheats->free_camera_talk_count > 0) {
+    cheats_take_talk_input(cheats, camera);
+  }
+
+  float      up   = input_key_get_analog_value(INPUT_KEY_GAMEPAD_RT_AXIS) - input_key_get_analog_value(INPUT_KEY_GAMEPAD_LT_AXIS);
+  uobject_t *pawn = up != 0.0f ? cheats_free_camera_pawn(camera) : NULL;
+
+  cheats_call_t call;
+  if (pawn && cheats_call_begin(&call, pawn, STR_LIT("MoveUp_World"))) {
+    float *value = cheats_call_param(&call, STR_LIT("Val"));
+    if (value) {
+      *value = up;
+      cheats_call(&call);
+    }
+  }
+}
+
+static bool
+cheats_input(mod_handle_t h, input_event_t *ev)
+{
+  (void)h;
+
+  cheats_t *cheats = &g_cheats;
+  if (!cheats->inited || !cheats->free_camera_on || cheats->free_camera_talk_count == 0) {
+    return false;
+  }
+
+  bool key = ev->kind == INPUT_EVENT_KEY_DOWN || ev->kind == INPUT_EVENT_KEY_UP;
+  return key && ev->key >= INPUT_KEY_GAMEPAD_LEFT_STICK_UP && ev->key <= INPUT_KEY_GAMEPAD_RIGHT_STICK_RIGHT;
 }
 
 static bool
@@ -2260,9 +2657,6 @@ cheats_save_busy(void)
   return busy && *busy;
 }
 
-/* LoadGame reads the save from disk again, so the spawn point goes in through the save the game makes when
- * the player moves to another stage. It moves the global save only: the hideout's "Continue stage" still
- * leads to the last stage checkpoint, and the game saves that one once the player is there. */
 static void
 cheats_teleport(cheats_t *cheats, cheats_checkpoint_t *checkpoint)
 {
@@ -2632,7 +3026,7 @@ cheats_draw_general(cheats_t *cheats, struct nk_context *ctx)
       nk_tooltip(ctx, "Fly the camera around with the movement keys or the sticks; press again to go back to the player");
     }
 
-    if (nk_button_label(ctx, cheats_free_camera() ? "Turn the free camera off" : "Free camera")) {
+    if (nk_button_label(ctx, cheats->free_camera_on ? "Turn the free camera off" : "Free camera")) {
       cheats_toggle_free_camera(cheats);
     }
   }
@@ -3682,6 +4076,44 @@ cheats_draw_panel(mod_handle_t h, struct nk_context *ctx)
   }
 }
 
+#define CHEATS_CHIP_STORE_TUTORIAL       0x3F8
+#define CHEATS_CHIP_STORE_WAITS_PURCHASE 0x53B
+#define CHEATS_CHIP_STORE_PURCHASED_FN   162
+#define CHEATS_CHIP_STORE_WAIT_US        (5000000ull)
+
+static void
+cheats_pass_chip_store_purchase(cheats_t *cheats)
+{
+  if (cheats->chip_store_talk_end_us == 0) {
+    return;
+  }
+
+  if (time_now_us() - cheats->chip_store_talk_end_us > CHEATS_CHIP_STORE_WAIT_US) {
+    cheats->chip_store_talk_end_us = 0;
+    return;
+  }
+
+  uint8_t *store = (uint8_t *)unreal_fweak_object_resolve(cheats->chip_store_weak);
+  if (!store || !store[CHEATS_CHIP_STORE_TUTORIAL] || !store[CHEATS_CHIP_STORE_WAITS_PURCHASE]) {
+    return;
+  }
+
+  cheats->chip_store_talk_end_us = 0;
+
+  int chip = cheats_item_find_tag(cheats, STR_LIT("Inventory.Chip.CoolTimeP"));
+  if (chip < 0) {
+    return;
+  }
+
+  if (!cheats_scan_inventory(cheats) || cheats->owned[chip] <= 0) {
+    return;
+  }
+
+  void (**vtable)(void *) = *(void (***)(void *))store;
+  vtable[CHEATS_CHIP_STORE_PURCHASED_FN](store);
+  LOG_DEBUG("cheats: chip store tutorial passed, the chip is already owned");
+}
+
 static void
 cheats_tick(mod_handle_t h, float delta)
 {
@@ -3696,6 +4128,9 @@ cheats_tick(mod_handle_t h, float delta)
   if (cheats->tutorial_close_ticks > 0 && --cheats->tutorial_close_ticks == 0 && should_disable_tutorials(cheats)) {
     cheats_close_shown_tutorials();
   }
+
+  cheats_pass_chip_store_purchase(cheats);
+  cheats_tick_free_camera(cheats);
 
   if (should_restore_jbox_music(cheats)) {
     if (cheats->jbox.controller && unreal_uobject_is_valid((uobject_t *)cheats->jbox.controller)) {
@@ -3744,10 +4179,6 @@ cheats_tick(mod_handle_t h, float delta)
 
   if (keybind_is_pressed(mod_manager_cfg_get_keybind(&globals.mod_manager, cheats->cfg.free_camera_keybind_h))) {
     cheats_toggle_free_camera(cheats);
-  }
-
-  if (mod_manager_cfg_get_bool(&globals.mod_manager, cheats->cfg.skip_dialog_h)) {
-    cheats_skip_dialog();
   }
 
   if (mod_manager_cfg_get_bool(&globals.mod_manager, cheats->cfg.infinite_dash_h)) {
@@ -3835,9 +4266,20 @@ register_builtin_cheats(mod_manager_t *manager)
     },
     {
       .type        = MOD_OPTION_BOOL,
-      .id          = STR_CLIT(CFG_SKIP_DIALOG),
-      .label       = STR_CLIT("Always skip dialog"),
-      .description = STR_CLIT("Skips every line of a conversation as soon as it starts"),
+      .id          = STR_CLIT(CFG_SKIP_TUTORIALS),
+      .label       = STR_CLIT("Skip tutorial sections"),
+      .description = STR_CLIT("Skips the tutorial sections the game itself offers to skip once it is beaten"),
+      .val = {
+        .boolean = {
+          .default_val = false,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_BOOL,
+      .id          = STR_CLIT(CFG_DISABLE_AUTOSAVES),
+      .label       = STR_CLIT("Disable autosaves"),
+      .description = STR_CLIT("The game no longer saves at checkpoints, on death or in the hideout; moving to another stage still saves"),
       .val = {
         .boolean = {
           .default_val = false,
@@ -3943,6 +4385,7 @@ register_builtin_cheats(mod_manager_t *manager)
     .pe_pre           = cheats_process_event_pre,
     .pe_post          = cheats_process_event_post,
     .func_invoke_post = cheats_ufunction_invoke_post,
+    .input            = cheats_input,
     .draw_panel       = cheats_draw_panel,
   };
 
