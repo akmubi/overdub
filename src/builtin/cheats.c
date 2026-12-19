@@ -18,6 +18,7 @@
 #define CFG_RESTORE_JUKEBOX       "restore-jukebox-state"
 #define CFG_SKIP_DIALOG           "always-skip-dialog"
 #define CFG_HIDEOUT_PHOTO_MODE    "hideout-photo-mode"
+#define CFG_FREE_CAMERA_KEYBIND   "free-camera-keybind"
 #define CFG_ENABLE_INFINITE_JUMPS "enable-infinite-jumps"
 #define CFG_INFINITE_DASH         "infinite-dash"
 #define CFG_GOD_MODE              "god-mode"
@@ -167,6 +168,7 @@ struct cheats_cfg_s {
   mod_cfg_handle_t restore_jbox_h;
   mod_cfg_handle_t skip_dialog_h;
   mod_cfg_handle_t hideout_photo_mode_h;
+  mod_cfg_handle_t free_camera_keybind_h;
   mod_cfg_handle_t enable_infinite_jumps_h;
   mod_cfg_handle_t infinite_dash_h;
   mod_cfg_handle_t god_mode_h;
@@ -245,6 +247,10 @@ typedef void(__fastcall *cheats_set_flag_fn_t)(uobject_t *manager, uint8_t conta
 #define CHEATS_FLAGS_GAME     0
 #define CHEATS_FLAGS_PROGRESS 1
 
+typedef void(__fastcall *cheats_equip_controller_fn_t)(uobject_t *manager);
+typedef bool(__fastcall *cheats_equip_fn_t           )(uobject_t *controller, uint8_t wearer, uobject_t *costume);
+typedef int (__fastcall *cheats_remove_listener_fn_t )(uint64_t game_object);
+
 /* EHbkProductStateType::Purchased */
 #define CHEATS_PRODUCT_PURCHASED 4
 
@@ -296,6 +302,12 @@ struct cheats_s {
   bool                 god_mode_on;
   bool                 infinite_health_on;
   cheats_set_flag_fn_t set_flag;
+
+  cheats_equip_controller_fn_t equip_create;
+  cheats_equip_controller_fn_t equip_release;
+  cheats_equip_fn_t            equip;
+
+  cheats_remove_listener_fn_t remove_listener;
 
   /* the player whose reactions that break super armor are put away, and how many there were */
   uobject_t *god_player;
@@ -474,6 +486,10 @@ cheats_cmd_teleport(mod_handle_t h, str_t name, str_t args, void *user);
 static void MOD_CALL
 cheats_cmd_unstuck(mod_handle_t h, str_t name, str_t args, void *user);
 static void MOD_CALL
+cheats_cmd_freecam(mod_handle_t h, str_t name, str_t args, void *user);
+static void MOD_CALL
+cheats_cmd_wear(mod_handle_t h, str_t name, str_t args, void *user);
+static void MOD_CALL
 cheats_cmd_unlock(mod_handle_t h, str_t name, str_t args, void *user);
 static int64_t __fastcall
 cheats_pause_menu_hook(uobject_t *menu, uint8_t *items, char unknown);
@@ -491,6 +507,7 @@ cheats_init(mod_handle_t h)
   cheats->cfg.restore_jbox_h          = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_RESTORE_JUKEBOX));
   cheats->cfg.skip_dialog_h           = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_SKIP_DIALOG));
   cheats->cfg.hideout_photo_mode_h    = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_HIDEOUT_PHOTO_MODE));
+  cheats->cfg.free_camera_keybind_h   = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_FREE_CAMERA_KEYBIND));
   cheats->cfg.enable_infinite_jumps_h = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_ENABLE_INFINITE_JUMPS));
   cheats->cfg.infinite_dash_h         = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_INFINITE_DASH));
   cheats->cfg.god_mode_h              = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_GOD_MODE));
@@ -517,6 +534,8 @@ cheats_init(mod_handle_t h)
   mod_register_cmd(h, STR_LIT("cheats.gears"),    STR_LIT("[<amount> | +<amount>]: show or change the gears"), cheats_cmd_gears, NULL);
   mod_register_cmd(h, STR_LIT("cheats.give"),     STR_LIT("<item tag> [count]: give an item, e.g. Variable.LifeTank"), cheats_cmd_give, NULL);
   mod_register_cmd(h, STR_LIT("cheats.teleport"), STR_LIT("<checkpoint>: load the save at a checkpoint, e.g. ST02_CP0010"), cheats_cmd_teleport, NULL);
+  mod_register_cmd(h, STR_LIT("cheats.freecam"),  STR_LIT("turn the free camera on or off"), cheats_cmd_freecam, NULL);
+  mod_register_cmd(h, STR_LIT("cheats.wear"),     STR_LIT("wear a costume: cheats.wear <Inventory.Costume tag>"), cheats_cmd_wear, NULL);
   mod_register_cmd(h, STR_LIT("cheats.unstuck"),  STR_LIT("give the controls back when the player is stuck"), cheats_cmd_unstuck, NULL);
   mod_register_cmd(h, STR_LIT("cheats.unlock"),   STR_LIT("<everything | arcade>: unlock everything, or the arcade only"), cheats_cmd_unlock, NULL);
 
@@ -542,6 +561,30 @@ cheats_init(mod_handle_t h)
                                                           "48 89 5C 24 ? 48 89 7C 24 ? 41 56 48 83 EC ? 4C 8B F2 48 8B F9");
   mod_sigscan(&jbox_play_music_sig);
   cheats->jbox.play_music = jbox_play_music_addr;
+
+  void           *equip_create      = NULL;
+  void           *equip_release     = NULL;
+  void           *equip             = NULL;
+  sigscan_entry_t equip_create_sig  = SIG_ENTRY_DIRECT(equip_create, "40 57 48 81 EC 80 00 00 00 48 83 B9", 0x0D020710);
+  sigscan_entry_t equip_release_sig = SIG_ENTRY_DIRECT(equip_release, "40 53 48 83 EC 20 48 8B D9 48 8B 89 ? ? ? ? 48 85 C9 74 ? 80 B9 ? ? ? ? ? 75 ? 80 B9", 0x01E898A0);
+  sigscan_entry_t equip_sig         = SIG_ENTRY_DIRECT(equip, "4C 89 44 24 ? 48 89 4C 24 ? 55 41 55 41 56", 0x01E92FF0);
+
+  if (mod_sigscan(&equip_create_sig) == SIG_ERR_OK && mod_sigscan(&equip_release_sig) == SIG_ERR_OK && mod_sigscan(&equip_sig) == SIG_ERR_OK) {
+    cheats->equip_create  = (cheats_equip_controller_fn_t)equip_create_sig.result_addr;
+    cheats->equip_release = (cheats_equip_controller_fn_t)equip_release_sig.result_addr;
+    cheats->equip         = (cheats_equip_fn_t)equip_sig.result_addr;
+  } else {
+    LOG_WARN("cheats: the costume shop's equip code was not found, costumes can not be worn from here");
+  }
+
+  void           *remove_listener     = NULL;
+  sigscan_entry_t remove_listener_sig = SIG_ENTRY_DIRECT(remove_listener, "40 53 48 83 EC 20 48 8B D9 48 8B 0D ? ? ? ? 8B 41 ? 3D FF FF 00 00 77 ? 83 F8 1C 73 ? B8 1F 00 00 00 48 83 C4 20 5B C3 BA 10 00 00 00 44 8D 42 ? E8 ? ? ? ? 48 85 C0 74 ? C7 40 ? ? ? ? ? B9 FF FF FF FF C7 40 ? ? ? ? ? 48 89 58 ? 48 8B 15 ? ? ? ? F0 0F C1 8A", 0x04D11290);
+
+  if (mod_sigscan(&remove_listener_sig) == SIG_ERR_OK) {
+    cheats->remove_listener = (cheats_remove_listener_fn_t)remove_listener_sig.result_addr;
+  } else {
+    LOG_WARN("cheats: Wwise's RemoveDefaultListener was not found, the free camera will make the game louder");
+  }
 
   void           *pause_menu     = NULL;
   sigscan_entry_t pause_menu_sig = SIG_ENTRY_DIRECT(pause_menu, "48 8B C4 44 88 40 18 48 89 48 08 57 48 81 EC 80 00 00 00 48 89 58 10 48 8B F9 4C 89 60 E0 45 0F B6 E0", 0x01E06B00);
@@ -1028,6 +1071,20 @@ cheats_object_prop(uobject_t *obj, str_t name)
 {
   uobject_t **value = obj ? cheats_prop_ptr(obj, (ustruct_t *)obj->cls, name, NULL) : NULL;
   return value && *value && unreal_uobject_is_valid(*value) ? *value : NULL;
+}
+
+static void *
+cheats_struct_prop(void *container, ustruct_t *type, str_t name, ustruct_t **out_type)
+{
+  fprop_t *prop  = NULL;
+  void    *value = cheats_prop_ptr(container, type, name, &prop);
+
+  if (!value || unreal_fprop_get_kind(prop) != UNREAL_PROP_KIND_STRUCT) {
+    return NULL;
+  }
+
+  *out_type = (ustruct_t *)((fprop_struct_t *)prop)->script_struct;
+  return value;
 }
 
 static bool
@@ -2052,24 +2109,30 @@ cheats_skip_dialog(void)
 #define CHEATS_INHIBIT_HIDEOUT (4)
 #define CHEATS_INHIBIT_ALL     (5)
 
-/* The game sometimes leaves the player locked after an event.
- * The locks are taken off and the control mode is set back, unless it is one the level itself is in (2D, a rail, another character). */
-static void
-cheats_return_control(cheats_t *cheats)
+static uobject_t *
+cheats_player_controller(cheats_t *cheats)
 {
   uobject_t    *player = cheats_player_character(cheats);
   cheats_call_t call;
 
   if (!player || !cheats_call_begin(&call, player, STR_LIT("GetController"))) {
-    return;
+    return NULL;
   }
 
   cheats_call(&call);
 
-  uobject_t **result     = cheats_call_param(&call, STR_LIT("ReturnValue"));
-  uobject_t  *controller = result && *result && unreal_uobject_is_valid(*result) ? *result : NULL;
+  uobject_t **result = cheats_call_param(&call, STR_LIT("ReturnValue"));
+  return result && *result && unreal_uobject_is_valid(*result) ? *result : NULL;
+}
 
-  if (!controller || !cheats_call_begin(&call, controller, STR_LIT("GetPlayerControlMode"))) {
+static void
+cheats_return_control(cheats_t *cheats)
+{
+  uobject_t    *player     = cheats_player_character(cheats);
+  uobject_t    *controller = cheats_player_controller(cheats);
+  cheats_call_t call;
+
+  if (!player || !controller || !cheats_call_begin(&call, controller, STR_LIT("GetPlayerControlMode"))) {
     return;
   }
 
@@ -2110,6 +2173,77 @@ cheats_return_control(cheats_t *cheats)
   }
 
   LOG_INFO("cheats: control given back (control mode %d)", mode);
+}
+
+static uobject_t *
+cheats_free_camera(void)
+{
+  uclass_t *cls = unreal_uclass_find(STR_LIT("DebugCameraController"), false, true);
+
+  for (int i = 0, count = cls ? unreal_uobject_array_count() : 0; i < count; ++i) {
+    uobject_t *obj = unreal_uobject_array_get_obj(i);
+
+    if (obj && unreal_uobject_is_a(obj, cls) && !unreal_uobject_is_default(obj) && unreal_uobject_is_valid(obj) &&
+        cheats_object_prop(obj, STR_LIT("Player"))) {
+      return obj;
+    }
+  }
+
+  return NULL;
+}
+
+static void
+cheats_mute_free_camera(cheats_t *cheats, uobject_t *camera)
+{
+  uobject_t *manager = camera ? cheats_object_prop(camera, STR_LIT("PlayerCameraManager")) : NULL;
+  uclass_t  *cls     = unreal_uclass_find(STR_LIT("AkComponent"), false, true);
+
+  if (!manager || !cls || !cheats->remove_listener) {
+    return;
+  }
+
+  for (int i = 0, count = unreal_uobject_array_count(); i < count; ++i) {
+    uobject_t *obj = unreal_uobject_array_get_obj(i);
+
+    if (obj && obj->outer == manager && unreal_uobject_is_a(obj, cls) && unreal_uobject_is_valid(obj)) {
+      cheats->remove_listener((uint64_t)(uintptr_t)obj);
+    }
+  }
+}
+
+static void
+cheats_toggle_free_camera(cheats_t *cheats)
+{
+  uobject_t *camera = cheats_free_camera();
+  uobject_t *owner  = camera ? camera : cheats_player_controller(cheats);
+
+  if (!cheats_call_set(cheats_object_prop(owner, STR_LIT("CheatManager")), STR_LIT("ToggleDebugCamera"), STR_NULL, 0)) {
+    LOG_ERROR("cheats: the free camera needs a loaded save");
+    return;
+  }
+
+  if (camera) {
+    LOG_INFO("cheats: free camera off");
+    return;
+  }
+
+  camera = cheats_free_camera();
+
+  cheats_call_t call;
+  if (camera && cheats_call_begin(&call, camera, STR_LIT("GetHUD"))) {
+    cheats_call(&call);
+
+    uobject_t **hud  = cheats_call_param(&call, STR_LIT("ReturnValue"));
+    fprop_t    *show = NULL;
+    void       *on   = hud && *hud ? cheats_prop_ptr(*hud, (ustruct_t *)(*hud)->cls, STR_LIT("bShowHUD"), &show) : NULL;
+
+    if (on) {
+      unreal_fprop_write_bool(show, on, false);
+    }
+  }
+
+  cheats_mute_free_camera(cheats, camera);
+  LOG_INFO("cheats: free camera on");
 }
 
 static bool
@@ -2493,6 +2627,14 @@ cheats_draw_general(cheats_t *cheats, struct nk_context *ctx)
     if (nk_button_label(ctx, "Return control to the player")) {
       cheats_return_control(cheats);
     }
+
+    if (nk_widget_is_hovered(ctx)) {
+      nk_tooltip(ctx, "Fly the camera around with the movement keys or the sticks; press again to go back to the player");
+    }
+
+    if (nk_button_label(ctx, cheats_free_camera() ? "Turn the free camera off" : "Free camera")) {
+      cheats_toggle_free_camera(cheats);
+    }
   }
 
   int money = cheats_get_money(cheats);
@@ -2524,9 +2666,88 @@ cheats_draw_general(cheats_t *cheats, struct nk_context *ctx)
   }
 }
 
+static int
+cheats_worn_costumes(fname_t *worn, int max)
+{
+  uobject_t  *manager    = cheats_player_manager(&g_cheats);
+  ustruct_t  *state_type = NULL;
+  ustruct_t  *info_type  = NULL;
+  void       *state      = manager ? cheats_struct_prop(manager, (ustruct_t *)manager->cls, STR_LIT("PlayerStateInfo"), &state_type) : NULL;
+  void       *info       = state ? cheats_struct_prop(state, state_type, STR_LIT("PlayerCostumeInfo"), &info_type) : NULL;
+  const char *maps[]     = {"CurrentCostumeTagMap", "PartnerCostumeMap"};
+  int         count      = 0;
+
+  for (int m = 0; m < COUNTOF(maps) && info; ++m) {
+    fprop_t *prop = NULL;
+    void    *map  = cheats_prop_ptr(info, info_type, str_from_cstr(maps[m]), &prop);
+
+    if (!map || unreal_fprop_get_kind(prop) != UNREAL_PROP_KIND_MAP) {
+      continue;
+    }
+
+    for (int32_t i = 0, end = unreal_map_max_index(map, (fprop_map_t *)prop); i < end && count < max; ++i) {
+      fgameplay_tag_t *tag = unreal_map_is_valid_index(map, (fprop_map_t *)prop, i) ? unreal_map_get_value(map, (fprop_map_t *)prop, i) : NULL;
+
+      if (tag) {
+        worn[count++] = tag->tag_name;
+      }
+    }
+  }
+
+  return count;
+}
+
+static void
+cheats_wear_costume(cheats_t *cheats, cheats_item_t *item)
+{
+  uobject_t    *manager = cheats_find_live(STR_LIT("HbkInventoryManager"));
+  cheats_call_t call;
+
+  if (!cheats->equip || !cheats_call_begin(&call, manager, STR_LIT("Blueprint_GetInventoryObject"))) {
+    return;
+  }
+
+  fgameplay_tag_t *key = cheats_call_param(&call, STR_LIT("Key"));
+  if (!key) {
+    return;
+  }
+
+  *key = item->id;
+  cheats_call(&call);
+
+  uobject_t **costume = cheats_call_param(&call, STR_LIT("ReturnValue"));
+  uint8_t    *wearer  = costume && *costume ? cheats_prop_ptr(*costume, (ustruct_t *)(*costume)->cls, STR_LIT("WearCharacterType"), NULL) : NULL;
+
+  if (!wearer) {
+    return;
+  }
+
+  bool shop_open = cheats_object_prop(manager, STR_LIT("PlayerEquipController")) != NULL;
+  if (!shop_open) {
+    cheats->equip_create(manager);
+  }
+
+  uobject_t *controller = cheats_object_prop(manager, STR_LIT("PlayerEquipController"));
+  bool       worn       = controller && cheats->equip(controller, *wearer, *costume);
+
+  if (!shop_open) {
+    cheats->equip_release(manager);
+  }
+
+  if (worn) {
+    LOG_INFO("cheats: wearing %.*s", STR_ARG(item->tag));
+  } else {
+    LOG_ERROR("cheats: could not wear %.*s", STR_ARG(item->tag));
+  }
+}
+
 static void
 cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
 {
+  bool    costume = g_item_categories[category].costume;
+  fname_t worn[32];
+  int     worn_count = costume ? cheats_worn_costumes(worn, COUNTOF(worn)) : 0;
+
   nk_layout_row_dynamic(ctx, 26.0f, 1);
 
   if (nk_button_label(ctx, "Give every item")) {
@@ -2552,7 +2773,10 @@ cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
     nk_layout_row_template_begin(ctx, 24.0f);
     nk_layout_row_template_push_dynamic(ctx);
     nk_layout_row_template_push_dynamic(ctx);
-    nk_layout_row_template_push_static(ctx, 140.0f);
+    nk_layout_row_template_push_static(ctx, costume ? 100.0f : 140.0f);
+    if (costume) {
+      nk_layout_row_template_push_static(ctx, 70.0f);
+    }
     nk_layout_row_template_end(ctx);
 
     /* the columns are narrow: the whole name and tag are in a tooltip */
@@ -2599,6 +2823,24 @@ cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
     if (count != cheats->owned[i]) {
       cheats_set_item_count(cheats, i, count);
     }
+
+    if (!costume || cheats->owned[i] <= 0) {
+      continue;
+    }
+
+    bool is_worn = false;
+    for (int w = 0; w < worn_count && !is_worn; ++w) {
+      is_worn = unreal_fname_equal(worn[w], item->id.tag_name, false);
+    }
+
+    nk_hash count_region = nk_nav_set_region(ctx, NK_GET_ID_STRING(ctx, "cheats.wear"));
+    if (is_worn) {
+      nk_label_colored(ctx, "Worn", NK_TEXT_CENTERED, UI_C_TEXT_DIM);
+    } else if (nk_button_label(ctx, "Wear")) {
+      cheats_wear_costume(cheats, item);
+    }
+
+    nk_nav_set_region(ctx, count_region);
   }
 }
 
@@ -2839,20 +3081,6 @@ cheats_set_hideout_flag(cheats_t *cheats, str_t flag, int value)
   cheats_call(&call);
 
   LOG_INFO("cheats: hideout flag %.*s set to %d", STR_ARG(flag), value);
-}
-
-static void *
-cheats_struct_prop(void *container, ustruct_t *type, str_t name, ustruct_t **out_type)
-{
-  fprop_t *prop  = NULL;
-  void    *value = cheats_prop_ptr(container, type, name, &prop);
-
-  if (!value || unreal_fprop_get_kind(prop) != UNREAL_PROP_KIND_STRUCT) {
-    return NULL;
-  }
-
-  *out_type = (ustruct_t *)((fprop_struct_t *)prop)->script_struct;
-  return value;
 }
 
 typedef struct cheats_challenges_s cheats_challenges_t;
@@ -3297,6 +3525,35 @@ cheats_cmd_unstuck(mod_handle_t h, str_t name, str_t args, void *user)
 }
 
 static void MOD_CALL
+cheats_cmd_wear(mod_handle_t h, str_t name, str_t args, void *user)
+{
+  (void)h;
+  (void)name;
+  (void)user;
+
+  cheats_t *cheats = &g_cheats;
+  int       index  = cheats_item_find_tag(cheats, str_trim_space(args));
+
+  if (index < 0 || !g_item_categories[cheats->items[index].category].costume) {
+    LOG_ERROR("cheats: no costume %.*s", STR_ARG(args));
+    return;
+  }
+
+  cheats_wear_costume(cheats, &cheats->items[index]);
+}
+
+static void MOD_CALL
+cheats_cmd_freecam(mod_handle_t h, str_t name, str_t args, void *user)
+{
+  (void)h;
+  (void)name;
+  (void)args;
+  (void)user;
+
+  cheats_toggle_free_camera(&g_cheats);
+}
+
+static void MOD_CALL
 cheats_cmd_unlock(mod_handle_t h, str_t name, str_t args, void *user)
 {
   (void)h;
@@ -3485,6 +3742,10 @@ cheats_tick(mod_handle_t h, float delta)
     }
   }
 
+  if (keybind_is_pressed(mod_manager_cfg_get_keybind(&globals.mod_manager, cheats->cfg.free_camera_keybind_h))) {
+    cheats_toggle_free_camera(cheats);
+  }
+
   if (mod_manager_cfg_get_bool(&globals.mod_manager, cheats->cfg.skip_dialog_h)) {
     cheats_skip_dialog();
   }
@@ -3591,6 +3852,17 @@ register_builtin_cheats(mod_manager_t *manager)
       .val = {
         .boolean = {
           .default_val = true,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_KEYBIND,
+      .id          = STR_CLIT(CFG_FREE_CAMERA_KEYBIND),
+      .label       = STR_CLIT("Free camera"),
+      .description = STR_CLIT("Turns the free camera on and off"),
+      .val = {
+        .keybind = {
+          .default_val = keybind_parse(STR_LIT("F6 | Select+RS"), KEYBIND_NULL),
         },
       },
     },
