@@ -3526,6 +3526,33 @@ cheats_is_special_attack(int category)
   return strcmp(g_item_categories[category].prefix, "Inventory.SpecialAttack.") == 0;
 }
 
+#define CHEATS_ROW_HEIGHT 24.0f
+
+static void
+cheats_rows_in_view(struct nk_context *ctx, int count, int *first, int *last)
+{
+  const struct nk_panel *layout = ctx->current->layout;
+  float                  step   = CHEATS_ROW_HEIGHT + ctx->style.window.spacing.y;
+  float                  top    = layout->at_y + layout->row.height - (float)*layout->offset_y;
+  int                    margin = 3;
+
+  *first = NK_CLAMP(0, (int)floorf((layout->clip.y - top) / step) - margin, count);
+  *last  = NK_CLAMP(*first, (int)ceilf((layout->clip.y + layout->clip.h - top) / step) + margin, count);
+}
+
+static void
+cheats_skip_rows(struct nk_context *ctx, int rows)
+{
+  if (rows <= 0) {
+    return;
+  }
+
+  float spacing = ctx->style.window.spacing.y;
+
+  nk_layout_row_dynamic(ctx, (float)rows * (CHEATS_ROW_HEIGHT + spacing) - spacing, 1);
+  nk_spacer(ctx);
+}
+
 static void
 cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
 {
@@ -3550,9 +3577,24 @@ cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
     }
   }
 
+  int rows = 0;
   for (int i = 0; i < cheats->item_count; ++i) {
+    rows += cheats->items[i].category == category;
+  }
+
+  int first = 0;
+  int last  = 0;
+  cheats_rows_in_view(ctx, rows, &first, &last);
+  cheats_skip_rows(ctx, first);
+
+  for (int i = 0, row = -1; i < cheats->item_count; ++i) {
     cheats_item_t *item = &cheats->items[i];
     if (item->category != category) {
+      continue;
+    }
+
+    row += 1;
+    if (row < first || row >= last) {
       continue;
     }
 
@@ -3561,7 +3603,7 @@ cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
       is_worn = unreal_fname_equal(worn[w], item->id.tag_name, false);
     }
 
-    nk_layout_row_template_begin(ctx, 24.0f);
+    nk_layout_row_template_begin(ctx, CHEATS_ROW_HEIGHT);
     nk_layout_row_template_push_dynamic(ctx);
     nk_layout_row_template_push_dynamic(ctx);
     nk_layout_row_template_push_static(ctx, costume || attack ? 100.0f : 140.0f);
@@ -3646,6 +3688,8 @@ cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
 
     nk_nav_set_region(ctx, count_region);
   }
+
+  cheats_skip_rows(ctx, rows - last);
 }
 
 static void
