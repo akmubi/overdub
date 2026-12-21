@@ -31126,7 +31126,11 @@ nk_do_edit(nk_flags                   *state,
 
         case NK_STYLE_ITEM_COLOR:
           nk_fill_rect(out, bounds, style->rounding, nk_rgb_factor(background->data.color, style->color_factor));
-          nk_stroke_rect(out, bounds, style->rounding, style->border, nk_rgb_factor(style->border_color, style->color_factor));
+          if (edit->active && out->context) {
+            nk_stroke_rect(out, bounds, style->rounding, NK_MAX(style->border, 1.0f), out->context->style.nav_active);
+          } else {
+            nk_stroke_rect(out, bounds, style->rounding, style->border, nk_rgb_factor(style->border_color, style->color_factor));
+          }
           break;
       }
     }
@@ -31971,8 +31975,14 @@ nk_property_behavior(nk_flags                   *ws,
   if (*state == NK_PROPERTY_DRAG) {
     nk_drag_behavior(ws, in, property, variant, inc_per_pixel);
 
-    if (!(*ws & NK_WIDGET_STATE_ACTIVED)) {
+    if (!(*ws & NK_WIDGET_STATE_ACTIVED) && !in) {
       *state = NK_PROPERTY_DEFAULT;
+    } else if (!(*ws & NK_WIDGET_STATE_ACTIVED)) {
+      const struct nk_mouse_button *button = &in->mouse.buttons[NK_BUTTON_LEFT];
+      float   moved = NK_ABS(in->mouse.pos.x - button->clicked_pos.x) + NK_ABS(in->mouse.pos.y - button->clicked_pos.y);
+      nk_bool click = !button->down && moved <= 3.0f && NK_INBOX(in->mouse.pos.x, in->mouse.pos.y, property.x, property.y, property.w, property.h);
+
+      *state = click ? NK_PROPERTY_EDIT : NK_PROPERTY_DEFAULT;
     }
   }
 }

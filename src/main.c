@@ -802,6 +802,12 @@ bool __fastcall
 process_mouse_move_event_hook(void *self, fpointer_event_t mouse_event, bool is_synthetic)
 {
   input_event_t input_event = input_event_from_pointer_event(INPUT_EVENT_MOUSE_MOVE, &mouse_event);
+
+  if (is_synthetic) {
+    input_event.delta_x = 0.0f;
+    input_event.delta_y = 0.0f;
+  }
+
   if (on_input_event(&input_event)) {
     return true;
   }

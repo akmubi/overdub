@@ -9,6 +9,7 @@
 #include "log.h"
 #include "ui_nuklear.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,15 @@
 #define CFG_GOD_MODE              "god-mode"
 #define CFG_INFINITE_HEALTH       "infinite-health"
 #define CFG_INFINITE_REVERB       "infinite-reverb-gauge"
+#define CFG_SCORE_MULTIPLIER      "score-multiplier"
+#define CFG_PLAYER_DAMAGE         "player-damage-multiplier"
+#define CFG_ENEMY_DAMAGE          "enemy-damage-multiplier"
+#define CFG_LOCK_BATTLE_TIMER     "lock-battle-timer"
+#define CFG_PERFECT_ACCURACY      "perfect-accuracy"
+#define CFG_ENEMY_HEALTH          "enemy-health-multiplier"
+#define CFG_RHYTHM_RANK           "rhythm-rank-multiplier"
+#define CFG_FREE_CAMERA_SPEED     "free-camera-speed"
+#define CFG_FREE_CAMERA_FOV       "free-camera-fov"
 #define MOD_ID                    "cheats"
 
 typedef enum {
@@ -176,6 +186,15 @@ struct cheats_cfg_s {
   mod_cfg_handle_t god_mode_h;
   mod_cfg_handle_t infinite_health_h;
   mod_cfg_handle_t infinite_reverb_h;
+  mod_cfg_handle_t score_multiplier_h;
+  mod_cfg_handle_t player_damage_h;
+  mod_cfg_handle_t enemy_damage_h;
+  mod_cfg_handle_t lock_battle_timer_h;
+  mod_cfg_handle_t perfect_accuracy_h;
+  mod_cfg_handle_t enemy_health_h;
+  mod_cfg_handle_t rhythm_rank_h;
+  mod_cfg_handle_t free_camera_speed_h;
+  mod_cfg_handle_t free_camera_fov_h;
 };
 
 typedef struct cheats_checkpoint_s cheats_checkpoint_t;
@@ -251,12 +270,10 @@ typedef void(__fastcall *cheats_set_flag_fn_t)(uobject_t *manager, uint8_t conta
 
 typedef void(__fastcall *cheats_equip_controller_fn_t)(uobject_t *manager);
 typedef bool(__fastcall *cheats_equip_fn_t           )(uobject_t *controller, uint8_t wearer, uobject_t *costume);
-typedef int (__fastcall *cheats_remove_listener_fn_t )(uint64_t game_object);
+typedef uint8_t(__fastcall *cheats_equip_attack_fn_t )(uobject_t *controller, fgameplay_tag_t *tag, int32_t slot);
 
 /* EHbkProductStateType::Purchased */
 #define CHEATS_PRODUCT_PURCHASED 4
-
-#define CHEATS_FREE_CAMERA_TALKS (4)
 
 typedef struct cheats_s cheats_t;
 struct cheats_s {
@@ -306,13 +323,16 @@ struct cheats_s {
   int                  teleport_request; // checkpoint + 1, taken on the next tick
   bool                 teleport_saving;
   fweak_object_ptr_t   free_camera_weak;
-  fweak_object_ptr_t   free_camera_talks[CHEATS_FREE_CAMERA_TALKS];
-  bool                 free_camera_talk_blocked[CHEATS_FREE_CAMERA_TALKS];
-  int                  free_camera_talk_count;
-  fweak_object_ptr_t   free_camera_left_talks[CHEATS_FREE_CAMERA_TALKS];
-  int                  free_camera_left_count;
   bool                 free_camera_on;
-  uclass_t            *talk_manager_cls;
+  bool                 free_camera_has_view;
+  float                free_camera_location[3];
+  float                free_camera_rotation[3];
+  float                free_camera_mouse_x;
+  float                free_camera_mouse_y;
+  bool                 free_camera_cursor_seen;
+  uint32_t             free_camera_cursor_x;
+  uint32_t             free_camera_cursor_y;
+  uint64_t             free_camera_time_us;
   bool                 teleport_saw_save;
   int                  teleport_frames;
   bool                 god_mode_on;
@@ -322,17 +342,110 @@ struct cheats_s {
   cheats_equip_controller_fn_t equip_create;
   cheats_equip_controller_fn_t equip_release;
   cheats_equip_fn_t            equip;
-
-  cheats_remove_listener_fn_t remove_listener;
+  cheats_equip_attack_fn_t     equip_attack;
 
   /* the player whose reactions that break super armor are put away, and how many there were */
   uobject_t *god_player;
   fweak_object_ptr_t god_player_weak;
   int32_t    god_reaction_tags;
   int32_t    god_reaction_parents;
+
+  /* where the battle manager keeps its score scale and the result of the battle going on */
+  int32_t    score_scale_offset;
+  int32_t    battle_result_offset;
+  uobject_t *battle_manager;
+  double     battle_manager_search_time;
+  bool       score_scale_on;
+
+  /* the battle settings, read once a tick for the hooks */
+  float      score_multiplier;
+  float      player_damage_multiplier;
+  float      enemy_damage_multiplier;
+  float      enemy_health_multiplier;
+  float      rhythm_rank_multiplier;
+  bool       lock_battle_timer;
+  bool       perfect_accuracy;
+  uobject_t *player_health[2]; // the player's health components: what hurts them is the enemies' damage
+  uobject_t *undead_checked;   // the player's health component the undead flag was last set on
 };
 
 static cheats_t g_cheats = {0};
+
+/* FHbkBattleResultParam */
+#define CHEATS_RESULT_BATTLE_TIME   0x10
+#define CHEATS_RESULT_ACTION_INPUTS 0x18
+#define CHEATS_RESULT_JUST_TIMINGS  0x1C
+#define CHEATS_RESULT_SIZE          0x3C
+
+typedef float(__fastcall *cheats_add_health_fn_t  )(uobject_t *damage, float value);
+typedef void (__fastcall *cheats_end_battle_fn_t  )(uobject_t *manager, bool skip_result);
+typedef void (__fastcall *cheats_rhythm_meter_fn_t)(uobject_t *manager, uint8_t type, float amount);
+
+static cheats_add_health_fn_t   g_add_health_real   = NULL;
+static cheats_end_battle_fn_t   g_end_battle_real   = NULL;
+static cheats_rhythm_meter_fn_t g_rhythm_meter_real = NULL;
+
+typedef uint64_t(__fastcall *cheats_clock_fn_t)(void *self, float delta);
+
+static const struct {
+  const char *name;
+  const char *pattern;
+  uintptr_t   rva[3];
+  const char *field_pattern;
+  uintptr_t   field_rva[3];
+  int32_t     field_disp_at;
+  int32_t     field_offset;
+} g_clocks[] = {
+  {"the Rhythm Tower timer",             "40 53 48 83 EC 30 48 8B 01 48 8B D9 0F 29 74 24 20 0F 28 F1 FF 90 60 01 00 00 48 8B C8 E8 ? ? ? ? 48 85 C0 75 ? 32 C0",                   {0x01B73100, 0x01CE5FF0, 0x01C6AFA0}                                                                                                              },
+  {"the Spectra Room timer",             "40 53 48 83 EC 40 80 B9 C4 01 00 00 00 48 8B D9 0F 29 74 24 30 0F 28 F1 0F 84 ? ? ? ? 80 B9 51 02 00 00 01",                              {0x02056B50, 0x021C13C0, 0x021456D0}                                                                                                              },
+  {"the Power Up! Tower Up! clock",      "40 53 48 83 EC 30 48 8B D9 0F 29 74 24 20 48 63 49 78 45 32 C0 0F 28 F1 48 8D 41 26",                                                     {0x01B5C670, 0x01CCF550, 0x01C53FD0}, "83 7B 70 02 75 10 F3 0F 58 B3 ? ? ? ? F3 0F 11 B3",           {0x01B5C6FB, 0x01CCF5DB, 0x01C5405B}, 10     },
+  {"the Power Up! Tower Up! challenge",  "40 57 48 83 EC 30 48 8B 01 48 8B F9 0F 29 74 24 20 0F 28 F1 FF 90 60 01 00 00 48 8B C8 E8 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 80 B8 1D 07 00", {0x0201CA00, 0x021873A0, 0x0210B620}, NULL,                                                          {0},                                  0, 0x60},
+  {"the Power Up! Tower Up! air battle", "40 53 48 83 EC 40 83 79 54 02 48 8B D9 0F 29 74 24 30 0F 28 F1 0F 85 ? ? ? ? 80 79 53 00 0F 85",                                          {0x0201BC00, 0x021865A0, 0x0210A820}, NULL,                                                          {0},                                  0, 0x60},
+  {"the BPM Rush clock",                 "41 57 48 83 EC 40 0F 29 74 24 20 0F 28 F1 48 89 5C 24 50 48 89 74 24 60 48 8B F1 E8 ? ? ? ? 45 33 FF 41 8B DF 39 9E ? ? ? ? 0F 8E",       {0x0187CD20, 0x019F09D0, 0x01974850}, "44 38 BE ? ? ? ? 74 ? 0F 28 C6 F3 0F 58 86 ? ? ? ? 0F 2F 05", {0x0187CDF1, 0x019F0AA1, 0x01974921}, 16     },
+};
+
+static cheats_clock_fn_t g_clock_real[COUNTOF(g_clocks)];
+static int32_t           g_clock_field[COUNTOF(g_clocks)];
+
+static uint64_t
+cheats_clock(int clock, void *self, float delta)
+{
+  int32_t field = g_clock_field[clock];
+
+  if (!g_cheats.lock_battle_timer) {
+    return g_clock_real[clock](self, delta);
+  }
+
+  if (field <= 0) {
+    return g_clock_real[clock](self, 0.0f);
+  }
+
+  uint64_t result = g_clock_real[clock](self, delta);
+  *(float *)((uint8_t *)self + field) = 0.001f;
+  return result;
+}
+
+#define CHEATS_CLOCK_HOOK(N)                                                \
+  static uint64_t __fastcall cheats_clock_hook_##N(void *self, float delta) \
+  {                                                                         \
+    return cheats_clock(N, self, delta);                                    \
+  }
+
+CHEATS_CLOCK_HOOK(0)
+CHEATS_CLOCK_HOOK(1)
+CHEATS_CLOCK_HOOK(2)
+CHEATS_CLOCK_HOOK(3)
+CHEATS_CLOCK_HOOK(4)
+CHEATS_CLOCK_HOOK(5)
+
+static void *const g_clock_hooks[COUNTOF(g_clocks)] = {
+  (void *)cheats_clock_hook_0,
+  (void *)cheats_clock_hook_1,
+  (void *)cheats_clock_hook_2,
+  (void *)cheats_clock_hook_3,
+  (void *)cheats_clock_hook_4,
+  (void *)cheats_clock_hook_5,
+};
 
 typedef int64_t(__fastcall *cheats_pause_menu_fn_t)(uobject_t *menu, uint8_t *items, char unknown);
 #define CHEATS_PAUSE_ITEM_PHOTO_MODE 6
@@ -523,8 +636,6 @@ static bool
 cheats_call_set(uobject_t *self, str_t func, str_t param, int64_t value);
 static void
 cheats_toggle_free_camera(cheats_t *cheats);
-static uobject_t *
-cheats_free_camera_pawn(uobject_t *camera);
 static void
 cheats_end_tutorial_task(uobject_t *task);
 static bool
@@ -537,6 +648,20 @@ static void __fastcall
 cheats_tutorial_skip_tick_hook(uobject_t *task, float delta);
 static void __fastcall
 cheats_save_activate_hook(uobject_t *action);
+static bool
+cheats_skip_autosave(uobject_t *action);
+static float __fastcall
+cheats_add_health_hook(uobject_t *damage, float value);
+static void __fastcall
+cheats_end_battle_hook(uobject_t *manager, bool skip_result);
+static void __fastcall
+cheats_rhythm_meter_hook(uobject_t *manager, uint8_t type, float amount);
+static void
+cheats_update_undead(cheats_t *cheats);
+static void
+cheats_free_camera_view(cheats_t *cheats, ufunc_t *func, void *params);
+static void
+cheats_init_battle(mod_handle_t h, cheats_t *cheats);
 
 static bool MOD_CALL
 cheats_init(mod_handle_t h)
@@ -558,15 +683,31 @@ cheats_init(mod_handle_t h)
   cheats->cfg.god_mode_h              = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_GOD_MODE));
   cheats->cfg.infinite_health_h       = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_INFINITE_HEALTH));
   cheats->cfg.infinite_reverb_h       = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_INFINITE_REVERB));
+  cheats->cfg.score_multiplier_h      = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_SCORE_MULTIPLIER));
+  cheats->cfg.player_damage_h         = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_PLAYER_DAMAGE));
+  cheats->cfg.enemy_damage_h          = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_ENEMY_DAMAGE));
+  cheats->cfg.lock_battle_timer_h     = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_LOCK_BATTLE_TIMER));
+  cheats->cfg.perfect_accuracy_h      = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_PERFECT_ACCURACY));
+  cheats->cfg.enemy_health_h          = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_ENEMY_HEALTH));
+  cheats->cfg.rhythm_rank_h           = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_RHYTHM_RANK));
+  cheats->cfg.free_camera_speed_h     = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_FREE_CAMERA_SPEED));
+  cheats->cfg.free_camera_fov_h       = mod_cfg_get_by_id(&globals.mod_manager, h, STR_LIT(CFG_FREE_CAMERA_FOV));
+
+  cheats->score_multiplier         = 1.0f;
+  cheats->player_damage_multiplier = 1.0f;
+  cheats->enemy_damage_multiplier  = 1.0f;
+  cheats->enemy_health_multiplier  = 1.0f;
+  cheats->rhythm_rank_multiplier   = 1.0f;
+
+  cheats_init_battle(h, cheats);
 
   /* the offsets are read from the code that uses them: or byte [rdi+air], 1, comiss xmm7, [rbx+cooldown] and inc dword [rbx+chain] */
   void           *air_dash          = NULL;
   void           *dash_cooldown     = NULL;
   void           *dash_chain        = NULL;
-  sigscan_entry_t air_dash_sig      = SIG_ENTRY_DIRECT(air_dash, "0F B6 87 ? ? ? ? 80 8F ? ? ? ? 01 24 CF 0C 4C", 0x02143C4C, 0x020C752C);
-  sigscan_entry_t dash_cooldown_sig = SIG_ENTRY_DIRECT(dash_cooldown, "0F 57 FF 0F 2F BB ? ? ? ? 0F 82 ? ? ? ? 80 A3", 0x02142176, 0x020C5A56);
-  sigscan_entry_t dash_chain_sig    = SIG_ENTRY_DIRECT(dash_chain, "FF 83 ? ? ? ? 48 8B CB E8 ? ? ? ? 48 8B 16 48 8B C8 E8 ? ? ? ? 84 C0 74 ? 8B 83 ? ? ? ? 83 F8 04",
-                                                       0x0214297A, 0x020C625A);
+  sigscan_entry_t air_dash_sig      = SIG_ENTRY_DIRECT(air_dash,      "0F B6 87 ? ? ? ? 80 8F ? ? ? ? 01 24 CF 0C 4C",                                                    0x02143C4C, 0x020C752C, 0x01FD8E4C);
+  sigscan_entry_t dash_cooldown_sig = SIG_ENTRY_DIRECT(dash_cooldown, "0F 57 FF 0F 2F BB ? ? ? ? 0F 82 ? ? ? ? 80 A3",                                                    0x02142176, 0x020C5A56, 0x01FD7366);
+  sigscan_entry_t dash_chain_sig    = SIG_ENTRY_DIRECT(dash_chain,    "FF 83 ? ? ? ? 48 8B CB E8 ? ? ? ? 48 8B 16 48 8B C8 E8 ? ? ? ? 84 C0 74 ? 8B 83 ? ? ? ? 83 F8 04", 0x0214297A, 0x020C625A, 0x01FD7B83);
 
   if (mod_sigscan(&air_dash_sig) == SIG_ERR_OK && air_dash_sig.result_addr) {
     cheats->air_dash_offset = *(int32_t *)((uint8_t *)air_dash_sig.result_addr + 9);
@@ -593,7 +734,7 @@ cheats_init(mod_handle_t h)
   }
 
   void           *set_flag     = NULL;
-  sigscan_entry_t set_flag_sig = SIG_ENTRY_DIRECT(set_flag, "4C 8B DC 4D 89 43 18 53 41 57 48 83 EC 68 0F B6 C2 49 8B D9 45 0F B7 D0 4C 8B F9 49 89 6B 08", 0x020495B0);
+  sigscan_entry_t set_flag_sig = SIG_ENTRY_DIRECT(set_flag, "4C 8B DC 4D 89 43 18 53 41 57 48 83 EC 68 0F B6 C2 49 8B D9 45 0F B7 D0 4C 8B F9 49 89 6B 08", 0x020495B0, 0x01ED5570, 0x01FCB4B0);
 
   if (mod_sigscan(&set_flag_sig) == SIG_ERR_OK && set_flag_sig.result_addr) {
     cheats->set_flag = (cheats_set_flag_fn_t)set_flag_sig.result_addr;
@@ -602,17 +743,16 @@ cheats_init(mod_handle_t h)
   }
 
   void *jbox_play_music_addr = NULL;
-  sigscan_entry_t jbox_play_music_sig = SIG_ENTRY_DIRECT(jbox_play_music_addr,
-                                                          "48 89 5C 24 ? 48 89 7C 24 ? 41 56 48 83 EC ? 4C 8B F2 48 8B F9");
+  sigscan_entry_t jbox_play_music_sig = SIG_ENTRY_DIRECT(jbox_play_music_addr, "48 89 5C 24 ? 48 89 7C 24 ? 41 56 48 83 EC ? 4C 8B F2 48 8B F9", 0x01784340, 0x018F8040, 0x0187BD80);
   mod_sigscan(&jbox_play_music_sig);
   cheats->jbox.play_music = jbox_play_music_addr;
 
   void           *equip_create      = NULL;
   void           *equip_release     = NULL;
   void           *equip             = NULL;
-  sigscan_entry_t equip_create_sig  = SIG_ENTRY_DIRECT(equip_create, "40 57 48 81 EC 80 00 00 00 48 83 B9", 0x0D020710);
-  sigscan_entry_t equip_release_sig = SIG_ENTRY_DIRECT(equip_release, "40 53 48 83 EC 20 48 8B D9 48 8B 89 ? ? ? ? 48 85 C9 74 ? 80 B9 ? ? ? ? ? 75 ? 80 B9", 0x01E898A0);
-  sigscan_entry_t equip_sig         = SIG_ENTRY_DIRECT(equip, "4C 89 44 24 ? 48 89 4C 24 ? 55 41 55 41 56", 0x01E92FF0);
+  sigscan_entry_t equip_create_sig  = SIG_ENTRY_DIRECT(equip_create,  "40 57 48 81 EC 80 00 00 00 48 83 B9",                                                  0x0D020710, 0x01FFB0B0, 0x01F7C9B0);
+  sigscan_entry_t equip_release_sig = SIG_ENTRY_DIRECT(equip_release, "40 53 48 83 EC 20 48 8B D9 48 8B 89 ? ? ? ? 48 85 C9 74 ? 80 B9 ? ? ? ? ? 75 ? 80 B9", 0x01E898A0, 0x01FFAE30, 0x01F7C730);
+  sigscan_entry_t equip_sig         = SIG_ENTRY_DIRECT(equip,         "4C 89 44 24 ? 48 89 4C 24 ? 55 41 55 41 56",                                           0x01E92FF0, 0x02004A10, 0x01F862F0);
 
   if (mod_sigscan(&equip_create_sig) == SIG_ERR_OK && mod_sigscan(&equip_release_sig) == SIG_ERR_OK && mod_sigscan(&equip_sig) == SIG_ERR_OK) {
     cheats->equip_create  = (cheats_equip_controller_fn_t)equip_create_sig.result_addr;
@@ -622,31 +762,38 @@ cheats_init(mod_handle_t h)
     LOG_WARN("cheats: the costume shop's equip code was not found, costumes can not be worn from here");
   }
 
-  void           *remove_listener     = NULL;
-  sigscan_entry_t remove_listener_sig = SIG_ENTRY_DIRECT(remove_listener, "40 53 48 83 EC 20 48 8B D9 48 8B 0D ? ? ? ? 8B 41 ? 3D FF FF 00 00 77 ? 83 F8 1C 73 ? B8 1F 00 00 00 48 83 C4 20 5B C3 BA 10 00 00 00 44 8D 42 ? E8 ? ? ? ? 48 85 C0 74 ? C7 40 ? ? ? ? ? B9 FF FF FF FF C7 40 ? ? ? ? ? 48 89 58 ? 48 8B 15 ? ? ? ? F0 0F C1 8A", 0x04D11290);
+  void           *equip_attack     = NULL;
+  sigscan_entry_t equip_attack_sig = SIG_ENTRY_DIRECT(equip_attack, "48 89 5C 24 08 48 89 7C 24 10 4C 8B 89 ? ? ? ? 48 8B FA 48 63 81 ? ? ? ? 48 8B D9 4D 8D 1C C1 4D 3B CB 74 ? 4C 8B 12 66 0F 1F 44 00 00 49 8B 01 4C 39 50 28 74", 0x01E92A70, 0x02004490, 0x01F85D70);
 
-  if (mod_sigscan(&remove_listener_sig) == SIG_ERR_OK) {
-    cheats->remove_listener = (cheats_remove_listener_fn_t)remove_listener_sig.result_addr;
+  if (cheats->equip_create && mod_sigscan(&equip_attack_sig) == SIG_ERR_OK) {
+    cheats->equip_attack = (cheats_equip_attack_fn_t)equip_attack_sig.result_addr;
   } else {
-    LOG_WARN("cheats: Wwise's RemoveDefaultListener was not found, the free camera will make the game louder");
+    LOG_WARN("cheats: the store's special attack slots were not found, special attacks can not be equipped from here");
   }
 
   void           *save_activate     = NULL;
   void           *save_complete     = NULL;
   sigscan_entry_t save_activate_sig = SIG_ENTRY_DIRECT(save_activate, "40 53 56 57 48 83 EC 30 48 89 CE", 0x0D7264B0);
-  sigscan_entry_t save_complete_sig = SIG_ENTRY_DIRECT(save_complete, "48 89 5C 24 ? 57 48 83 EC 20 48 83 79 ? ? 0F B6 FA 48 8B D9 74 ? 48 8B 49 ? E8 ? ? ? ? 48 85 C0 74 ? 48 8B C8 E8 ? ? ? ? 4C 8B C0 48 85 C0 74 ? 8B 40 ? 3B 05 ? ? ? ? 7D ? 99 0F B7 D2 03 C2", 0x020348B0);
+  sigscan_entry_t save_complete_sig = SIG_ENTRY_DIRECT(save_complete, "48 89 5C 24 ? 57 48 83 EC 20 48 83 79 ? ? 0F B6 FA 48 8B D9 74 ? 48 8B 49 ? E8 ? ? ? ? 48 85 C0 74 ? 48 8B C8 E8 ? ? ? ? 4C 8B C0 48 85 C0 74 ? 8B 40 ? 3B 05 ? ? ? ? 7D ? 99 0F B7 D2 03 C2", 0x020348B0, 0x0219F260, 0x02123520);
 
-  if (mod_sigscan(&save_complete_sig) == SIG_ERR_OK && save_complete_sig.result_addr && mod_sigscan(&save_activate_sig) == SIG_ERR_OK &&
-      save_activate_sig.result_addr &&
-      mod_hook_create(h, save_activate_sig.result_addr, (void *)cheats_save_activate_hook, (void **)&g_save_activate_real) &&
-      mod_hook_enable(h, save_activate_sig.result_addr)) {
+  if (mod_sigscan(&save_complete_sig) == SIG_ERR_OK && save_complete_sig.result_addr) {
     g_save_complete = (cheats_save_complete_fn_t)save_complete_sig.result_addr;
-  } else {
+  }
+
+  if (g_save_complete &&
+      mod_sigscan(&save_activate_sig) == SIG_ERR_OK &&
+      save_activate_sig.result_addr &&
+      (!mod_hook_create(h, save_activate_sig.result_addr, (void *)cheats_save_activate_hook, (void **)&g_save_activate_real) ||
+       !mod_hook_enable(h, save_activate_sig.result_addr))) {
+    g_save_activate_real = NULL;
+  }
+
+  if (!g_save_complete) {
     LOG_WARN("cheats: the game's save code was not found, autosaves can not be turned off");
   }
 
   void           *tutorial_skip     = NULL;
-  sigscan_entry_t tutorial_skip_sig = SIG_ENTRY_DIRECT(tutorial_skip, "40 55 56 48 8D 6C 24 ? 48 81 EC E8 00 00 00 0F B6 81", 0x01B3F8F0);
+  sigscan_entry_t tutorial_skip_sig = SIG_ENTRY_DIRECT(tutorial_skip, "40 55 56 48 8D 6C 24 ? 48 81 EC E8 00 00 00 0F B6 81", 0x01B3F8F0, 0x01CB2930, 0x01C373B0);
 
   if (mod_sigscan(&tutorial_skip_sig) != SIG_ERR_OK || !tutorial_skip_sig.result_addr ||
       !mod_hook_create(h, tutorial_skip_sig.result_addr, (void *)cheats_tutorial_skip_tick_hook, (void **)&g_tutorial_skip_tick_real) ||
@@ -655,7 +802,7 @@ cheats_init(mod_handle_t h)
   }
 
   void           *pause_menu     = NULL;
-  sigscan_entry_t pause_menu_sig = SIG_ENTRY_DIRECT(pause_menu, "48 8B C4 44 88 40 18 48 89 48 08 57 48 81 EC 80 00 00 00 48 89 58 10 48 8B F9 4C 89 60 E0 45 0F B6 E0", 0x01E06B00);
+  sigscan_entry_t pause_menu_sig = SIG_ENTRY_DIRECT(pause_menu, "48 8B C4 44 88 40 18 48 89 48 08 57 48 81 EC 80 00 00 00 48 89 58 10 48 8B F9 4C 89 60 E0 45 0F B6 E0", 0x01E06B00, 0x01F784E0, 0x01EF9A10);
 
   if (mod_sigscan(&pause_menu_sig) != SIG_ERR_OK || !pause_menu_sig.result_addr ||
       !mod_hook_create(h, pause_menu_sig.result_addr, (void *)cheats_pause_menu_hook, (void **)&g_pause_menu_real) ||
@@ -702,7 +849,7 @@ cheats_process_event_pre(mod_handle_t h, uobject_t *self, ufunc_t *func, void *p
 
   cheats_t *cheats = &g_cheats;
 
-  if (cheats->free_camera_on && (ufunc_is(func, STR_LIT("RecieveTalkSessionEnd")) || ufunc_is(func, STR_LIT("Blueprint_StartToLeaveMap")))) {
+  if (cheats->free_camera_on && ufunc_is(func, STR_LIT("Blueprint_StartToLeaveMap"))) {
     cheats_toggle_free_camera(cheats);
   }
 
@@ -729,6 +876,10 @@ cheats_process_event_post(mod_handle_t h, uobject_t *self, ufunc_t *func, void *
 
   cheats_t *cheats = &g_cheats;
 
+  if (cheats->free_camera_on && self == unreal_fweak_object_resolve(cheats->free_camera_weak) && ufunc_is(func, STR_LIT("BlueprintModifyCamera"))) {
+    cheats_free_camera_view(cheats, func, params);
+  }
+
   if (should_disable_tutorials(cheats) && uobject_class_is(self, STR_LIT("DrawNewTutorial_UI_C")) && ufunc_is(func, STR_LIT("Construct"))) {
     cheats->tutorial_close_ticks = 2;
   }
@@ -748,6 +899,22 @@ cheats_process_event_post(mod_handle_t h, uobject_t *self, ufunc_t *func, void *
       }
     }
   }
+}
+
+static bool
+cheats_ufunction_invoke_pre(mod_handle_t h, ufunc_t *func, uobject_t *self, fframe_t *stack, void *result)
+{
+  (void)h;
+  (void)result;
+
+  if (g_save_activate_real || !ufunc_is(func, STR_LIT("Activate")) || !uobject_class_is(self, STR_LIT("HbkSaveGameBlueprintAsyncSaveGame")) || !cheats_skip_autosave(self)) {
+    return false;
+  }
+
+  if (stack && stack->code) {
+    stack->code += 1;
+  }
+  return true;
 }
 
 static void
@@ -1314,19 +1481,14 @@ cheats_god_mode(cheats_t *cheats, bool enable)
   }
 
   cheats_god_reactions(cheats, player, enable);
+  cheats_update_undead(cheats);
 
-  ustruct_t *type         = (ustruct_t *)damage->cls;
-  fprop_t   *undead       = NULL;
-  fprop_t   *list_prop    = NULL;
-  void      *undead_value = cheats_prop_ptr(damage, type, STR_LIT("bUnDeadMode"), &undead);
-  float     *health       = cheats_prop_ptr(damage, type, STR_LIT("CurrentHealth"), NULL);
-  float     *maximum      = cheats_prop_ptr(damage, type, STR_LIT("MaxHealth"), NULL);
+  ustruct_t *type      = (ustruct_t *)damage->cls;
+  fprop_t   *list_prop = NULL;
+  float     *health    = cheats_prop_ptr(damage, type, STR_LIT("CurrentHealth"), NULL);
+  float     *maximum   = cheats_prop_ptr(damage, type, STR_LIT("MaxHealth"), NULL);
 
   TARRAY(uint8_t) *list = cheats_prop_ptr(damage, type, STR_LIT("DamageCorrectionList"), &list_prop);
-
-  if (undead_value) {
-    unreal_fprop_write_bool(undead, undead_value, enable);
-  }
 
   /* set through the game's own setter, which copies the list */
   cheats_call_t call;
@@ -1458,6 +1620,26 @@ cheats_player_damage(cheats_t *cheats)
   return cheats_object_prop(player, STR_LIT("HbkDamage"));
 }
 
+static void
+cheats_update_undead(cheats_t *cheats)
+{
+  bool       on           = mod_manager_cfg_get_bool(&globals.mod_manager, cheats->cfg.god_mode_h) ||
+                            mod_manager_cfg_get_bool(&globals.mod_manager, cheats->cfg.infinite_health_h);
+  uobject_t *components[] = {
+    cheats_player_damage(cheats),
+    cheats_object_prop(cheats_player_character(cheats), STR_LIT("HbkDamage")),
+  };
+
+  for (int i = 0; i < COUNTOF(components); ++i) {
+    fprop_t *undead = NULL;
+    void    *value  = components[i] ? cheats_prop_ptr(components[i], (ustruct_t *)components[i]->cls, STR_LIT("bUnDeadMode"), &undead) : NULL;
+
+    if (value) {
+      unreal_fprop_write_bool(undead, value, on);
+    }
+  }
+}
+
 /* Hits land and hurt as usual, but the player can not die and the health is filled up again at once */
 static void
 cheats_infinite_health(cheats_t *cheats, bool enable)
@@ -1467,16 +1649,11 @@ cheats_infinite_health(cheats_t *cheats, bool enable)
     return;
   }
 
-  ustruct_t *type         = (ustruct_t *)damage->cls;
-  fprop_t   *undead       = NULL;
-  void      *undead_value = cheats_prop_ptr(damage, type, STR_LIT("bUnDeadMode"), &undead);
-  float     *health       = cheats_prop_ptr(damage, type, STR_LIT("CurrentHealth"), NULL);
-  float     *maximum      = cheats_prop_ptr(damage, type, STR_LIT("MaxHealth"), NULL);
+  cheats_update_undead(cheats);
 
-  /* god mode keeps the player alive on its own */
-  if (undead_value && (enable || !mod_manager_cfg_get_bool(&globals.mod_manager, cheats->cfg.god_mode_h))) {
-    unreal_fprop_write_bool(undead, undead_value, enable);
-  }
+  ustruct_t *type    = (ustruct_t *)damage->cls;
+  float     *health  = cheats_prop_ptr(damage, type, STR_LIT("CurrentHealth"), NULL);
+  float     *maximum = cheats_prop_ptr(damage, type, STR_LIT("MaxHealth"), NULL);
 
   cheats_call_t call;
   if (enable && health && maximum && *health < *maximum && cheats_call_begin(&call, damage, STR_LIT("AddHealth"))) {
@@ -1563,6 +1740,216 @@ cheats_infinite_reverb(cheats_t *cheats)
       cheats_redraw_reverb(cheats, cheats_call_int(gauge, STR_LIT("GetAccumulatedGaugeCount")));
     }
   }
+}
+
+static bool
+cheats_hook(mod_handle_t h, void *target, void *detour, void **original)
+{
+  return target && mod_hook_create(h, target, detour, original) && mod_hook_enable(h, target);
+}
+
+static void
+cheats_init_battle(mod_handle_t h, cheats_t *cheats)
+{
+  void           *battle_result     = NULL;
+  void           *score_scale       = NULL;
+  sigscan_entry_t battle_result_sig = SIG_ENTRY_DIRECT(battle_result, "48 8D B7 ? ? ? ? 0F 29 70 ? 0F 57 F6 0F 29 78 ? F3 0F 10 3D ? ? ? ? 44 88 A7 ? ? ? ? 8B 87 ? ? ? ? C7 87 ? ? ? ? 00 00 C8 42 85 C0 7E ? 66 0F 6E 8F", 0x01EAAE47, 0x0201E8C7, 0x01FA0317);
+  sigscan_entry_t score_scale_sig   = SIG_ENTRY_DIRECT(score_scale,   "48 8D 8F ? ? ? ? 8B 41 0C 44 89 79 08 4C 8B B4 24 ? ? ? ? 85 C0 79 05 E8 ? ? ? ? 48 8B 07 48 8B CF C7 87 ? ? ? ? 00 00 80 3F FF 90",                  0x01EAC3C8, 0x0201FE48, 0x01FA1898);
+
+  if (mod_sigscan(&battle_result_sig) == SIG_ERR_OK && battle_result_sig.result_addr) {
+    uint8_t *code   = battle_result_sig.result_addr;
+    int32_t  result = *(int32_t *)(code + 0x03);
+    int32_t  inputs = *(int32_t *)(code + 0x23);
+    int32_t  just   = *(int32_t *)(code + 0x39);
+
+    if (inputs == result + CHEATS_RESULT_ACTION_INPUTS && just == result + CHEATS_RESULT_JUST_TIMINGS) {
+      cheats->battle_result_offset = result;
+    }
+  }
+
+  if (mod_sigscan(&score_scale_sig) == SIG_ERR_OK && score_scale_sig.result_addr) {
+    cheats->score_scale_offset = *(int32_t *)((uint8_t *)score_scale_sig.result_addr + 0x27);
+  }
+
+  if (cheats->battle_result_offset <= 0) {
+    LOG_WARN("cheats: the battle results were not found, the battle timer and the accuracy can not be locked");
+  }
+
+  if (cheats->score_scale_offset <= 0) {
+    LOG_WARN("cheats: the battle score scale was not found, the score multiplier is off");
+  }
+
+  void           *add_health     = NULL;
+  void           *end_battle     = NULL;
+  sigscan_entry_t add_health_sig = SIG_ENTRY_DIRECT(add_health, "40 53 48 83 EC 50 0F 29 74 24 ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 44 24 ? 80 B9 C1 01 00 00 00 0F 28 E1 F3 0F 10 99 98 01 00 00 48 8B D9 F3 0F 11 99 9C 01 00 00", 0x01933BB0, 0x01AA7320, 0x01A2B730);
+  sigscan_entry_t end_battle_sig = SIG_ENTRY_DIRECT(end_battle, "48 8B C4 55 57 41 55 48 8D 68 ? 48 81 EC C0 00 00 00 80 B9 ? ? 00 00 00 44 0F B6 EA 48 8B F9 0F 84",                                                             0x01EAADF0, 0x0201E870, 0x01FA02C0);
+
+  if (mod_sigscan(&add_health_sig) != SIG_ERR_OK || !cheats_hook(h, add_health_sig.result_addr, (void *)cheats_add_health_hook, (void **)&g_add_health_real)) {
+    LOG_WARN("cheats: the health code was not found, the damage multipliers are off");
+  }
+
+  if (cheats->battle_result_offset > 0 &&
+      (mod_sigscan(&end_battle_sig) != SIG_ERR_OK || !cheats_hook(h, end_battle_sig.result_addr, (void *)cheats_end_battle_hook, (void **)&g_end_battle_real))) {
+    LOG_WARN("cheats: the end of a battle was not found, the last frame of a battle may still count");
+  }
+
+  void           *rhythm_meter     = NULL;
+  sigscan_entry_t rhythm_meter_sig = SIG_ENTRY_DIRECT(rhythm_meter, "48 89 5C 24 08 57 48 83 EC 40 0F 29 74 24 30 0F 28 C2 0F 54 05 ? ? ? ? 0F 28 F2 0F 29 7C 24 20 0F B6 FA 0F 57 FF 48 8B D9 0F 2F C7 0F 86 ? ? ? ? 48 8B 81 ? ? ? ? 48 85 C0", 0x01EAF300, 0x02022D80, 0x01FA4880);
+
+  if (mod_sigscan(&rhythm_meter_sig) != SIG_ERR_OK || !cheats_hook(h, rhythm_meter_sig.result_addr, (void *)cheats_rhythm_meter_hook, (void **)&g_rhythm_meter_real)) {
+    LOG_WARN("cheats: the rhythm meter was not found, the rhythm rank multiplier is off");
+  }
+
+  for (int i = 0; i < COUNTOF(g_clocks); ++i) {
+    void           *clock     = NULL;
+    sigscan_entry_t clock_sig = SIG_ENTRY_DIRECT(clock, g_clocks[i].pattern, g_clocks[i].rva[0], g_clocks[i].rva[1], g_clocks[i].rva[2]);
+
+    clock_sig.name   = g_clocks[i].name;
+    g_clock_field[i] = g_clocks[i].field_offset;
+
+    if (g_clocks[i].field_pattern) {
+      void           *field     = NULL;
+      sigscan_entry_t field_sig = SIG_ENTRY_DIRECT(field, g_clocks[i].field_pattern, g_clocks[i].field_rva[0], g_clocks[i].field_rva[1], g_clocks[i].field_rva[2]);
+
+      field_sig.name = "the field of a clock";
+
+      if (mod_sigscan(&field_sig) != SIG_ERR_OK || !field_sig.result_addr) {
+        LOG_WARN("cheats: the field of %s was not found, it can not be locked", g_clocks[i].name);
+        continue;
+      }
+
+      g_clock_field[i] = *(int32_t *)((uint8_t *)field_sig.result_addr + g_clocks[i].field_disp_at);
+    }
+
+    if (mod_sigscan(&clock_sig) != SIG_ERR_OK || !cheats_hook(h, clock_sig.result_addr, g_clock_hooks[i], (void **)&g_clock_real[i])) {
+      LOG_WARN("cheats: %s was not found, it can not be locked", g_clocks[i].name);
+    }
+  }
+}
+
+static uobject_t *
+cheats_battle_manager(cheats_t *cheats)
+{
+  if (cheats->battle_manager && unreal_uobject_is_valid(cheats->battle_manager)) {
+    return cheats->battle_manager;
+  }
+
+  cheats->battle_manager = NULL;
+
+  double now = (double)time_now_us() / 1e6;
+  if (now - cheats->battle_manager_search_time < 1.0) {
+    return NULL;
+  }
+
+  cheats->battle_manager_search_time = now;
+
+  uobject_t *manager = cheats_find_live(STR_LIT("HbkBattleManager"));
+  int32_t    end     = MAX_VAL(cheats->battle_result_offset + CHEATS_RESULT_SIZE, cheats->score_scale_offset + 4);
+
+  if (manager && ((ustruct_t *)manager->cls)->props_size >= end) {
+    cheats->battle_manager = manager;
+  }
+
+  return cheats->battle_manager;
+}
+
+static void
+cheats_fix_battle_result(cheats_t *cheats, uobject_t *manager)
+{
+  if (cheats->battle_result_offset <= 0) {
+    return;
+  }
+
+  uint8_t *result = (uint8_t *)manager + cheats->battle_result_offset;
+
+  if (cheats->lock_battle_timer) {
+    *(float *)(result + CHEATS_RESULT_BATTLE_TIME) = 0.0f;
+  }
+
+  int32_t *inputs = (int32_t *)(result + CHEATS_RESULT_ACTION_INPUTS);
+  int32_t *just   = (int32_t *)(result + CHEATS_RESULT_JUST_TIMINGS);
+
+  if (cheats->perfect_accuracy && *just < *inputs) {
+    *just = *inputs;
+  }
+}
+
+static void
+cheats_battle_tick(cheats_t *cheats)
+{
+  mod_manager_t *manager = &globals.mod_manager;
+
+  cheats->score_multiplier         = mod_manager_cfg_get_float(manager, cheats->cfg.score_multiplier_h);
+  cheats->player_damage_multiplier = mod_manager_cfg_get_float(manager, cheats->cfg.player_damage_h);
+  cheats->enemy_damage_multiplier  = mod_manager_cfg_get_float(manager, cheats->cfg.enemy_damage_h);
+  cheats->lock_battle_timer        = mod_manager_cfg_get_bool (manager, cheats->cfg.lock_battle_timer_h);
+  cheats->perfect_accuracy         = mod_manager_cfg_get_bool (manager, cheats->cfg.perfect_accuracy_h);
+  cheats->enemy_health_multiplier  = mod_manager_cfg_get_float(manager, cheats->cfg.enemy_health_h);
+  cheats->rhythm_rank_multiplier   = mod_manager_cfg_get_float(manager, cheats->cfg.rhythm_rank_h);
+
+  bool damage_scaled = cheats->player_damage_multiplier != 1.0f || cheats->enemy_damage_multiplier != 1.0f || cheats->enemy_health_multiplier != 1.0f;
+
+  cheats->player_health[0] = damage_scaled ? cheats_player_damage(cheats) : NULL;
+  cheats->player_health[1] = damage_scaled ? cheats_object_prop(cheats_player_character(cheats), STR_LIT("HbkDamage")) : NULL;
+
+  bool score_scaled = cheats->score_scale_offset > 0 && cheats->score_multiplier != 1.0f;
+  if (!score_scaled && !cheats->score_scale_on && !cheats->lock_battle_timer && !cheats->perfect_accuracy) {
+    return;
+  }
+
+  uobject_t *battle = cheats_battle_manager(cheats);
+  if (!battle) {
+    return;
+  }
+
+  if (score_scaled || cheats->score_scale_on) {
+    *(float *)((uint8_t *)battle + cheats->score_scale_offset) = score_scaled ? cheats->score_multiplier : 1.0f;
+    cheats->score_scale_on = score_scaled;
+  }
+
+  cheats_fix_battle_result(cheats, battle);
+}
+
+static float __fastcall
+cheats_add_health_hook(uobject_t *damage, float value)
+{
+  cheats_t *cheats = &g_cheats;
+
+  if (cheats->inited && value < 0.0f) {
+    bool player = damage == cheats->player_health[0] || damage == cheats->player_health[1];
+
+    if (player) {
+      value *= cheats->enemy_damage_multiplier;
+    } else if (cheats->enemy_health_multiplier > 0.0f) {
+      value *= cheats->player_damage_multiplier / cheats->enemy_health_multiplier;
+    }
+  }
+
+  return g_add_health_real(damage, value);
+}
+
+static void __fastcall
+cheats_rhythm_meter_hook(uobject_t *manager, uint8_t type, float amount)
+{
+  cheats_t *cheats = &g_cheats;
+
+  if (cheats->inited && amount > 0.0f) {
+    amount *= cheats->rhythm_rank_multiplier;
+  }
+
+  g_rhythm_meter_real(manager, type, amount);
+}
+
+static void __fastcall
+cheats_end_battle_hook(uobject_t *manager, bool skip_result)
+{
+  cheats_t *cheats = &g_cheats;
+
+  if (cheats->inited && manager == cheats->battle_manager) {
+    cheats_fix_battle_result(cheats, manager);
+  }
+
+  g_end_battle_real(manager, skip_result);
 }
 
 /* a parameter of an enum or a small integer type, by its own size */
@@ -2256,19 +2643,27 @@ cheats_tutorial_skip_tick_hook(uobject_t *task, float delta)
 #define CHEATS_SAVE_SLOT_NAME_OFFSET  0x58
 #define CHEATS_SAVE_LEVEL_NAME_OFFSET 0x68
 
-static void __fastcall
-cheats_save_activate_hook(uobject_t *action)
+static bool
+cheats_skip_autosave(uobject_t *action)
 {
   const fstring_t *slot  = (const fstring_t *)((uint8_t *)action + CHEATS_SAVE_SLOT_NAME_OFFSET);
   const fstring_t *level = (const fstring_t *)((uint8_t *)action + CHEATS_SAVE_LEVEL_NAME_OFFSET);
 
-  if (slot->len <= 1 && level->len <= 1 && mod_manager_cfg_get_bool(&globals.mod_manager, g_cheats.cfg.disable_autosaves_h)) {
-    LOG_INFO("cheats: autosave skipped");
-    g_save_complete(action, true);
-    return;
+  if (!g_save_complete || slot->len > 1 || level->len > 1 || !mod_manager_cfg_get_bool(&globals.mod_manager, g_cheats.cfg.disable_autosaves_h)) {
+    return false;
   }
 
-  g_save_activate_real(action);
+  LOG_INFO("cheats: autosave skipped");
+  g_save_complete(action, true);
+  return true;
+}
+
+static void __fastcall
+cheats_save_activate_hook(uobject_t *action)
+{
+  if (!cheats_skip_autosave(action)) {
+    g_save_activate_real(action);
+  }
 }
 
 /* EHbkPlayerControlMode */
@@ -2349,206 +2744,28 @@ cheats_return_control(cheats_t *cheats)
   LOG_INFO("cheats: control given back (control mode %d)", mode);
 }
 
-static uobject_t *
-cheats_free_camera(void)
-{
-  uclass_t *cls = unreal_uclass_find(STR_LIT("DebugCameraController"), false, true);
-
-  for (int i = 0, count = cls ? unreal_uobject_array_count() : 0; i < count; ++i) {
-    uobject_t *obj = unreal_uobject_array_get_obj(i);
-
-    if (obj && unreal_uobject_is_a(obj, cls) && !unreal_uobject_is_default(obj) && unreal_uobject_is_valid(obj) &&
-        cheats_object_prop(obj, STR_LIT("Player"))) {
-      return obj;
-    }
-  }
-
-  return NULL;
-}
-
-static void
-cheats_mute_free_camera(cheats_t *cheats, uobject_t *camera)
-{
-  uobject_t *manager = camera ? cheats_object_prop(camera, STR_LIT("PlayerCameraManager")) : NULL;
-  uclass_t  *cls     = unreal_uclass_find(STR_LIT("AkComponent"), false, true);
-
-  if (!manager || !cls || !cheats->remove_listener) {
-    return;
-  }
-
-  for (int i = 0, count = unreal_uobject_array_count(); i < count; ++i) {
-    uobject_t *obj = unreal_uobject_array_get_obj(i);
-
-    if (obj && obj->outer == manager && unreal_uobject_is_a(obj, cls) && unreal_uobject_is_valid(obj)) {
-      cheats->remove_listener((uint64_t)(uintptr_t)obj);
-    }
-  }
-}
+#define CHEATS_FREE_CAMERA_TURN       (120.0f)  // degrees a second, a stick pushed all the way
+#define CHEATS_FREE_CAMERA_MOUSE_TURN (0.15f)   // degrees a mouse count
 
 static uobject_t *
-cheats_switch_free_camera(cheats_t *cheats)
+cheats_camera_manager(cheats_t *cheats)
 {
-  uobject_t *camera = cheats_free_camera();
-  uobject_t *owner  = camera ? camera : cheats_player_controller(cheats);
-
-  if (!cheats_call_set(cheats_object_prop(owner, STR_LIT("CheatManager")), STR_LIT("ToggleDebugCamera"), STR_NULL, 0)) {
-    return NULL;
-  }
-
-  if (camera) {
-    return NULL;
-  }
-
-  camera = cheats_free_camera();
-  if (!camera) {
-    return NULL;
-  }
-
-  cheats_call_t call;
-  if (camera && cheats_call_begin(&call, camera, STR_LIT("GetHUD"))) {
-    cheats_call(&call);
-
-    uobject_t **hud  = cheats_call_param(&call, STR_LIT("ReturnValue"));
-    fprop_t    *show = NULL;
-    void       *on   = hud && *hud ? cheats_prop_ptr(*hud, (ustruct_t *)(*hud)->cls, STR_LIT("bShowHUD"), &show) : NULL;
-
-    if (on) {
-      unreal_fprop_write_bool(show, on, false);
-    }
-  }
-
-  cheats_mute_free_camera(cheats, camera);
-  unreal_fweak_object_from_object(camera, &cheats->free_camera_weak);
-  return camera;
-}
-
-static bool
-cheats_in_talk(cheats_t *cheats)
-{
-  if (!cheats->talk_manager_cls) {
-    cheats->talk_manager_cls = unreal_uclass_find(STR_LIT("HbkTalkManager"), false, true);
-  }
-
-  uobject_t    *player = cheats_player_character(cheats);
-  cheats_call_t call;
-
-  if (!player || !cheats->talk_manager_cls || !cheats->talk_manager_cls->cdo ||
-      !cheats_call_begin(&call, cheats->talk_manager_cls->cdo, STR_LIT("IsHoldingTalkSession"))) {
-    return false;
-  }
-
-  uobject_t **context = cheats_call_param(&call, STR_LIT("WorldContextObject"));
-  if (context) {
-    *context = player;
-  }
-
-  cheats_call(&call);
-
-  bool *talking = cheats_call_param(&call, STR_LIT("ReturnValue"));
-  return talking && *talking;
-}
-
-#define CHEATS_INPUT_BLOCK_OFFSET 0x134
-
-static bool
-cheats_talk_input(uobject_t *session, uobject_t *camera, bool enable)
-{
-  cheats_call_t call;
-  if (!session || !cheats_call_begin(&call, session, enable ? STR_LIT("EnableInput") : STR_LIT("DisableInput"))) {
-    return false;
-  }
-
-  uobject_t **controller = cheats_call_param(&call, STR_LIT("PlayerController"));
-  if (!controller) {
-    return false;
-  }
-
-  *controller = camera;
-  cheats_call(&call);
-  return true;
+  return cheats_object_prop(cheats_player_controller(cheats), STR_LIT("PlayerCameraManager"));
 }
 
 static void
-cheats_give_talk_input(cheats_t *cheats, uobject_t *camera)
+cheats_free_camera_last(uobject_t *manager, uobject_t *modifier)
 {
-  uclass_t *cls = unreal_uclass_find(STR_LIT("HbkTalkSession"), false, true);
-
-  for (int i = 0, count = cls ? unreal_uobject_array_count() : 0; i < count && cheats->free_camera_talk_count < CHEATS_FREE_CAMERA_TALKS; ++i) {
-    uobject_t *obj = unreal_uobject_array_get_obj(i);
-    if (!obj || !unreal_uobject_is_a(obj, cls) || unreal_uobject_is_default(obj) || !unreal_uobject_is_valid(obj)) {
-      continue;
-    }
-
-    uint8_t *input = (uint8_t *)cheats_object_prop(obj, STR_LIT("InputComponent"));
-    if (!input || !cheats_talk_input(obj, camera, true)) {
-      continue;
-    }
-
-    int n = cheats->free_camera_talk_count++;
-    unreal_fweak_object_from_object(obj, &cheats->free_camera_talks[n]);
-    cheats->free_camera_talk_blocked[n] = input[CHEATS_INPUT_BLOCK_OFFSET] & 1;
-    input[CHEATS_INPUT_BLOCK_OFFSET] &= (uint8_t)~1;
-  }
-}
-
-static void
-cheats_take_talk_input(cheats_t *cheats, uobject_t *camera)
-{
-  for (int i = 0; i < cheats->free_camera_talk_count; ++i) {
-    uobject_t *session = unreal_fweak_object_resolve(cheats->free_camera_talks[i]);
-    uint8_t   *input   = session ? (uint8_t *)cheats_object_prop(session, STR_LIT("InputComponent")) : NULL;
-
-    cheats_talk_input(session, camera, false);
-
-    if (input && cheats->free_camera_talk_blocked[i]) {
-      input[CHEATS_INPUT_BLOCK_OFFSET] |= 1;
-    }
-
-    if (cheats->free_camera_left_count < CHEATS_FREE_CAMERA_TALKS) {
-      cheats->free_camera_left_talks[cheats->free_camera_left_count++] = cheats->free_camera_talks[i];
-    }
-  }
-
-  cheats->free_camera_talk_count = 0;
-}
-
-static void
-cheats_release_left_talks(cheats_t *cheats)
-{
-  if (cheats->free_camera_left_count == 0 || cheats_in_talk(cheats)) {
+  TARRAY(uobject_t *) *list = cheats_prop_ptr(manager, (ustruct_t *)manager->cls, STR_LIT("ModifierList"), NULL);
+  if (!list) {
     return;
   }
 
-  uobject_t *controller = cheats_player_controller(cheats);
-
-  for (int i = 0; i < cheats->free_camera_left_count; ++i) {
-    cheats_talk_input(unreal_fweak_object_resolve(cheats->free_camera_left_talks[i]), controller, false);
-  }
-
-  cheats->free_camera_left_count = 0;
-}
-
-#define CHEATS_INPUT_AXIS_BINDINGS_OFFSET 0xD0
-#define CHEATS_INPUT_AXIS_BINDING_SIZE    0x38
-#define CHEATS_INPUT_AXIS_NAME_OFFSET     0x04
-
-static void
-cheats_free_camera_no_rise(uobject_t *camera)
-{
-  uobject_t *pawn  = cheats_free_camera_pawn(camera);
-  uint8_t   *input = pawn ? (uint8_t *)cheats_object_prop(pawn, STR_LIT("InputComponent")) : NULL;
-  if (!input) {
-    return;
-  }
-
-  uint8_t *bindings = *(uint8_t **)(input + CHEATS_INPUT_AXIS_BINDINGS_OFFSET);
-  int32_t  count    = *(int32_t *)(input + CHEATS_INPUT_AXIS_BINDINGS_OFFSET + sizeof(void *));
-
-  for (int32_t i = 0; bindings && i < count; ++i) {
-    fname_t *axis = (fname_t *)(bindings + i * CHEATS_INPUT_AXIS_BINDING_SIZE + CHEATS_INPUT_AXIS_NAME_OFFSET);
-
-    if (unreal_fname_match_text(*axis, STR_LIT("DefaultPawn_MoveUp"), false, true)) {
-      mem_zero(axis, sizeof(*axis));
+  for (int32_t i = 0; i < list->num - 1; ++i) {
+    if (list->data[i] == modifier) {
+      memmove(&list->data[i], &list->data[i + 1], sizeof(list->data[0]) * (size_t)(list->num - i - 1));
+      list->data[list->num - 1] = modifier;
+      break;
     }
   }
 }
@@ -2556,76 +2773,149 @@ cheats_free_camera_no_rise(uobject_t *camera)
 static void
 cheats_toggle_free_camera(cheats_t *cheats)
 {
-  uobject_t *camera = cheats_free_camera();
+  uobject_t    *manager  = cheats_camera_manager(cheats);
+  uobject_t    *modifier = unreal_fweak_object_resolve(cheats->free_camera_weak);
+  cheats_call_t call;
 
-  if (camera) {
-    cheats_take_talk_input(cheats, camera);
-    cheats_switch_free_camera(cheats);
+  if (cheats->free_camera_on) {
+    if (manager && modifier && cheats_call_begin(&call, manager, STR_LIT("RemoveCameraModifier"))) {
+      uobject_t **param = cheats_call_param(&call, STR_LIT("ModifierToRemove"));
+      if (param) {
+        *param = modifier;
+        cheats_call(&call);
+      }
+    }
+
+    mem_zero(&cheats->free_camera_weak, sizeof(cheats->free_camera_weak));
     cheats->free_camera_on = false;
     LOG_INFO("cheats: free camera off");
     return;
   }
 
-  camera = cheats_switch_free_camera(cheats);
-  if (!camera) {
+  uclass_t *cls = unreal_uclass_find(STR_LIT("CameraModifier"), false, true);
+  if (!manager || !cls || !cheats_call_begin(&call, manager, STR_LIT("AddNewCameraModifier"))) {
     LOG_ERROR("cheats: the free camera needs a loaded save");
     return;
   }
 
-  cheats_free_camera_no_rise(camera);
+  uclass_t **param = cheats_call_param(&call, STR_LIT("ModifierClass"));
+  if (param) {
+    *param = cls;
+    cheats_call(&call);
+  }
 
-  cheats->free_camera_talk_count = 0;
-  cheats->free_camera_on         = true;
+  uobject_t **added = cheats_call_param(&call, STR_LIT("ReturnValue"));
+  if (!added || !*added) {
+    LOG_ERROR("cheats: the free camera could not be added to the camera");
+    return;
+  }
+
+  cheats_free_camera_last(manager, *added);
+  unreal_fweak_object_from_object(*added, &cheats->free_camera_weak);
+
+  cheats->free_camera_has_view    = false;
+  cheats->free_camera_mouse_x     = 0.0f;
+  cheats->free_camera_mouse_y     = 0.0f;
+  cheats->free_camera_cursor_seen = false;
+  cheats->free_camera_time_us     = time_now_us();
+  cheats->free_camera_on          = true;
   LOG_INFO("cheats: free camera on");
 }
 
-static uobject_t *
-cheats_free_camera_pawn(uobject_t *camera)
+static float
+cheats_key_axis(input_key_kind_t positive, input_key_kind_t negative)
 {
-  cheats_call_t call;
-  if (!camera || !cheats_call_begin(&call, camera, STR_LIT("GetSpectatorPawn"))) {
-    return NULL;
-  }
+  return (input_key_is_down(positive) ? 1.0f : 0.0f) - (input_key_is_down(negative) ? 1.0f : 0.0f);
+}
 
-  cheats_call(&call);
-
-  uobject_t **pawn = cheats_call_param(&call, STR_LIT("ReturnValue"));
-  return pawn ? *pawn : NULL;
+static float
+cheats_stick(input_key_kind_t axis)
+{
+  float value = input_key_get_analog_value(axis);
+  return fabsf(value) < 0.15f ? 0.0f : value;
 }
 
 static void
 cheats_tick_free_camera(cheats_t *cheats)
 {
-  cheats_release_left_talks(cheats);
-
   if (!cheats->free_camera_on) {
     return;
   }
 
-  uobject_t *camera = unreal_fweak_object_resolve(cheats->free_camera_weak);
-  if (!camera) {
+  if (!unreal_fweak_object_resolve(cheats->free_camera_weak)) {
     cheats->free_camera_on = false;
+    LOG_INFO("cheats: free camera off");
     return;
   }
 
-  bool talking = cheats_in_talk(cheats);
+  uint64_t now   = time_now_us();
+  float    delta = MIN_VAL((float)(now - cheats->free_camera_time_us) / 1e6f, 0.1f);
 
-  if (talking && cheats->free_camera_talk_count == 0) {
-    cheats_give_talk_input(cheats, camera);
-  } else if (!talking && cheats->free_camera_talk_count > 0) {
-    cheats_take_talk_input(cheats, camera);
+  cheats->free_camera_time_us = now;
+
+  if (!cheats->free_camera_has_view) {
+    return;
   }
 
-  float      up   = input_key_get_analog_value(INPUT_KEY_GAMEPAD_RT_AXIS) - input_key_get_analog_value(INPUT_KEY_GAMEPAD_LT_AXIS);
-  uobject_t *pawn = up != 0.0f ? cheats_free_camera_pawn(camera) : NULL;
+  float *rotation = cheats->free_camera_rotation; // pitch, yaw, roll
+  float *location = cheats->free_camera_location;
 
-  cheats_call_t call;
-  if (pawn && cheats_call_begin(&call, pawn, STR_LIT("MoveUp_World"))) {
-    float *value = cheats_call_param(&call, STR_LIT("Val"));
-    if (value) {
-      *value = up;
-      cheats_call(&call);
+  rotation[1] += cheats->free_camera_mouse_x * CHEATS_FREE_CAMERA_MOUSE_TURN + cheats_stick(INPUT_KEY_GAMEPAD_RIGHT_X) * CHEATS_FREE_CAMERA_TURN * delta;
+  rotation[0] += -cheats->free_camera_mouse_y * CHEATS_FREE_CAMERA_MOUSE_TURN + cheats_stick(INPUT_KEY_GAMEPAD_RIGHT_Y) * CHEATS_FREE_CAMERA_TURN * delta;
+  rotation[0]  = CLAMP(rotation[0], -89.0f, 89.0f);
+  rotation[1]  = fmodf(rotation[1], 360.0f);
+  rotation[2]  = 0.0f;
+
+  cheats->free_camera_mouse_x = 0.0f;
+  cheats->free_camera_mouse_y = 0.0f;
+
+  float forward = cheats_key_axis(INPUT_KEY_W, INPUT_KEY_S) + cheats_stick(INPUT_KEY_GAMEPAD_LEFT_Y);
+  float right   = cheats_key_axis(INPUT_KEY_D, INPUT_KEY_A) + cheats_stick(INPUT_KEY_GAMEPAD_LEFT_X);
+  float up      = cheats_key_axis(INPUT_KEY_E, INPUT_KEY_Q) +
+                  input_key_get_analog_value(INPUT_KEY_GAMEPAD_RT_AXIS) - input_key_get_analog_value(INPUT_KEY_GAMEPAD_LT_AXIS);
+
+  float pitch = rotation[0] * 3.14159265f / 180.0f;
+  float yaw   = rotation[1] * 3.14159265f / 180.0f;
+  float step  = mod_manager_cfg_get_float(&globals.mod_manager, cheats->cfg.free_camera_speed_h) * delta;
+
+  location[0] += (forward * cosf(pitch) * cosf(yaw) - right * sinf(yaw)) * step;
+  location[1] += (forward * cosf(pitch) * sinf(yaw) + right * cosf(yaw)) * step;
+  location[2] += (forward * sinf(pitch) + up) * step;
+}
+
+static void
+cheats_free_camera_view(cheats_t *cheats, ufunc_t *func, void *params)
+{
+  ustruct_t *type          = (ustruct_t *)func;
+  float     *view_location = cheats_prop_ptr(params, type, STR_LIT("ViewLocation"), NULL);
+  float     *view_rotation = cheats_prop_ptr(params, type, STR_LIT("ViewRotation"), NULL);
+  float     *new_location  = cheats_prop_ptr(params, type, STR_LIT("NewViewLocation"), NULL);
+  float     *new_rotation  = cheats_prop_ptr(params, type, STR_LIT("NewViewRotation"), NULL);
+  float     *new_fov       = cheats_prop_ptr(params, type, STR_LIT("NewFOV"), NULL);
+  float      fov           = mod_manager_cfg_get_float(&globals.mod_manager, cheats->cfg.free_camera_fov_h);
+
+  if (!view_location || !view_rotation || !new_location || !new_rotation) {
+    return;
+  }
+
+  if (!cheats->free_camera_has_view) {
+    memcpy(cheats->free_camera_location, view_location, sizeof(cheats->free_camera_location));
+    memcpy(cheats->free_camera_rotation, view_rotation, sizeof(cheats->free_camera_rotation));
+    cheats->free_camera_has_view = true;
+
+    /* the game's angles may be anywhere in 0..360: looking down is then near 360, not below 0 */
+    for (int i = 0; i < 3; ++i) {
+      float *angle = &cheats->free_camera_rotation[i];
+      *angle       = fmodf(*angle, 360.0f);
+      *angle      += *angle > 180.0f ? -360.0f : *angle < -180.0f ? 360.0f : 0.0f;
     }
+  }
+
+  memcpy(new_location, cheats->free_camera_location, sizeof(cheats->free_camera_location));
+  memcpy(new_rotation, cheats->free_camera_rotation, sizeof(cheats->free_camera_rotation));
+
+  if (new_fov && fov > 0.0f) {
+    *new_fov = fov;
   }
 }
 
@@ -2635,12 +2925,52 @@ cheats_input(mod_handle_t h, input_event_t *ev)
   (void)h;
 
   cheats_t *cheats = &g_cheats;
-  if (!cheats->inited || !cheats->free_camera_on || cheats->free_camera_talk_count == 0) {
+  if (!cheats->inited || !cheats->free_camera_on) {
     return false;
   }
 
-  bool key = ev->kind == INPUT_EVENT_KEY_DOWN || ev->kind == INPUT_EVENT_KEY_UP;
-  return key && ev->key >= INPUT_KEY_GAMEPAD_LEFT_STICK_UP && ev->key <= INPUT_KEY_GAMEPAD_RIGHT_STICK_RIGHT;
+  switch (ev->kind) {
+    case INPUT_EVENT_MOUSE_MOVE: {
+      bool moved = ev->screen_x != cheats->free_camera_cursor_x || ev->screen_y != cheats->free_camera_cursor_y;
+      if (cheats->free_camera_cursor_seen) {
+        cheats->free_camera_mouse_x += moved ? (float)ev->screen_x - (float)cheats->free_camera_cursor_x : ev->delta_x;
+        cheats->free_camera_mouse_y += moved ? (float)ev->screen_y - (float)cheats->free_camera_cursor_y : ev->delta_y;
+      }
+
+      cheats->free_camera_cursor_seen = true;
+      cheats->free_camera_cursor_x    = ev->screen_x;
+      cheats->free_camera_cursor_y    = ev->screen_y;
+      return true;
+    }
+
+    case INPUT_EVENT_ANALOG: {
+      return ev->key >= INPUT_KEY_GAMEPAD_LEFT_X && ev->key <= INPUT_KEY_GAMEPAD_RT_AXIS;
+    }
+
+    case INPUT_EVENT_KEY_DOWN:
+    case INPUT_EVENT_KEY_UP: {
+      switch (ev->key) {
+        case INPUT_KEY_W:
+        case INPUT_KEY_A:
+        case INPUT_KEY_S:
+        case INPUT_KEY_D:
+        case INPUT_KEY_Q:
+        case INPUT_KEY_E:
+        case INPUT_KEY_GAMEPAD_LT:
+        case INPUT_KEY_GAMEPAD_RT: {
+          return true;
+        }
+
+        default: {
+          return ev->key >= INPUT_KEY_GAMEPAD_LEFT_STICK_UP && ev->key <= INPUT_KEY_GAMEPAD_RIGHT_STICK_RIGHT;
+        }
+      }
+    }
+
+    default: {
+      return false;
+    }
+  }
 }
 
 static bool
@@ -3009,6 +3339,30 @@ cheats_count_row(struct nk_context *ctx, const char *label, int *value, int max)
 }
 
 static void
+cheats_free_camera_slider(struct nk_context *ctx, const char *label, mod_cfg_handle_t h, float min, float max, float step)
+{
+  float value = mod_manager_cfg_get_float(&globals.mod_manager, h);
+  char  text[64];
+
+  if (value <= 0.0f) {
+    snprintf(text, sizeof(text), "%s: the game's", label);
+  } else {
+    snprintf(text, sizeof(text), "%s: %.0f", label, value);
+  }
+
+  nk_layout_row_template_begin(ctx, 24.0f);
+  nk_layout_row_template_push_static(ctx, 240.0f);
+  nk_layout_row_template_push_dynamic(ctx);
+  nk_layout_row_template_end(ctx);
+
+  nk_label(ctx, text, NK_TEXT_LEFT);
+
+  if (nk_slider_float(ctx, min, &value, max, step)) {
+    mod_manager_cfg_set_float(&globals.mod_manager, h, value);
+  }
+}
+
+static void
 cheats_draw_general(cheats_t *cheats, struct nk_context *ctx)
 {
   if (cheats_player_character(cheats)) {
@@ -3023,12 +3377,15 @@ cheats_draw_general(cheats_t *cheats, struct nk_context *ctx)
     }
 
     if (nk_widget_is_hovered(ctx)) {
-      nk_tooltip(ctx, "Fly the camera around with the movement keys or the sticks; press again to go back to the player");
+      nk_tooltip(ctx, "WASD or the left stick move, the mouse or the right stick look, Q/E or LT/RT go down and up; press again to go back to the player");
     }
 
     if (nk_button_label(ctx, cheats->free_camera_on ? "Turn the free camera off" : "Free camera")) {
       cheats_toggle_free_camera(cheats);
     }
+
+    cheats_free_camera_slider(ctx, "Free camera speed", cheats->cfg.free_camera_speed_h, 50.0f, 20000.0f, 50.0f);
+    cheats_free_camera_slider(ctx, "Free camera FOV", cheats->cfg.free_camera_fov_h, 0.0f, 170.0f, 1.0f);
   }
 
   int money = cheats_get_money(cheats);
@@ -3136,9 +3493,44 @@ cheats_wear_costume(cheats_t *cheats, cheats_item_t *item)
 }
 
 static void
+cheats_equip_special_attack(cheats_t *cheats, cheats_item_t *item, int32_t slot)
+{
+  uobject_t *manager = cheats_find_live(STR_LIT("HbkInventoryManager"));
+  if (!manager || !cheats->equip_attack) {
+    return;
+  }
+
+  bool shop_open = cheats_object_prop(manager, STR_LIT("PlayerEquipController")) != NULL;
+  if (!shop_open) {
+    cheats->equip_create(manager);
+  }
+
+  uobject_t      *controller = cheats_object_prop(manager, STR_LIT("PlayerEquipController"));
+  fgameplay_tag_t tag        = item->id;
+  uint8_t         result     = controller ? cheats->equip_attack(controller, &tag, slot) : 0;
+
+  if (!shop_open) {
+    cheats->equip_release(manager);
+  }
+
+  if (result == 1) {
+    LOG_INFO("cheats: %.*s equipped in slot %d", STR_ARG(item->tag), slot + 1);
+  } else {
+    LOG_ERROR("cheats: could not equip %.*s in slot %d", STR_ARG(item->tag), slot + 1);
+  }
+}
+
+static bool
+cheats_is_special_attack(int category)
+{
+  return strcmp(g_item_categories[category].prefix, "Inventory.SpecialAttack.") == 0;
+}
+
+static void
 cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
 {
   bool    costume = g_item_categories[category].costume;
+  bool    attack  = cheats_is_special_attack(category) && cheats->equip_attack;
   fname_t worn[32];
   int     worn_count = costume ? cheats_worn_costumes(worn, COUNTOF(worn)) : 0;
 
@@ -3152,8 +3544,8 @@ cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
 
       if (cheats->items[i].store == CHEATS_STORE_USED_UP) {
         cheats_give_item(cheats, &cheats->items[i], 1);
-      } else if (cheats->owned[i] <= 0) {
-        cheats_set_item_count(cheats, i, 1);
+      } else {
+        cheats_set_item_count(cheats, i, cheats->owned[i] + 1);
       }
     }
   }
@@ -3164,12 +3556,20 @@ cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
       continue;
     }
 
+    bool is_worn = false;
+    for (int w = 0; w < worn_count && !is_worn; ++w) {
+      is_worn = unreal_fname_equal(worn[w], item->id.tag_name, false);
+    }
+
     nk_layout_row_template_begin(ctx, 24.0f);
     nk_layout_row_template_push_dynamic(ctx);
     nk_layout_row_template_push_dynamic(ctx);
-    nk_layout_row_template_push_static(ctx, costume ? 100.0f : 140.0f);
+    nk_layout_row_template_push_static(ctx, costume || attack ? 100.0f : 140.0f);
     if (costume) {
-      nk_layout_row_template_push_static(ctx, 70.0f);
+      nk_layout_row_template_push_static(ctx, 60.0f);
+    } else if (attack) {
+      nk_layout_row_template_push_static(ctx, 60.0f);
+      nk_layout_row_template_push_static(ctx, 60.0f);
     }
     nk_layout_row_template_end(ctx);
 
@@ -3178,7 +3578,11 @@ cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
       nk_tooltip_text(ctx, (const char *)item->name.data, (int)item->name.len);
     }
 
-    nk_text(ctx, (const char *)item->name.data, (int)item->name.len, NK_TEXT_LEFT);
+    if (is_worn) {
+      nk_text_colored(ctx, (const char *)item->name.data, (int)item->name.len, NK_TEXT_LEFT, UI_C_GOLD);
+    } else {
+      nk_text(ctx, (const char *)item->name.data, (int)item->name.len, NK_TEXT_LEFT);
+    }
 
     if (nk_widget_is_hovered(ctx)) {
       nk_tooltip_text(ctx, (const char *)item->tag.data, (int)item->tag.len);
@@ -3218,20 +3622,26 @@ cheats_draw_item_table(cheats_t *cheats, struct nk_context *ctx, int category)
       cheats_set_item_count(cheats, i, count);
     }
 
-    if (!costume || cheats->owned[i] <= 0) {
+    if ((!costume && !attack) || cheats->owned[i] <= 0) {
       continue;
     }
 
-    bool is_worn = false;
-    for (int w = 0; w < worn_count && !is_worn; ++w) {
-      is_worn = unreal_fname_equal(worn[w], item->id.tag_name, false);
+    nk_hash count_region = nk_nav_set_region(ctx, costume ? NK_GET_ID_STRING(ctx, "cheats.wear") : NK_GET_ID_STRING(ctx, "cheats.slot1"));
+
+    if (costume && nk_button_label(ctx, "Set")) {
+      cheats_wear_costume(cheats, item);
     }
 
-    nk_hash count_region = nk_nav_set_region(ctx, NK_GET_ID_STRING(ctx, "cheats.wear"));
-    if (is_worn) {
-      nk_label_colored(ctx, "Worn", NK_TEXT_CENTERED, UI_C_TEXT_DIM);
-    } else if (nk_button_label(ctx, "Wear")) {
-      cheats_wear_costume(cheats, item);
+    if (attack) {
+      if (nk_button_label(ctx, "Slot 1")) {
+        cheats_equip_special_attack(cheats, item, 0);
+      }
+
+      nk_nav_set_region(ctx, NK_GET_ID_STRING(ctx, "cheats.slot2"));
+
+      if (nk_button_label(ctx, "Slot 2")) {
+        cheats_equip_special_attack(cheats, item, 1);
+      }
     }
 
     nk_nav_set_region(ctx, count_region);
@@ -4199,6 +4609,14 @@ cheats_tick(mod_handle_t h, float delta)
     cheats_infinite_reverb(cheats);
   }
 
+  uobject_t *player_health = cheats_player_damage(cheats);
+  if (player_health && player_health != cheats->undead_checked) {
+    cheats->undead_checked = player_health;
+    cheats_update_undead(cheats);
+  }
+
+  cheats_battle_tick(cheats);
+
   if (cheats->teleport_request > 0) {
     int checkpoint           = cheats->teleport_request - 1;
     cheats->teleport_request = 0;
@@ -4363,6 +4781,126 @@ register_builtin_cheats(mod_manager_t *manager)
         },
       },
     },
+    {
+      .type        = MOD_OPTION_FLOAT,
+      .id          = STR_CLIT(CFG_FREE_CAMERA_SPEED),
+      .label       = STR_CLIT("Free camera speed"),
+      .description = STR_CLIT("How fast the free camera moves, in units a second"),
+      .val = {
+        .floating = {
+          .default_val = 1200.0f,
+          .min_val     = 50.0f,
+          .max_val     = 20000.0f,
+          .step        = 50.0f,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_FLOAT,
+      .id          = STR_CLIT(CFG_FREE_CAMERA_FOV),
+      .label       = STR_CLIT("Free camera FOV"),
+      .description = STR_CLIT("The free camera's field of view in degrees; 0 keeps the game's"),
+      .val = {
+        .floating = {
+          .default_val = 0.0f,
+          .min_val     = 0.0f,
+          .max_val     = 170.0f,
+          .step        = 1.0f,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_FLOAT,
+      .id          = STR_CLIT(CFG_SCORE_MULTIPLIER),
+      .label       = STR_CLIT("Battle score multiplier"),
+      .description = STR_CLIT("Multiplies every point a battle gives, in the story and in every challenge mode"),
+      .val = {
+        .floating = {
+          .default_val = 1.0f,
+          .min_val     = 0.0f,
+          .max_val     = 100000.0f,
+          .step        = 0.1f,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_FLOAT,
+      .id          = STR_CLIT(CFG_PLAYER_DAMAGE),
+      .label       = STR_CLIT("Player damage multiplier"),
+      .description = STR_CLIT("Multiplies the damage the player and the partners deal"),
+      .val = {
+        .floating = {
+          .default_val = 1.0f,
+          .min_val     = 0.0f,
+          .max_val     = 100000.0f,
+          .step        = 0.1f,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_FLOAT,
+      .id          = STR_CLIT(CFG_ENEMY_DAMAGE),
+      .label       = STR_CLIT("Enemy damage multiplier"),
+      .description = STR_CLIT("Multiplies the damage the player takes"),
+      .val = {
+        .floating = {
+          .default_val = 1.0f,
+          .min_val     = 0.0f,
+          .max_val     = 100000.0f,
+          .step        = 0.1f,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_FLOAT,
+      .id          = STR_CLIT(CFG_ENEMY_HEALTH),
+      .label       = STR_CLIT("Enemy health multiplier"),
+      .description = STR_CLIT("Multiplies the health of the enemies"),
+      .val = {
+        .floating = {
+          .default_val = 1.0f,
+          .min_val     = 0.1f,
+          .max_val     = 100000.0f,
+          .step        = 0.1f,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_FLOAT,
+      .id          = STR_CLIT(CFG_RHYTHM_RANK),
+      .label       = STR_CLIT("Rhythm rank multiplier"),
+      .description = STR_CLIT("Multiplies how fast the rhythm rank (D, C, B, A, S) goes up"),
+      .val = {
+        .floating = {
+          .default_val = 1.0f,
+          .min_val     = 0.0f,
+          .max_val     = 100000.0f,
+          .step        = 0.1f,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_BOOL,
+      .id          = STR_CLIT(CFG_LOCK_BATTLE_TIMER),
+      .label       = STR_CLIT("Lock the battle timer"),
+      .description = STR_CLIT("Battles take no time: the battle time stays at 0, and the BPM Rush, Rhythm Tower, Spectra Room and Power Up! Tower Up! timers stop"),
+      .val = {
+        .boolean = {
+          .default_val = false,
+        },
+      },
+    },
+    {
+      .type        = MOD_OPTION_BOOL,
+      .id          = STR_CLIT(CFG_PERFECT_ACCURACY),
+      .label       = STR_CLIT("100% accuracy"),
+      .description = STR_CLIT("Every action counts as on the beat, so the just timing is always 100%"),
+      .val = {
+        .boolean = {
+          .default_val = false,
+        },
+      },
+    },
   };
 
   mod_manifest_t manifest = {
@@ -4384,6 +4922,7 @@ register_builtin_cheats(mod_manager_t *manager)
     .tick             = cheats_tick,
     .pe_pre           = cheats_process_event_pre,
     .pe_post          = cheats_process_event_post,
+    .func_invoke_pre  = cheats_ufunction_invoke_pre,
     .func_invoke_post = cheats_ufunction_invoke_post,
     .input            = cheats_input,
     .draw_panel       = cheats_draw_panel,

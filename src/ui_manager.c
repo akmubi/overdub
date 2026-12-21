@@ -85,7 +85,7 @@ set_style(ui_manager_t *manager, struct nk_context *ctx)
 
   /* Navigation */
   s->nav_highlight = UI_C_BORDER_FOCUS;
-  s->nav_active    = UI_C_ACCENT_HOVER;
+  s->nav_active    = UI_C_GOLD;
   s->nav_move      = UI_C_GOLD;
   s->nav_resize    = UI_C_GREEN;
 

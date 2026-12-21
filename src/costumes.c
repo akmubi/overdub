@@ -1342,10 +1342,10 @@ costumes_read_pool_hook(void **ctx, uint8_t kind, void *pool)
 }
 
 static bool
-costumes_hook(const char *name, const char *pattern, void *detour, void **original, hook_chain_handle_t *hook)
+costumes_hook(const char *name, const char *pattern, uintptr_t rva_9, uintptr_t rva_10, uintptr_t rva_gdk, void *detour, void **original, hook_chain_handle_t *hook)
 {
   void           *target = NULL;
-  sigscan_entry_t entry  = SIG_ENTRY_DIRECT(target, pattern);
+  sigscan_entry_t entry  = SIG_ENTRY_DIRECT(target, pattern, rva_9, rva_10, rva_gdk);
   entry.name             = name;
 
   sigscan_err_t rc = sigscan_scan_entry(globals.user_spans, globals.num_user_spans, globals.user_module_base, &entry);
@@ -1364,9 +1364,9 @@ costumes_init(costumes_t *costumes)
     return;
   }
 
-  bool hooked = costumes_hook("costume save", COSTUME_WRITE_POOL_PATTERN, (void *)costumes_write_pool_hook,
+  bool hooked = costumes_hook("costume save", COSTUME_WRITE_POOL_PATTERN, 0x02042F10, 0x021AD8B0, 0x02131C10, (void *)costumes_write_pool_hook,
                               (void **)&costumes->write_pool_real, &costumes->write_pool_hook) &&
-                costumes_hook("costume load", COSTUME_READ_POOL_PATTERN, (void *)costumes_read_pool_hook,
+                costumes_hook("costume load", COSTUME_READ_POOL_PATTERN, 0x0203E6B0, 0x021A9050, 0x0212D3B0, (void *)costumes_read_pool_hook,
                               (void **)&costumes->read_pool_real, &costumes->read_pool_hook);
   if (!hooked) {
     LOG_WARN("costumes: the save game code was not found, costume mods are off");

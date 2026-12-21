@@ -2,6 +2,7 @@
 #include "log.h"
 
 #include <windows.h>
+#include <string.h>
 
 const char *
 sig_err_to_str(sigscan_err_t err)
@@ -245,6 +246,23 @@ scan_at_rva(sigscan_exec_span_t *spans, int num_spans, sigscan_entry_t *e, void 
   return SIG_ERR_OK;
 }
 
+static void
+log_match(sigscan_entry_t *entry, uintptr_t rva, bool at_hint)
+{
+  bool has_hint = false;
+  for (int i = 0; i < COUNTOF(entry->first_rvas); ++i) {
+    has_hint |= entry->first_rvas[i] != 0;
+  }
+
+  const char *how = at_hint ? "at a suggested RVA" : has_hint ? "by scanning the sections: no suggested RVA matched" : "by scanning the sections: no RVA was suggested";
+
+  if (entry->name && entry->name[0] != '\0') {
+    LOG_INFO("sigscan: %s found at 0x%08llX, %s", entry->name, (unsigned long long)rva, how);
+  } else {
+    LOG_INFO("sigscan: \"%.48s%s\" found at 0x%08llX, %s", entry->pattern, strlen(entry->pattern) > 48 ? "..." : "", (unsigned long long)rva, how);
+  }
+}
+
 sigscan_err_t
 sigscan_scan_entry(sigscan_exec_span_t *spans, int num_spans, void *module_base, sigscan_entry_t *entry)
 {
@@ -265,7 +283,7 @@ sigscan_scan_entry(sigscan_exec_span_t *spans, int num_spans, void *module_base,
 
     if (rva != 0) {
       if (scan_at_rva(spans, num_spans, entry, module_base, rva, sig, mask, len) == SIG_ERR_OK) {
-        // found immediately
+        log_match(entry, rva, true);
         return SIG_ERR_OK;
       }
     }
@@ -278,12 +296,6 @@ sigscan_scan_entry(sigscan_exec_span_t *spans, int num_spans, void *module_base,
     if (!match) {
       continue;
     }
-
-    // if (entry->name && entry->name[0] != '\0') {
-    //   LOG_DEBUG("%s: found match: 0x%08llX", entry->name, rva);
-    // } else {
-    //   LOG_DEBUG("found match: 0x%08llX", rva);
-    // }
 
     uintptr_t  rva        = span->rva + ((uintptr_t)match - (uintptr_t)span->base);
     uint8_t   *live_match = (uint8_t *)module_base + rva;
@@ -306,6 +318,7 @@ sigscan_scan_entry(sigscan_exec_span_t *spans, int num_spans, void *module_base,
 
     entry->result_addr = target;
     entry->match_rva   = rva;
+    log_match(entry, rva, false);
     return SIG_ERR_OK;
   }
 
