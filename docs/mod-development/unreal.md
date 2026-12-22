@@ -2,7 +2,7 @@
 
 Hi-Fi RUSH uses a modified Unreal Engine 4.27 build. Public UE 4.27 source is useful for understanding types, but Overdub's layouts and addresses are specific to the supported game executable.
 
-The C API is declared in [`unreal.h`](../../include/unreal.h), [`unreal_prop.h`](../../include/unreal_prop.h), and [`unreal_reflect.h`](../../include/unreal_reflect.h). Lua uses the same low-level property codec through `overdub.unreal`.
+The C API, including property and reflection helpers, is declared in [`overdub/unreal.h`](../../include/overdub/unreal.h). Lua uses the same low-level property codec through `overdub.unreal`.
 
 ## Objects and names
 
@@ -80,7 +80,7 @@ if (prop && value && unreal_fprop_read_integer(prop, value, &count)) {
 }
 ```
 
-Do not assign property storage with `memcpy` unless the property is known to be plain data. Strings, text, structs, object references, arrays, sets, and maps need Unreal's initialization, copy, and destruction rules. `unreal_prop.h` exposes those operations in one place.
+Do not assign property storage with `memcpy` unless the property is known to be plain data. Strings, text, structs, object references, arrays, sets, and maps need Unreal's initialization, copy, and destruction rules. `overdub/unreal.h` exposes those operations in one place.
 
 The property codec supports scalar numbers, booleans, names, strings, text, object and class references, soft references, weak and lazy references, interfaces, structs, arrays, sets, maps, enums, and delegate inspection or binding. Custom class definitions currently support all of those except delegate property declarations.
 

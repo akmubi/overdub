@@ -1,6 +1,6 @@
 # Native SDK
 
-Include `mod.h` for the native mod ABI. It also includes the common input, logging, signature scanning, Unreal, reflection, string, and version declarations.
+Include `overdub/mod.h` for the native mod ABI. It also includes the common input, logging, signature scanning, Unreal, reflection, string, and version declarations.
 
 The mod links to `overdub.lib`. The implementation remains in `overdub.dll`, so the SDK headers and import library must come from a compatible release.
 
@@ -9,7 +9,7 @@ The mod links to `overdub.lib`. The implementation remains in `overdub.dll`, so 
 Every native mod exports its ABI version and a callback table. `init` is required. The other callbacks may be left null.
 
 ```c
-#include "mod.h"
+#include "overdub/mod.h"
 
 static bool
 example_init(mod_handle_t mod)
@@ -24,10 +24,7 @@ example_deinit(mod_handle_t mod)
   MOD_LOG_INFO(mod, "Example mod stopped");
 }
 
-MOD_ABI_VERSION_ENTRY()
-{
-  return MOD_ABI_VERSION;
-}
+MOD_DECLARE_ABI_VERSION();
 
 MOD_ENTRY()
 {
@@ -43,7 +40,7 @@ MOD_ENTRY()
 
 `mod_entry` should only return the table. Overdub calls `init` later, after its engine hooks and manager state are ready. Returning false from `init` aborts that start.
 
-The callback table can also receive `tick`, `input`, `pe_pre`, `pe_post`, `func_invoke_pre`, `func_invoke_post`, `draw_panel`, and `draw_config`. See [`mod_api_t`](../../include/mod.h) for their exact signatures.
+The callback table can also receive `tick`, `input`, `pe_pre`, `pe_post`, `func_invoke_pre`, `func_invoke_post`, `draw_panel`, and `draw_config`. See [`mod_api_t`](../../include/overdub/mod.h) for their exact signatures.
 
 ## Lifecycle
 
@@ -103,14 +100,14 @@ example_deinit(mod_handle_t mod)
 
 `mod_arena_create` creates another manager-owned arena when one subsystem needs a separate lifetime. Destroy it early with `mod_arena_destroy`, or let Overdub remove it after `deinit`.
 
-Use `scratch_begin` and `scratch_end` for temporary work. Every path after `scratch_begin` must reach `scratch_end`, and no pointer into the scratch arena may survive it.
+Use `temp_begin` and `temp_end` for temporary work. Every path after `temp_begin` must reach `temp_end`, and no pointer into the temporary arena may survive it. When the result must go to an allocator that is itself a temporary arena, use `temp_begin_conflict` with that allocator so the two do not share an arena.
 
 ```c
-tmp_arena_t tmp = scratch_begin(NULL);
-str_t       text = str_push_fmt(tmp.arena, "frame %llu", mod_get_frame_counter());
+temp_t tmp  = temp_begin();
+str_t  text = str_fmt(tmp.alloc, "frame %llu", mod_get_frame_counter());
 
 MOD_LOG_INFO(mod, STR_FMT, STR_ARG(text));
-scratch_end(tmp);
+temp_end(tmp);
 ```
 
 ## Tick and input
@@ -204,7 +201,7 @@ The registration belongs to the current mod run and is removed automatically at 
 `draw_panel` draws the mod's main panel. `draw_config` draws the Config section and replaces the automatic controls for that section. Both receive Overdub's public Nuklear context.
 
 ```c
-#include "vendor_nuklear.h"
+#include "overdub/nuklear.h"
 
 static void
 example_draw_panel(mod_handle_t mod, struct nk_context *ctx)
@@ -243,11 +240,11 @@ example_on_log(mod_handle_t mod, log_level_t level, uint64_t frame, str_t text, 
 Use a native hook only when Unreal reflection or a loader callback cannot provide the event you need. A signature identifies code in one supported executable build; it does not prove that the function ABI or surrounding data layout stayed compatible.
 
 ```c
-typedef void (UNREAL_CALL *target_fn_t)(void *self);
+typedef void (*target_fn_t)(void *self);
 
 static target_fn_t g_target_real;
 
-static void UNREAL_CALL
+static void
 target_hook(void *self)
 {
   g_target_real(self);
