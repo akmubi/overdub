@@ -203,7 +203,7 @@ default_spawn_keybind = F6
 
 ```ini
 attach_to                = custom_class_path
-custom_attach_class_path = Class /Script/GameModule.SomeClass
+custom_attach_class_path = /Script/GameModule.SomeClass
 ```
 
 The selected object may not exist in menus or during travel. In that case the actor cannot be spawned yet.

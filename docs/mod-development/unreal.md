@@ -8,17 +8,15 @@ The C API, including property and reflection helpers, is declared in [`overdub/u
 
 A UObject has a class, an outer, a name, flags, and an entry in the global object array. The outer chain describes containment. It is not the class inheritance chain.
 
-Object paths and full names are different strings:
-
+Path names and full names are different strings for subobjects. A path name has a colon before the first subobject and a full name has only dots:
 ```
-/Script/Engine.Actor
-Class /Script/Engine.Actor
+/Game/Maps/Test.Test:PersistentLevel.MyActor
+/Game/Maps/Test.Test.PersistentLevel.MyActor
 ```
 
-Use a path lookup when you already have the expected class. Use a full-name lookup when the type prefix is part of the identifier.
-
+For a class such as `/Script/Engine.Actor` both are the same. Neither starts with the type of the object, so do not write `Class /Script/Engine.Actor`.
 ```c
-uclass_t  *actor_class = unreal_uobject_find_class_by_full_name(STR_LIT("Class /Script/Engine.Actor"));
+uclass_t  *actor_class = unreal_uobject_find_class_by_full_name(STR_LIT("/Script/Engine.Actor"));
 uobject_t *actor       = unreal_uobject_find_by_path_name(actor_class, STR_LIT("/Game/Maps/Test.Test:PersistentLevel.MyActor"));
 ```
 
@@ -143,8 +141,8 @@ inventory_add(unreal_func_call_t *call)
 static bool
 define_inventory_class(mod_handle_t mod)
 {
-  uclass_t *object_class = unreal_uobject_find_class_by_full_name(STR_LIT("Class /Script/CoreUObject.Object"));
-  uclass_t *actor_class  = unreal_uobject_find_class_by_full_name(STR_LIT("Class /Script/Engine.Actor"));
+  uclass_t *object_class = unreal_uobject_find_class_by_full_name(STR_LIT("/Script/CoreUObject.Object"));
+  uclass_t *actor_class  = unreal_uobject_find_class_by_full_name(STR_LIT("/Script/Engine.Actor"));
 
   str_t tag_defaults[] = {
     STR_LIT("Default"),
