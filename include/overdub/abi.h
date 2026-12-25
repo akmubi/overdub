@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <float.h>
+#include <stdarg.h>
 
 #define MOD_CALL __cdecl
 
